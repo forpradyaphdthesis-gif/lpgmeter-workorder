@@ -124,7 +124,7 @@ window.addEventListener('error', function (e) {
     </div>
     <div id="authBody"></div>
     <div id="authErr" class="hidden mt-3 text-xs bg-red-50 text-red-800 rounded-lg p-2 break-words"></div>
-    <p class="text-[11px] text-zinc-400 text-center mt-4" id="verTxt">เวอร์ชัน 2026-12-19.3</p>
+    <p class="text-[11px] text-zinc-400 text-center mt-4" id="verTxt">เวอร์ชัน 2026-12-19.4</p>
   </div>
 </div>
 
@@ -155,7 +155,7 @@ window.addEventListener('error', function (e) {
 const START_PAGE = (function () {   /* GitHub Pages อ่านจาก ?page=register (Apps Script ดูท้ายไฟล์) */
   try { return new URLSearchParams(location.search).get('page') || ''; } catch (e) { return ''; }
 })();
-const APP_VERSION = '2026-12-19.3';
+const APP_VERSION = '2026-12-19.4';
 try { document.getElementById('verTxt').textContent = 'เวอร์ชัน ' + APP_VERSION; } catch (e) {}   // เลขบนหน้า login มาจากตัวแปรนี้เสมอ (กันลืมแก้ในสองที่)
 // Apps Script ตัดข้อความระหว่างเครื่องหมายคอมเมนต์ออกจากสคริปต์ จึงห้ามมีสแลชตามด้วยดอกจันในสตริง (เช่น image/ดอกจัน) ต้องต่อสตริงแบบนี้แทน
 const IMG_ACCEPT = 'image/' + '*';
@@ -437,9 +437,10 @@ function showAuth(mode) {
       <p class="text-xs text-zinc-400 text-center">ใช้ Username / รหัสผ่านเดียวกับ Dashboard ผมต. และระบบเบิกจ่าย-ตรวจนับพัสดุ</p></div>`;
   const go = () => call('login', { username: $('#lU').value, password: $('#lP').value }).then(r => {
     S.token = r.token; try { localStorage.setItem('wo_token', r.token); } catch (e) {}
-    startApp();
+    startApp(false, r.boot ? { data: r.boot, ver: r.ver } : null);
   }, err);
   $('#lGo').onclick = go;
+  warmLogin();
   $('#lP').onkeydown = e => { if (e.key === 'Enter') go(); };
 }
 function clearSession() {
@@ -481,7 +482,15 @@ function enterApp(b, fromCache) {
   loadCache();
   renderNav(); go(S.view || homeView());
 }
-function startApp(resume) {
+/** เปิดหน้าเข้าสู่ระบบ: ปลุกเซิร์ฟเวอร์และเตรียมดัชนีบัญชีไว้ระหว่างที่ผู้ใช้พิมพ์รหัสผ่าน */
+let warmed = false;
+function warmLogin() {
+  if (warmed) return; warmed = true;
+  rawCall('warm', {}).catch(() => {});
+}
+/** ช่องหลายบรรทัดขยายตามจำนวนบรรทัด (สูงสุด 6 บรรทัด) */
+function growTa(t) { if (t) t.rows = Math.min(6, Math.max(1, String(t.value).split('\n').length)); }
+function startApp(resume, pre) {
   const cb = resume ? loadBoot() : null;
   if (cb) {   // เปิดแอปจากข้อมูลที่จำไว้ทันที
     try { enterApp(cb, true); } catch (x) { console.warn(x); }
@@ -491,7 +500,8 @@ function startApp(resume) {
     $('#otherAcc').onclick = () => { clearSession(); showAuth('login'); };
   }
   const shown = !!cb;
-  return call('bootstrap', {}, { silent: !!resume }).then(b => {
+  const boot = pre ? Promise.resolve(pre.data).then(d => { noteVer(pre.ver); return d; }) : call('bootstrap', {}, { silent: !!resume });
+  return boot.then(b => {
     if (!S.token) return;   // ผู้ใช้กดเปลี่ยนบัญชีระหว่างรอ
     if (b.version && b.version !== APP_VERSION) console.warn('Code.gs ' + b.version + ' / Index.html ' + APP_VERSION);
     if (shown) {   // แสดงจากที่จำไว้แล้ว: อัปเดตข้อมูลใหม่ ถ้าผู้ใช้/สิทธิ์เปลี่ยนจึงเปิดหน้าใหม่
@@ -773,16 +783,18 @@ function viewOrderForm(arg) {
       <div class="sm:col-span-2"><label class="lb">ชื่องาน *</label><input id="oTitle" class="inp" value="${val('title')}"></div>
       <div class="sm:col-span-2 border rounded-xl p-3 bg-[#faf7fd]" id="custBox">
         <div class="font-semibold text-sm mb-1">ข้อมูลผู้ใช้ไฟฟ้า <span class="text-red-600">*</span></div>
-        <p class="text-[11px] text-zinc-500 mb-2">กรอกหมายเลขผู้ใช้ไฟฟ้า (CA) หรือหมายเลขมิเตอร์ (PEA No.) ช่องใดช่องหนึ่งหรือทั้งสองช่อง ระบบจะดึงข้อมูลผู้ใช้ไฟมาแสดง (ประเภทมิเตอร์ ผลิตภัณฑ์ และขนาด ระบุตอนบันทึกผลที่หน้างาน) · <b>หลายราย</b>: กรอกหลายหมายเลขโดยเว้นวรรค ระบบเปิดใบสั่งย่อยให้ครบทุกหมายเลขพร้อมข้อมูลผู้ใช้ไฟอัตโนมัติ</p>
+        <p class="text-[11px] text-zinc-500 mb-2">กรอกหมายเลขผู้ใช้ไฟฟ้า (CA) หรือหมายเลขมิเตอร์ (PEA No.) ช่องใดช่องหนึ่งหรือทั้งสองช่อง ระบบจะดึงข้อมูลผู้ใช้ไฟมาแสดง (ประเภทมิเตอร์ ผลิตภัณฑ์ และขนาด ระบุตอนบันทึกผลที่หน้างาน) · <b>หลายราย</b>: กรอกหลายหมายเลขโดยเว้นวรรค หรือวางทั้งคอลัมน์/ทั้งแถวจาก Excel ระบบเปิดเป็นใบสั่งย่อยในใบสั่งนี้ (ผู้ควบคุมงานคนเดียวกัน) ให้ครบทุกหมายเลขพร้อมข้อมูลผู้ใช้ไฟอัตโนมัติ</p>
         <div class="grid sm:grid-cols-2 gap-3">
-          <div><label class="lb">หมายเลขผู้ใช้ไฟฟ้า (CA)</label><input id="cCa" class="inp font-mono" inputmode="numeric" autocomplete="off" value="${val('cust_ca')}"></div>
-          <div><label class="lb">หมายเลขมิเตอร์ (PEA No.) สแกนหรือพิมพ์</label><div class="flex gap-2"><input id="cPea" class="inp font-mono flex-1 min-w-0" autocomplete="off" value="${val('cust_pea')}"><button type="button" class="btn btn-o shrink-0" id="cScan">📷 สแกน</button></div></div>
+          <div><label class="lb">หมายเลขผู้ใช้ไฟฟ้า (CA)</label><textarea id="cCa" class="inp font-mono resize-y" rows="1" autocomplete="off" placeholder="เช่น 020012345678 หรือหลายหมายเลข">${val('cust_ca')}</textarea></div>
+          <div><label class="lb">หมายเลขมิเตอร์ (PEA No.) สแกนหรือพิมพ์</label><div class="flex gap-2"><textarea id="cPea" class="inp font-mono flex-1 min-w-0 resize-y" rows="1" autocomplete="off">${val('cust_pea')}</textarea><button type="button" class="btn btn-o shrink-0" id="cScan">📷 สแกน</button></div></div>
         </div>
         <div class="flex flex-wrap items-center gap-2 mt-2"><button type="button" class="btn btn-p btn-s" id="cFind">🔍 ดึงข้อมูลผู้ใช้ไฟ</button><span class="text-xs" id="cMsg"></span></div>
         <div id="cPick" class="mt-2 space-y-1"></div>
         <div id="cInfo" class="mt-3"></div>
         ${o && o.detail && !o.cust_ca && !o.cust_pea ? `<div class="text-xs text-zinc-500 mt-2">รายละเอียดงานเดิม: ${esc(o.detail)}</div>` : ''}
       </div>
+      <div class="sm:col-span-2"><label class="lb">รายละเอียดของงานที่สั่ง <span class="text-zinc-400 font-normal">(ใช้กับทุกรายการในใบสั่งนี้)</span></label><textarea id="oJob" class="inp" rows="2" placeholder="เช่น ติดตั้งมิเตอร์ใหม่ตามคำร้อง / ตรวจสอบมิเตอร์หยุดเดิน">${val('job_detail')}</textarea></div>
+      <div class="sm:col-span-2"><label class="lb">หมายเหตุ</label><textarea id="oNote" class="inp" rows="1" placeholder="เช่น เบอร์โทรติดต่อผู้ใช้ไฟ">${val('note')}</textarea></div>
       <div><label class="lb">หมวดหมู่งาน (เสนอ)</label><select id="oCat" class="inp">${catOpts}</select></div>
       <div id="oOtherBox" class="hidden"><label class="lb">ระบุรายละเอียดงานอื่นๆ (4.12) *</label><input id="oOther" class="inp" value="${val('category_other')}"></div>
       <div><label class="lb">วัน-เวลาเริ่มปฏิบัติงาน *</label><input id="oStart" type="datetime-local" class="inp" value="${o ? val('start_at').replace(' ', 'T') : day + 'T08:30'}"></div>
@@ -895,7 +907,10 @@ function viewOrderForm(arg) {
   };
   ['#cCa', '#cPea'].forEach(id => {
     $(id).addEventListener('input', () => { cust.last = null; if (cust.rec || cust.multi) { cust.rec = null; cust.multi = null; paintCust(); } });
-    $(id).addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); findCust(); } });
+    $(id).addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); findCust(); } });
+    $(id).addEventListener('paste', () => setTimeout(() => { growTa($(id)); cust.last = null; findCust(); }, 30));   // วางจาก Excel (หลายบรรทัด) แล้วค้นให้ทันที
+    $(id).addEventListener('input', () => growTa($(id)));
+    growTa($(id));
     $(id).addEventListener('change', findCust);
   });
   $('#cFind').onclick = () => { cust.last = null; findCust(); };
@@ -969,7 +984,7 @@ function viewOrderForm(arg) {
           cust_name: 'ผู้ใช้ไฟ ' + cust.multi.filter(x => x.pea).length + ' ราย (ดูในใบสั่งย่อย)', cust_addr: '',
           items_cust: cust.multi.filter(x => x.pea && x.rec).map(x => ({ pea: x.pea, ca: x.rec.ca, name: x.rec.name, addr: x.rec.addr })) }
         : { cust_ca: $('#cCa').value.trim(), cust_pea: $('#cPea').value.trim(), cust_name: custName(), cust_addr: custAddr() }),
-      meter_type: cust.mt, sug_category: $('#oCat').value, category_other: $('#oOther').value,
+      meter_type: cust.mt, sug_category: $('#oCat').value, category_other: $('#oOther').value, job_detail: $('#oJob').value, note: $('#oNote').value,
       start_at: $('#oStart').value.replace('T', ' '), end_at: o && o.end_at ? o.end_at : '', due_req: $('#oDue').value,
       supervisor_id: $('#oSup').value,
       workers: $$('#oWorkers input:checked').map(c => ({ id: c.value })).concat($$('.extw').map(d => { const i = d.querySelectorAll('input'); return { ext: true, name: i[0].value, dept: i[1].value }; })),
@@ -1260,16 +1275,20 @@ function openOrder(wo) {
       <h3 class="font-bold text-xl mt-1">${esc(o.title)}</h3></div>
       ${o.return_note && ['RETURNED', 'REWORK'].includes(o.status) ? `<div class="bg-red-50 text-red-800 rounded-lg p-2 text-sm mt-2"><b>สิ่งที่ต้องแก้ไข:</b> ${esc(o.return_note)}</div>` : ''}
       ${o.edit_req && o.can.edit ? `<div class="bg-amber-50 text-amber-900 rounded-lg p-2 text-sm mt-2"><b>ผู้ปฏิบัติงานขอแก้ไขใบสั่งงาน:</b> ${esc(o.edit_req)} <span class="text-xs">(กดปุ่ม "แก้ไขใบสั่งงาน" ด้านล่าง)</span></div>` : o.edit_req ? `<div class="bg-amber-50 text-amber-900 rounded-lg p-2 text-sm mt-2">ส่งคำขอแก้ไขแล้ว รอผู้อนุมัติแก้ไข: ${esc(o.edit_req)}</div>` : ''}
+      ${!o.supervisor_id && ['PENDING', 'RETURNED'].includes(o.status) ? `<div class="bg-amber-50 text-amber-900 rounded-lg p-2 text-sm mt-2"><b>รอมอบหมายงาน:</b> ใบสั่งงานนี้ยังไม่มีผู้ควบคุมงาน${o.can.edit ? ' กดปุ่ม "แก้ไขใบสั่งงาน" ด้านล่างเพื่อเลือกผู้ควบคุมงาน/ผู้ปฏิบัติงาน แล้วอนุมัติในหน้าเดียวกัน' : ''}</div>` : ''}
       ${o.overdue ? `<div class="bg-red-50 text-red-800 rounded-lg p-2 text-sm mt-2">⚠ เลยกำหนดแล้วเสร็จมาแล้ว ${o.lateDays} วัน</div>` : ''}
       <div class="grid md:grid-cols-2 gap-x-6 mt-3">
         <div>${o.cust_ca || o.cust_pea ? row('หมายเลขผู้ใช้ไฟ', '<span class="font-mono">' + esc(o.cust_ca || '-') + '</span>') + row('ชื่อ', esc(o.cust_name || '-')) + row('ที่อยู่', esc(o.cust_addr || '-'))
             + row('หมายเลข PEA', '<span class="font-mono">' + esc(o.cust_pea || '-') + '</span>') + (o.meter_type ? row('ประเภทมิเตอร์', esc(b.meterTypes[o.meter_type])) : '')
             : row('รายละเอียด', esc(o.detail).replace(/\n/g, '<br>'))}
+          ${o.job_detail ? row('รายละเอียดงานที่สั่ง', esc(o.job_detail).replace(/\n/g, '<br>')) : ''}
+          ${o.note ? row('หมายเหตุ', esc(o.note).replace(/\n/g, '<br>')) : ''}
+          ${o.cr_order_no ? row('จากคำร้อง', '<span class="font-mono">' + esc(o.cr_order_no) + '</span>') : ''}
           ${row('หมวดหมู่', esc(o.categoryLabel || (o.sugCategoryLabel ? o.sugCategoryLabel + ' (เสนอ)' : '-')) + (o.category_other ? '<br><span class="text-zinc-600">' + esc(o.category_other) + '</span>' : ''))}
           ${row('ปฏิบัติงาน', thDT(o.start_at) + ' – ' + endTxt(o))}
           ${row('กำหนดแล้วเสร็จ', o.due_date ? `<b>${thDate(o.due_date)}</b> ${pr ? `<span class="text-xs text-zinc-500">(${esc(pr.label)} ${pr.min}-${pr.max} วัน)</span>` : ''}` : thDate(o.due_req) + ' <span class="text-xs text-zinc-500">(ที่เสนอ)</span>')}
           ${o.due_date && o.workDays ? row('ระยะเวลา', `ดำเนินงาน ${o.workDays} วัน${o.lateDays ? ` · <b class="text-red-700">ล่าช้า ${o.lateDays} วัน</b>` : ' · ไม่ล่าช้า'}${+o.rework_count ? ` · ถูกตีกลับ ${o.rework_count} ครั้ง` : ''}`) : ''}</div>
-        <div>${row('ผู้ควบคุมงาน', '<b>' + esc(o.supervisor_name) + '</b>')}
+        <div>${row('ผู้ควบคุมงาน', o.supervisor_name ? '<b>' + esc(o.supervisor_name) + '</b>' : '<span class="text-amber-700">ยังไม่มอบหมาย</span>')}
           ${row('ผู้ปฏิบัติงาน', o.workers.map(w => esc(w.name) + (w.ext ? ` <span class="text-xs text-zinc-500">(${esc(w.dept || 'นอกสังกัด')})</span>` : '')).join('<br>') || '-')}
           ${row('ยานพาหนะ', o.vehicles.map(v => esc(v.plate) + (v.ext ? ` <span class="text-xs text-zinc-500">(นอกสังกัด${v.note ? ' · ' + esc(v.note) : ''})</span>` : '')).join('<br>') || '-')}
           ${row('ผู้อนุมัติงาน', esc(o.approver_name) + (o.approved_by ? `<br><span class="text-xs text-zinc-500">อนุมัติโดย ${esc(o.approved_by)} ${thDT(o.approved_at)}</span>` : ''))}
@@ -1289,7 +1308,12 @@ function openOrder(wo) {
     const reload = () => { invalidate(); el.remove(); refreshCounts(); openOrder(wo); };
     const after = (msg) => { invalidate(); toast(msg); el.remove(); refreshCounts(); go(S.view); };
     let h = '';
-    if (o.can.approve) {
+    if (o.can.approve && !o.supervisor_id) {   // ใบสั่งงานจากคำร้อง (ยังไม่มีผู้ควบคุมงาน): มอบหมายงานในฟอร์มแก้ไข แล้วอนุมัติพร้อมกัน
+      h += `<div class="border-2 border-[#5b2c83] rounded-xl p-3"><div class="font-bold text-[#5b2c83] mb-1">มอบหมายงานและอนุมัติ</div>
+        <p class="text-xs text-zinc-500 mb-2">เลือกผู้ควบคุมงาน ผู้ปฏิบัติงาน ยานพาหนะ และวันเริ่มงาน แล้วติ๊ก "อนุมัติใบสั่งงานนี้ทันที" ในหน้าเดียวกัน</p>
+        <div class="flex justify-end"><button class="btn btn-p" id="aAssign">👷 มอบหมายงาน</button></div></div>`;
+    }
+    if (o.can.approve && o.supervisor_id) {
       h += `<div class="border-2 border-[#5b2c83] rounded-xl p-3"><div class="font-bold text-[#5b2c83] mb-2">อนุมัติใบสั่งงาน</div>
         <div class="grid sm:grid-cols-2 gap-3">
           <div><label class="lb">ลำดับความสำคัญ *</label><select id="aPr" class="inp"><option value="">— เลือก —</option>${Object.keys(b.priorities).map(k => `<option value="${k}">${esc(b.priorities[k].label)} (ภายใน ${b.priorities[k].min}-${b.priorities[k].max} วัน)</option>`).join('')}</select></div>
@@ -1338,7 +1362,8 @@ function openOrder(wo) {
     showPhotos(el);
 
     // อนุมัติ
-    if (o.can.approve) {
+    if (el.querySelector('#aAssign')) el.querySelector('#aAssign').onclick = () => { el.remove(); go('new', { order: o }); };
+    if (o.can.approve && o.supervisor_id) {
       const upDue = () => {
         const p = b.priorities[el.querySelector('#aPr').value];
         if (!p) return;

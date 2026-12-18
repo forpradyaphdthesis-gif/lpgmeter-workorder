@@ -1381,9 +1381,9 @@ async function registerDeviceForm(serial, onDone) {
     if (onDone) onDone(r);
   };
 }
-PAGES.order = async function (no) {
-  V(H('ใบสั่ง ' + esc(no)) + '<div class="text-zinc-400">กำลังโหลด…</div>');
-  const [d] = await Promise.all([call('getOrder', { order_no: no }, { silent: true }), Stock.get().catch(() => null)]);
+PAGES.order = async function (no, pre) {
+  if (!pre) V(H('ใบสั่ง ' + esc(no)) + '<div class="text-zinc-400">กำลังโหลด…</div>');
+  const [d] = pre ? [pre] : await Promise.all([call('getOrder', { order_no: no }, { silent: true }), Stock.get().catch(() => null)]);
   const o = d.order, waiting = o.status === 'WAITING';
   V(H(esc(o.customer_name || o.ca_no || o.order_no), badge(ORDER_TH, o.status)) +
     `<div class="grid md:grid-cols-2 gap-4"><div class="card p-4">
@@ -1392,7 +1392,7 @@ PAGES.order = async function (no) {
       ${orderInfoRow('ประเภทคำร้อง', esc(o.petition_type))}${orderInfoRow('จำนวนเงิน', esc(o.amount))}${orderInfoRow('วันที่รับคำร้อง', esc(o.received_date) + (o.req_seq ? ' · ลำดับที่ <b>' + esc(o.req_seq) + '</b>' : ''))}
       ${orderInfoRow('ที่มา', o.source === 'MANUAL' || o.source === 'WEBAPP' ? esc(sourceTh(o)) + ' โดย ' + esc(o.created_by) : 'คำร้อง ผบส.')}${orderInfoRow(o.source === 'WEBAPP' ? 'หมายเหตุ' : 'หมายเหตุ ผบส.', esc(o.source_note))}
       ${o.source === 'WEBAPP' ? orderInfoRow('ผมต. รับทราบ', o.ack_at ? esc(thDateTime(o.ack_at)) + ' โดย ' + esc(o.ack_by) : '<span class="text-red-700">ยังไม่รับทราบ</span>') : ''}
-      ${orderInfoRow('จ่ายของ', o.issued_at ? esc(thDateTime(o.issued_at)) + ' โดย ' + esc(o.issued_by) : '')}${o.note ? `<div class="mt-2 text-sm"><div class="text-zinc-500 mb-1">ประวัติ / หมายเหตุ</div>${String(o.note).split(' | ').map(t => `<div class="text-xs py-1 border-b border-zinc-100 ${/ยกเลิก/.test(t) ? 'text-red-700' : ''}">${esc(t)}</div>`).join('')}</div>` : ''}
+      ${orderInfoRow('จ่ายของ', o.issued_at ? esc(thDateTime(o.issued_at)) + ' โดย ' + esc(o.issued_by) : '')}${o.wo_no ? orderInfoRow('ใบสั่งงาน ผมต.', '<b>' + esc(o.wo_no) + '</b>') : ''}${o.note ? `<div class="mt-2 text-sm"><div class="text-zinc-500 mb-1">ประวัติ / หมายเหตุ</div>${String(o.note).split(' | ').map(t => `<div class="text-xs py-1 border-b border-zinc-100 ${/ยกเลิก/.test(t) ? 'text-red-700' : ''}">${esc(t)}</div>`).join('')}</div>` : ''}
       ${o.crStatus === 'SUBMITTED' && d.canAck ? '<button class="btn btn-p w-full mt-3" id="oAck">✔ รับทราบคำร้อง</button><div class="text-xs text-zinc-500 mt-1">หลังรับทราบ ผู้ส่งคำร้องจะแก้ไขเองไม่ได้ (เพิ่มพัสดุ = รับทราบอัตโนมัติ)</div>' : ''}
     </div><div class="card p-4"><h3 class="font-semibold mb-2">รายการพัสดุ (${d.lines.length})</h3>
       <div id="oLines">${d.lines.map(l => `<div class="flex justify-between gap-2 py-2 border-b border-zinc-100 text-sm"><div>
@@ -1432,7 +1432,7 @@ PAGES.order = async function (no) {
     const lbl = b.dataset.done === 'SELF' ? 'จ่ายงานให้ ผมต. ดำเนินการเอง' : 'จ่ายงานให้ผู้รับเหมาดำเนินการ';
     if (!confirm(`${lbl}\nและบันทึกจ่ายของ ${d.lines.length} รายการ?\nพัสดุจะถูกตัดออกจากคงคลัง${o.source === 'ผบส.' ? ' และอัปเดตสถานะในชีต ผบส.' : ''}`)) return;
     const r = await call('orderComplete', { order_no: no, to: b.dataset.done });
-    toast(`ดำเนินการจ่ายพัสดุแล้วเสร็จ ${r.issued} รายการ` + (r.written ? ' · อัปเดตชีต ผบส. ' + r.written : '')); Stock.rows = null; reload();
+    toast(`ดำเนินการจ่ายพัสดุแล้วเสร็จ ${r.issued} รายการ` + (r.written ? ' · อัปเดตชีต ผบส. ' + r.written : '') + (r.wo && r.wo.text ? ' · ' + r.wo.text : '')); Stock.rows = null; toParent({ inv: 'counts' }); reload();
   });
   if ($('#oCancel')) $('#oCancel').onclick = async () => {
     const reason = prompt('ยกเลิกใบสั่ง: พัสดุที่เพิ่มไว้ทั้งหมดจะกลับเป็นคงคลัง ใบสั่งยังคงอยู่ในสถานะ "รอจ่ายของ" และบันทึกประวัติไว้ในหมายเหตุ\nระบุเหตุผล'); if (reason === null) return;
@@ -1440,31 +1440,49 @@ PAGES.order = async function (no) {
   };
   if ($('#oUndo')) $('#oUndo').onclick = async () => {
     const reason = prompt('ยกเลิกการจ่าย: พัสดุทุกชิ้นจะกลับเข้าคงคลัง และใบสั่งกลับเป็น "รอจ่ายของ"\nระบุเหตุผล'); if (reason === null) return;
-    const r = await call('orderCancelIssue', { order_no: no, reason: reason }); toast(`คืนคงคลัง ${r.returned} ชิ้น` + (r.cleared ? ' · ' + r.cleared : '')); Stock.rows = null; reload();
+    const r = await call('orderCancelIssue', { order_no: no, reason: reason }); toast(`คืนคงคลัง ${r.returned} ชิ้น` + (r.cleared ? ' · ' + r.cleared : '') + (r.wo && r.wo.text ? ' · ' + r.wo.text : '')); Stock.rows = null; toParent({ inv: 'counts' }); reload();
   };
   document.querySelectorAll('[data-disp]').forEach(b => b.onclick = async () => {
     const lbl = b.dataset.disp === 'SELF' ? 'จ่ายงานให้ ผมต. ดำเนินการเอง' : 'จ่ายงานให้ผู้รับเหมาดำเนินการ';
     if (o.dispatch === b.dataset.disp) return toast('เลือก ' + lbl + ' ไว้แล้ว');
     if (!confirm(lbl + '?' + (o.source === 'ผบส.' ? '\nระบบจะอัปเดตสถานะในชีตคำร้อง ผบส. ด้วย' : ''))) return;
     const r = await call('orderDispatch', { order_no: no, to: b.dataset.disp });
-    toast(r.written ? 'บันทึกแล้ว อัปเดตชีต ผบส. ' + r.written : 'บันทึกแล้ว'); reload();
+    toast((r.written ? 'บันทึกแล้ว อัปเดตชีต ผบส. ' + r.written : 'บันทึกแล้ว') + (r.wo && r.wo.text ? ' · ' + r.wo.text : '')); toParent({ inv: 'counts' }); reload();
   });
   if ($('#oReopen')) $('#oReopen').onclick = async () => { await call('orderReopen', { order_no: no }); reload(); };
   if (!waiting) return;
   /* ช่องเลขผลิตภัณฑ์: แนะนำจากคงคลัง เลือกแล้วแสดงข้อมูลจาก IQ09 */
   const inp = $('#oSerial'), sg = $('#oSg'), prev = $('#oPrev');
-  const add = async serial => {
-    try { await call('orderAddItem', { order_no: no, serial: serial }, { quiet: true }); }
-    catch (e) {
+  /* 2026-12-19.4 เพิ่มพัสดุแบบไม่ต้องรอ: แสดงในรายการทันที แล้วทยอยบันทึกเบื้องหลังทีละชิ้น
+   * สแกน/พิมพ์ชิ้นต่อไปได้เลย เมื่อบันทึกครบ หน้าจะอัปเดตจากข้อมูลที่เซิร์ฟเวอร์ส่งกลับมา (ไม่ต้องโหลดใบสั่งซ้ำ) */
+  const add = serial => {
+    serial = String(serial || '').trim().toUpperCase();
+    if (!serial) return;
+    if (d.lines.some(l => l.serial === serial) || AddQ.pend.indexOf(serial) >= 0) { toast(serial + ' อยู่ในใบสั่งแล้ว', 'err'); return; }
+    const box = $('#oLines'); if (!d.lines.length && !AddQ.pend.length) box.innerHTML = '';
+    const row = document.createElement('div');
+    row.className = 'flex justify-between gap-2 py-2 border-b border-zinc-100 text-sm opacity-60';
+    row.dataset.pend = serial;
+    row.innerHTML = `<div><b class="text-violet-700">${esc(serial)}</b><div class="text-xs text-zinc-500">${esc((exact(serial) || {}).description || '')} · กำลังบันทึก…</div></div><span class="text-xs">⏳</span>`;
+    box.appendChild(row);
+    AddQ.pend.push(serial); Stock.drop(serial);
+    inp.value = ''; prev.innerHTML = ''; sg.classList.add('hidden'); inp.focus(); beep(true);
+    AddQ.chain = AddQ.chain.then(() => call('orderAddItem', { order_no: no, serial: serial, detail: true }, { quiet: true, silent: true })).then(r => {
+      AddQ.pend.splice(AddQ.pend.indexOf(serial), 1);
+      row.classList.remove('opacity-60'); row.querySelector('.text-xs').textContent = (r.description || '') + ' · บันทึกแล้ว'; row.lastElementChild.remove();
+      if (r.detail) { AddQ.last = r.detail; d.lines = r.detail.lines; }
+      if (!AddQ.pend.length && AddQ.last && AddQ.no === no && location.hash.indexOf('order/') >= 0 && !inp.value) { const x = AddQ.last; AddQ.last = null; PAGES.order(no, x); toParent({ inv: 'counts' }); }
+    }, e => {
+      AddQ.pend.splice(AddQ.pend.indexOf(serial), 1); row.remove(); Stock.rows = null;
       const m = String(e.message || '');
       if (/ไม่พบ/.test(m) && has('ISSUER', 'APPROVER')) {
         prev.innerHTML = `<div class="rounded-lg bg-red-50 text-red-700 text-sm p-3">${esc(m)}<div class="mt-2"><button class="btn btn-o text-sm !py-1" id="oRegNow">🆕 ลงทะเบียน ${esc(serial)} แล้วเพิ่มเข้าใบสั่ง</button></div></div>`;
         $('#oRegNow').onclick = () => registerDeviceForm(serial, r => add(r.serial));
       } else toast(m, 'err');
-      return;
-    }
-    beep(true); toast('เพิ่ม ' + serial + ' แล้ว'); Stock.drop(serial); reload();
+      if (!AddQ.pend.length && AddQ.last) { const x = AddQ.last; AddQ.last = null; PAGES.order(no, x); }
+    });
   };
+  if (AddQ.no !== no) { AddQ.no = no; AddQ.pend = []; AddQ.last = null; }
   const preview = r => {
     sg.classList.add('hidden'); inp.value = r.serial;
     prev.innerHTML = `<div class="rounded-lg border border-violet-200 bg-violet-50 p-3 text-sm">
@@ -1495,10 +1513,13 @@ PAGES.order = async function (no) {
   $('#oFreeAdd').onclick = async () => {
     const desc = $('#oFreeD').value.trim(), qty = $('#oFreeQ').value;
     if (!desc) return toast('กรุณาระบุรายการ', 'err');
-    await call('orderAddItem', { order_no: no, description: desc, qty: qty }); reload();
+    const r = await call('orderAddItem', { order_no: no, description: desc, qty: qty, detail: true }); r.detail ? PAGES.order(no, r.detail) : reload();
   };
   setTimeout(() => inp.focus(), 50);
 };
+
+/** คิวเพิ่มพัสดุเข้าใบสั่ง (บันทึกทีละชิ้นตามลำดับ) */
+const AddQ = { chain: Promise.resolve(), pend: [], last: null, no: '' };
 
 /* ================== คิวส่งรูปตรวจนับเบื้องหลัง ==================
  * กดบันทึกแล้วไปสแกนชิ้นต่อไปได้ทันที รูปจะทยอยส่งทีละรายการ เน็ตหลุดจะลองใหม่เอง
