@@ -5,8 +5,11 @@
    ใช้: node tools/build-gas.js [ต้นฉบับ] [ปลายทาง] */
 const fs = require('fs'), path = require('path');
 const root = path.join(__dirname, '..');
-const src = process.argv[2] || path.join(root, 'src', 'Index.html');
-const out = process.argv[3] || path.join(root, 'apps-script', 'Index.html');
+/* ไม่ระบุไฟล์ = สร้างทั้ง 2 หน้า: Index (ระบบมอบหมายงาน) และ Inv (ระบบเบิกจ่ายพัสดุ ที่เปิดเป็นเมนูหนึ่ง) */
+const jobs = process.argv[2] ? [[process.argv[2], process.argv[3] || path.join(root, 'apps-script', 'Index.html')]]
+  : ['Index', 'Inv'].map(n => [path.join(root, 'src', n + '.html'), path.join(root, 'apps-script', n + '.html')]);
+jobs.forEach(([src, out]) => build(src, out));
+function build(src, out) {
 const html = fs.readFileSync(src, 'utf8');
 const OPEN = '<script id="app-main">';
 const i = html.indexOf(OPEN);
@@ -37,3 +40,4 @@ const rest = built.replace(/<script id="appcode"[\s\S]*?<\/script>/, '');
 });
 fs.writeFileSync(out, built);
 console.log('built ' + path.relative(process.cwd(), out) + ' (' + Math.round(built.length / 1024) + ' KB)');
+}
