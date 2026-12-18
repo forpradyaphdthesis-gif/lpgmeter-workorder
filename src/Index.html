@@ -155,7 +155,7 @@ window.addEventListener('error', function (e) {
 const START_PAGE = (function () {   /* GitHub Pages อ่านจาก ?page=register (Apps Script ดูท้ายไฟล์) */
   try { return new URLSearchParams(location.search).get('page') || ''; } catch (e) { return ''; }
 })();
-const APP_VERSION = '2026-12-19.2';
+const APP_VERSION = '2026-12-19.3';
 // Apps Script ตัดข้อความระหว่างเครื่องหมายคอมเมนต์ออกจากสคริปต์ จึงห้ามมีสแลชตามด้วยดอกจันในสตริง (เช่น image/ดอกจัน) ต้องต่อสตริงแบบนี้แทน
 const IMG_ACCEPT = 'image/' + '*';
 const HOSTED = !(window.google && google.script && google.script.run);
@@ -183,7 +183,8 @@ function call(action, payload, opts) {
       if (res && res.error === 'SESSION_EXPIRED') { clearSession(); showAuth('login'); }
       throw new Error((res && res.message) || 'เกิดข้อผิดพลาด');
     }
-    return res.data;
+    if (!opts.noVer) noteVer(res.ver);
+    return opts.meta ? { data: res.data, ver: res.ver || '' } : res.data;
   }, e => { done(); throw e; });
 }
 
@@ -440,7 +441,10 @@ function showAuth(mode) {
   $('#lGo').onclick = go;
   $('#lP').onkeydown = e => { if (e.key === 'Enter') go(); };
 }
-function clearSession() { S.token = null; S.user = null; try { localStorage.removeItem('wo_token'); } catch (e) {} }
+function clearSession() {
+  S.token = null; S.user = null; S.ver = ''; Object.keys(CACHE).forEach(k => delete CACHE[k]);
+  try { ['wo_token', BOOT_KEY, CACHE_KEY].forEach(k => localStorage.removeItem(k)); } catch (e) {}
+}
 function logout() { call('logout', { token: S.token }, { silent: true }).catch(() => {}); clearSession(); showAuth('login'); }
 function openAccount() {
   call('myAccount').then(a => {
@@ -455,40 +459,147 @@ function openAccount() {
 }
 
 /* ===================== โครงแอป ===================== */
+/* แคชฝั่งหน้าเว็บ (2026-12-19.3)
+   1) ข้อมูลเริ่มต้น (bootstrap) จำไว้ในเครื่อง: เปิดแอปครั้งถัดไปแสดงเมนูและหน้าแรกทันที แล้วค่อยโหลดของใหม่เบื้องหลัง
+   2) ผลการโหลดแต่ละหน้า (ปฏิทิน รายการใบงาน Dashboard คำร้อง) จำไว้ในเครื่องพร้อม "เวอร์ชันข้อมูล" จาก server
+      ถ้าเวอร์ชันยังเท่าเดิม = ไม่มีใครแก้ข้อมูล เปลี่ยนเมนูไปมาไม่ต้องโหลดจาก server อีก
+   3) ทุก 1 นาที (เฉพาะตอนเปิดหน้าจออยู่) ถาม server ด้วยคำสั่ง sync ซึ่งเบามาก (อ่านเลขเวอร์ชันจากแคช ไม่เปิดชีต)
+      ถ้ามีข้อมูลใหม่: อัปเดตตัวเลขบนเมนู และโหลดหน้าที่เปิดอยู่ใหม่ให้เอง */
+const BOOT_KEY = 'pmt_boot1', CACHE_KEY = 'pmt_cache1', FRESH_MS = 10 * 60 * 1000, SYNC_MS = 60 * 1000;
+S.ver = '';
+function saveBoot() { try { if (S.boot && S.token) localStorage.setItem(BOOT_KEY, JSON.stringify({ tk: S.token, av: APP_VERSION, b: S.boot })); } catch (e) {} }
+function loadBoot() {
+  try { const c = JSON.parse(localStorage.getItem(BOOT_KEY) || 'null'); return c && c.tk === S.token && c.av === APP_VERSION && c.b && c.b.user ? c.b : null; }
+  catch (e) { return null; }
+}
+function enterApp(b, fromCache) {
+  S.boot = b; S.user = b.user;
+  $('#auth').classList.add('hidden'); $('#app').classList.remove('hidden');
+  $('#whoami').textContent = `${b.user.name} · ${b.user.roleLabel}${b.user.position ? ' · ' + b.user.position : ''}`;
+  if (!fromCache) saveBoot();
+  loadCache();
+  renderNav(); go(S.view || homeView());
+}
 function startApp(resume) {
-  if (resume) {   // มี session เดิม: แสดงสถานะ และให้เปลี่ยนไปเข้าสู่ระบบด้วยบัญชีอื่นได้เสมอ
+  const cb = resume ? loadBoot() : null;
+  if (cb) {   // เปิดแอปจากข้อมูลที่จำไว้ทันที
+    try { enterApp(cb, true); } catch (x) { console.warn(x); }
+  } else if (resume) {   // มี session เดิม: แสดงสถานะ และให้เปลี่ยนไปเข้าสู่ระบบด้วยบัญชีอื่นได้เสมอ
     $('#authBody').innerHTML = `<div class="text-center text-sm text-zinc-600 py-4"><div class="spin mx-auto mb-2"></div>กำลังเข้าสู่ระบบด้วยบัญชีเดิม…</div>
       <button class="btn btn-o w-full" id="otherAcc">เข้าสู่ระบบด้วยบัญชีอื่น</button>`;
     $('#otherAcc').onclick = () => { clearSession(); showAuth('login'); };
   }
+  const shown = !!cb;
   return call('bootstrap', {}, { silent: !!resume }).then(b => {
     if (!S.token) return;   // ผู้ใช้กดเปลี่ยนบัญชีระหว่างรอ
-    S.boot = b; S.user = b.user;
-    if (acc() === 'ALL') setTimeout(() => custLoad().catch(() => {}), 2000);   // โหลดข้อมูลผู้ใช้ไฟเก็บไว้ในเครื่องล่วงหน้า
     if (b.version && b.version !== APP_VERSION) console.warn('Code.gs ' + b.version + ' / Index.html ' + APP_VERSION);
-    $('#auth').classList.add('hidden'); $('#app').classList.remove('hidden');
-    $('#whoami').textContent = `${b.user.name} · ${b.user.roleLabel}${b.user.position ? ' · ' + b.user.position : ''}`;
-    try { renderNav(); go(S.view || homeView()); }
-    catch (x) { clearSession(); showAuth('login'); $('#authErr').textContent = 'เปิดหน้าแรกไม่สำเร็จ: ' + x.message; $('#authErr').classList.remove('hidden'); return; }
+    if (shown) {   // แสดงจากที่จำไว้แล้ว: อัปเดตข้อมูลใหม่ ถ้าผู้ใช้/สิทธิ์เปลี่ยนจึงเปิดหน้าใหม่
+      const old = S.boot, sameUser = old && old.user.id === b.user.id && old.user.access === b.user.access && old.user.role === b.user.role && old.invRole === b.invRole;
+      S.boot = b; S.user = b.user; saveBoot();
+      $('#whoami').textContent = `${b.user.name} · ${b.user.roleLabel}${b.user.position ? ' · ' + b.user.position : ''}`;
+      if (sameUser) renderNav(); else go(homeView());
+    } else {
+      try { enterApp(b, false); }
+      catch (x) { clearSession(); showAuth('login'); $('#authErr').textContent = 'เปิดหน้าแรกไม่สำเร็จ: ' + x.message; $('#authErr').classList.remove('hidden'); return; }
+    }
+    if (acc() === 'ALL') setTimeout(() => custLoad().catch(() => {}), 2000);   // โหลดข้อมูลผู้ใช้ไฟเก็บไว้ในเครื่องล่วงหน้า
     if (acc() === 'ALL') setTimeout(prefetch, 800);
-  }, e => { if (S.token) err(e); showAuth(START_PAGE === 'register' ? 'register' : 'login'); });
-}
-function refreshCounts() { return call('counts', {}, { silent: true }).then(c => { S.boot.counts = c; renderNav(); }).catch(() => {}); }
-/* แคชข้อมูลฝั่งหน้าเว็บ: แสดงข้อมูลล่าสุดที่เคยโหลดทันที แล้วค่อยโหลดใหม่เบื้องหลัง */
-const CACHE = {};
-function cachedCall(action, payload, render) {
-  const key = action + JSON.stringify(payload || {});
-  if (CACHE[key]) render(CACHE[key], true);
-  return call(action, payload, { silent: true }).then(d => {
-    const same = CACHE[key] && JSON.stringify(CACHE[key]) === JSON.stringify(d);
-    CACHE[key] = d;
-    if (!same) render(d, false);
-    return d;
+    startSync();
+  }, e => {
+    if (shown && S.token) { err(e); startSync(); return; }   // เน็ตหลุด: ยังใช้ข้อมูลที่จำไว้ต่อได้
+    if (S.token) err(e); showAuth(START_PAGE === 'register' ? 'register' : 'login');
   });
 }
-function invalidate() { Object.keys(CACHE).forEach(k => delete CACHE[k]); }
+function refreshCounts() { return call('counts', {}, { silent: true }).then(c => { setCounts(c); }).catch(() => {}); }
+function setCounts(c) {
+  if (!S.boot || !c) return;
+  const same = JSON.stringify(S.boot.counts || {}) === JSON.stringify(c);
+  S.boot.counts = c;
+  if (!same) { renderNav(); saveBoot(); }
+}
+/* ----- ผลการโหลดแต่ละหน้า: { d: ข้อมูล, v: เวอร์ชันข้อมูลตอนโหลด, t: เวลาโหลด } ----- */
+const CACHE = {};
+const LIVE = {};   // ข้อมูลที่หน้าปัจจุบันแสดงอยู่ (โหลดใหม่ให้เองเมื่อมีข้อมูลใหม่)
+let cacheTm = null;
+function loadCache() {
+  try {
+    const c = JSON.parse(localStorage.getItem(CACHE_KEY) || 'null');
+    if (c && c.u === S.user.id && c.av === APP_VERSION) Object.keys(c.e || {}).forEach(k => { if (!CACHE[k]) CACHE[k] = c.e[k]; });
+  } catch (e) {}
+}
+function saveCache() {
+  clearTimeout(cacheTm);
+  cacheTm = setTimeout(() => {
+    if (!S.user) return;
+    const keys = Object.keys(CACHE).sort((a, b) => CACHE[b].t - CACHE[a].t), e = {};
+    let str = '';
+    for (const k of keys) {   // เก็บไม่เกินราว 2 ล้านตัวอักษร (เก่าสุดตัดทิ้ง)
+      e[k] = CACHE[k]; const t = JSON.stringify({ u: S.user.id, av: APP_VERSION, e: e });
+      if (t.length > 2e6) { delete e[k]; break; }
+      str = t;
+    }
+    try { if (str) localStorage.setItem(CACHE_KEY, str); else localStorage.removeItem(CACHE_KEY); } catch (x) { try { localStorage.removeItem(CACHE_KEY); } catch (y) {} }
+  }, 800);
+}
+function putCache(key, r) { CACHE[key] = { d: r.data, v: r.ver || '', t: Date.now() }; saveCache(); }
+/** แสดงข้อมูลที่จำไว้ทันที ถ้าเวอร์ชันข้อมูลยังไม่เปลี่ยน (และโหลดมาไม่เกิน 10 นาที) ไม่ต้องถาม server เลย ไม่งั้นโหลดใหม่เบื้องหลัง */
+function cachedCall(action, payload, render) {
+  const key = action + JSON.stringify(payload || {}), hit = CACHE[key];
+  const slot = action + ':' + ((payload && payload.view) || ''), live = { key: key, action: action, payload: payload, render: render, view: S.view };
+  LIVE[slot] = live;
+  if (hit) render(hit.d, true);
+  if (hit && S.ver && hit.v === S.ver && Date.now() - hit.t < FRESH_MS) return Promise.resolve(hit.d);
+  return call(action, payload, { silent: true, meta: true }).then(r => {
+    const cur = CACHE[key], same = cur && JSON.stringify(cur.d) === JSON.stringify(r.data);
+    putCache(key, r);
+    if (!same && LIVE[slot] === live && S.view === live.view) render(r.data, false);
+    return r.data;
+  });
+}
+/** โหลดข้อมูลของหน้าที่เปิดอยู่ใหม่เบื้องหลัง (วาดใหม่เฉพาะเมื่อข้อมูลเปลี่ยน) */
+function refreshLive() {
+  Object.keys(LIVE).forEach(slot => {
+    const l = LIVE[slot];
+    if (l.view !== S.view) { delete LIVE[slot]; return; }
+    call(l.action, l.payload, { silent: true, meta: true, noVer: true }).then(r => {
+      const cur = CACHE[l.key], same = cur && JSON.stringify(cur.d) === JSON.stringify(r.data);
+      putCache(l.key, r);
+      if (!same && LIVE[slot] === l && S.view === l.view) l.render(r.data, false);
+    }).catch(() => {});
+  });
+}
+function invalidate() { Object.keys(CACHE).forEach(k => delete CACHE[k]); saveCache(); }
+/** ข้อมูลใหม่จาก server (มีคนบันทึก/แก้ไข): ข้อมูลที่จำไว้ยังแสดงได้ แต่จะโหลดใหม่ทุกครั้งที่เปิดหน้านั้นจนกว่าจะได้ของใหม่ */
+let verTm = null;
+function noteVer(v) {
+  if (!v || v === S.ver) return;
+  const had = S.ver; S.ver = v;
+  if (had && S.boot) { clearTimeout(verTm); verTm = setTimeout(dataChanged, 300); }
+}
+function dataChanged(counts) {
+  TR.stale = true;   // ข้อมูลหม้อแปลงโหลดใหม่เมื่อเปิดหน้านั้นครั้งถัดไป (ไม่ล้างทิ้ง เพราะหน้าที่เปิดอยู่ยังใช้)
+  if (counts) setCounts(counts); else refreshCounts();
+  refreshLive();
+}
+/* ----- ถามเป็นรอบ ๆ ว่ามีข้อมูลใหม่หรือไม่ ----- */
+let syncTm = null, syncAt = 0, syncN = 0, syncing = false;
+function syncNow() {
+  if (!S.token || !S.boot || syncing || document.visibilityState === 'hidden') return;
+  syncing = true; syncAt = Date.now(); syncN++;
+  call('sync', { ver: S.ver || '', full: syncN % 5 === 0 }, { silent: true, noVer: true }).then(r => {
+    syncing = false;
+    if (r.changed && S.ver && r.ver) { S.ver = r.ver; clearTimeout(verTm); dataChanged(r.counts); }
+    else { if (r.ver) S.ver = r.ver; if (r.counts) setCounts(r.counts); }
+  }, () => { syncing = false; });
+}
+function startSync() {
+  if (syncTm) return;
+  syncTm = setInterval(syncNow, SYNC_MS);
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && Date.now() - syncAt > 15000) syncNow(); });
+}
 function prefetch() {
-  const pf = (a, p) => call(a, p, { silent: true }).then(d => { CACHE[a + JSON.stringify(p)] = d; }).catch(() => {});
+  const pf = (a, p) => { const k = a + JSON.stringify(p); if (CACHE[k] && CACHE[k].v === S.ver) return;
+    call(a, p, { silent: true, meta: true }).then(r => { if (!CACHE[k] || CACHE[k].t < Date.now() - 1000) putCache(k, r); }).catch(() => {}); };
   pf('listOrders', { view: 'mine', status: '', month: '' });
   if (isAp()) { pf('listOrders', { view: 'approve' }); pf('listOrders', { view: 'review' }); pf('listOrders', { view: 'tracking' }); }
 }
@@ -1865,16 +1976,24 @@ function viewUsers() {
       $('#uL').innerHTML = `<div class="overflow-x-auto"><table class="tbl"><thead><tr><th>ชื่อ</th><th>Username</th><th>สังกัด</th><th>สถานะบัญชี</th><th>อีเมล</th><th>สิทธิ์ในระบบใบสั่งงาน</th></tr></thead><tbody>
         ${l.map(u => `<tr><td>${esc(u.name)}</td><td>${esc(u.username)}</td><td>${esc(u.affil)}</td><td class="text-xs">${esc(u.status)}</td><td class="text-xs">${esc(u.email)}</td>
         <td>${isHead() && u.role !== 'HEAD' ? `<select class="inp py-1" data-role="${esc(u.username)}"><option value="WORKER" ${u.role === 'WORKER' ? 'selected' : ''}>ผู้ปฏิบัติงาน</option><option value="APPROVER" ${u.role === 'APPROVER' ? 'selected' : ''}>ผู้อนุมัติงาน</option></select>` : `<b>${roleTxt[u.role]}</b>`}</td></tr>`).join('')}</tbody></table></div>`;
-      $$('#uL [data-role]').forEach(s => s.onchange = () => call('setRole', { id: s.dataset.role, role: s.value }).then(() => { toast('บันทึกสิทธิ์แล้ว'); call('bootstrap', {}, { silent: true }).then(b => { S.boot = b; }); }, err));
+      $$('#uL [data-role]').forEach(s => s.onchange = () => call('setRole', { id: s.dataset.role, role: s.value }).then(() => { toast('บันทึกสิทธิ์แล้ว'); call('bootstrap', {}, { silent: true }).then(b => { S.boot = b; saveBoot(); }); }, err));
     };
     $('#uQ').oninput = draw; draw();
   }, err);
 }
 
 /* ===================== ข้อมูลพนักงาน / ยานพาหนะ (หผ.มต.) ===================== */
+/* แสดงรายชื่อที่จำไว้ทันที แล้วโหลดของใหม่เบื้องหลัง (วาดใหม่เฉพาะเมื่อรายชื่อเปลี่ยน) */
 function viewMaster() {
+  const pick = b => JSON.stringify([b.staff, b.vehicles]), before = S.boot ? pick(S.boot) : '';
+  if (S.boot) drawMaster(S.boot);
   call('bootstrap', {}, { silent: true }).then(b => {
-    S.boot = b;
+    S.boot = b; S.user = b.user; saveBoot();
+    if (S.view === 'master' && pick(b) !== before && !$('#modal .modal-bg')) drawMaster(b);
+  }, err);
+}
+function drawMaster(b) {
+  {
     $('#view').innerHTML = `<div class="grid lg:grid-cols-2 gap-4">
       <div class="card p-3"><h2 class="font-bold text-lg mb-2">รายชื่อผู้ปฏิบัติงาน ผมต.</h2>
         <div class="overflow-x-auto"><table class="tbl"><thead><tr><th>รหัส</th><th>ชื่อ</th><th>ตำแหน่ง</th><th></th></tr></thead><tbody>
@@ -1909,7 +2028,7 @@ function viewMaster() {
       el.querySelector('#vGo').onclick = () => call('saveVehicle', { plate: el.querySelector('#vPl').value, type: el.querySelector('#vTy').value, active: el.querySelector('#vAc').checked })
         .then(() => { el.remove(); toast('บันทึกแล้ว'); viewMaster(); }, err);
     });
-  }, err);
+  }
 }
 
 /* ===================== บันทึกผลการวัดโหลดหม้อแปลง ===================== */
@@ -1920,7 +2039,8 @@ const TR = { tab: 'measure', sel: '', grp: '', q: '', m: null };
 const trLL = t => t.latitude !== '' && t.latitude != null && t.longitude !== '' && t.longitude != null;
 const trMap = (lat, lng) => `<a target="_blank" class="underline" href="https://www.google.com/maps?q=${esc(lat)},${esc(lng)}">${(+lat).toFixed(6)}, ${(+lng).toFixed(6)}</a>`;
 function trData(force) {
-  if (!force && TR.data) return Promise.resolve(TR.data);
+  if (!force && TR.data && !TR.stale) return Promise.resolve(TR.data);
+  TR.stale = false;
   return call('listTransformers', {}, { silent: !!TR.data }).then(d => (TR.data = d));
 }
 function viewTr(tab, sel) {
