@@ -23,8 +23,13 @@
   .nav a:hover { background: #f3edf8; }
   .nav a.on { background: var(--p); color: #fff; }
   .nav a .badge { margin-left: auto; }
-  .nav-h { font-size: .72rem; font-weight: 700; color: #8a7d97; letter-spacing: .02em; padding: .9rem .75rem .3rem; }
-  .nav-h:first-child { padding-top: .2rem; }
+  .nav-h { display: flex; align-items: center; gap: .4rem; width: 100%; text-align: left; font-size: .9rem; font-weight: 700; color: #3f2a56; padding: .6rem .75rem; border-radius: 10px; cursor: pointer; }
+  .nav-h:hover { background: #f3eef8; }
+  .nav-t { flex: 1; }
+  .nav-car { font-size: 1.1rem; color: #8a7d97; transition: transform .15s; }
+  .nav-g.open > .nav-h .nav-car { transform: rotate(90deg); }
+  .nav-items { display: none; padding-left: .5rem; margin-bottom: .3rem; }
+  .nav-g.open > .nav-items { display: block; }
   .side { width: 240px; flex-shrink: 0; background: #fff; border-right: 1px solid #ece6f2; position: sticky; top: 0; height: 100vh; overflow-y: auto; padding: .75rem .5rem; }
   #sideBg { display: none; }
   @media (max-width: 1023px) {
@@ -119,7 +124,7 @@ window.addEventListener('error', function (e) {
     </div>
     <div id="authBody"></div>
     <div id="authErr" class="hidden mt-3 text-xs bg-red-50 text-red-800 rounded-lg p-2 break-words"></div>
-    <p class="text-[11px] text-zinc-400 text-center mt-4" id="verTxt">เวอร์ชัน 2026-12-19.1</p>
+    <p class="text-[11px] text-zinc-400 text-center mt-4" id="verTxt">เวอร์ชัน 2026-12-19.2</p>
   </div>
 </div>
 
@@ -150,7 +155,7 @@ window.addEventListener('error', function (e) {
 const START_PAGE = (function () {   /* GitHub Pages อ่านจาก ?page=register (Apps Script ดูท้ายไฟล์) */
   try { return new URLSearchParams(location.search).get('page') || ''; } catch (e) { return ''; }
 })();
-const APP_VERSION = '2026-12-19.1';
+const APP_VERSION = '2026-12-19.2';
 // Apps Script ตัดข้อความระหว่างเครื่องหมายคอมเมนต์ออกจากสคริปต์ จึงห้ามมีสแลชตามด้วยดอกจันในสตริง (เช่น image/ดอกจัน) ต้องต่อสตริงแบบนี้แทน
 const IMG_ACCEPT = 'image/' + '*';
 const HOSTED = !(window.google && google.script && google.script.run);
@@ -493,7 +498,7 @@ function prefetch() {
 const invRole = () => S.boot.invRole || '';
 const invIssuer = () => invRole() === 'ISSUER' || invRole() === 'APPROVER';
 const crMenu = () => { const c = S.boot.counts || {};
-  return ['งานจ้างเหมาติดตั้ง/รื้อถอนมิเตอร์', [['crnew', '📝 ส่งคำร้อง']].concat(invRole() && (S.boot.pmt || invIssuer()) ? [['crdisp', '📦 ผมต.จ่ายงาน', (c.crToAck || 0) + (c.crToDispatch || 0)]] : [])]; };
+  return ['คำร้องติดตั้งและการจ่ายงานติดตั้ง/รื้อถอนมิเตอร์', [['crnew', '📝 ส่งคำร้อง']].concat(invRole() && (S.boot.pmt || invIssuer()) ? [['crdisp', '📦 ผมต.จ่ายงาน', (c.crToAck || 0) + (c.crToDispatch || 0)]] : [])]; };
 /* ระบบเบิกจ่ายพัสดุ (ย้ายมาเป็นเมนูหนึ่ง ตั้งแต่ 2026-12-19.1): เมนูตามบทบาทในชีต Users ของระบบพัสดุ */
 const INV_PAGES = { invhome: 'home', invcount: 'count', invsearch: 'search', crdisp: 'orders', invimport: 'import', invreport: 'report', invusers: 'users' };
 const invMenu = () => {
@@ -504,25 +509,33 @@ const invMenu = () => {
   return ['ระบบเบิกจ่ายพัสดุ', items];
 };
 const MENU = () => MENU_().filter(Boolean);
+/* ลำดับเมนูหลัก (prad กำหนด 18/12/2569): ข้อมูลผู้บริหาร → คำร้องติดตั้ง/จ่ายงาน → ใบงานของฉัน → งานหม้อแปลง → ระบบเบิกจ่ายพัสดุ → ข้อมูลพนักงานและยานพาหนะ → การกำหนดสิทธิ์ผู้ใช้ */
 const MENU_ = () => {
-  if (acc() === 'TR') return [['งานหม้อแปลง', [['tr', '⚡ บันทึกผลการวัดโหลดหม้อแปลง'], ['trdash', '📈 Dashboard โหลดหม้อแปลง (kW/kWh)']]], crMenu(), invMenu()];
+  if (acc() === 'TR') return [crMenu(), ['งานหม้อแปลง', [['tr', '⚡ บันทึกผลการวัดโหลดหม้อแปลง'], ['trdash', '📈 Dashboard โหลดหม้อแปลง (kW/kWh)']]], invMenu()];
   if (acc() === 'DASH') return [['ข้อมูลผู้บริหาร', [['trdash', '📈 Dashboard โหลดหม้อแปลง (kW/kWh)']]], crMenu(), invMenu()];
   const c = S.boot.counts || {}, ap = isAp();
-  const g = [
+  return [
     ['ข้อมูลผู้บริหาร', [['calendar', '📅 ปฏิทินงาน']].concat(ap ? [['stats', '📊 Dashboard'], ['trdash', '📈 Dashboard โหลดหม้อแปลง (kW/kWh)'], ['all', '🗃️ ใบงานทั้งหมด']] : [])],
-    ['ใบงานของฉัน', [['new', '➕ เปิดใบสั่งงาน'], ['mine', '📋 ใบงานของฉัน', c.myOpen]]]
+    crMenu(),
+    ['ใบงานของฉัน', [['new', '➕ เปิดใบสั่งงาน'], ['mine', '📋 ใบงานของฉัน', c.myOpen]].concat(ap ? [['approve', '✅ อนุมัติใบงาน', (c.toApprove || 0) + (c.toReview || 0)]] : [])],
+    ['งานหม้อแปลง', [['tr', '⚡ บันทึกผลการวัดโหลดหม้อแปลง']]],
+    invMenu(),
+    ['ข้อมูลพนักงานและยานพาหนะ', [['master', '🚐 พนักงานและยานพาหนะ']]],
+    ap ? ['การกำหนดสิทธิ์ผู้ใช้', [['users', '👥 อนุมัติผู้ใช้/สิทธิ์', c.pendingUsers]]] : null
   ];
-  if (ap) g.push(['การอนุมัติ', [['approve', '✅ อนุมัติใบงาน', (c.toApprove || 0) + (c.toReview || 0)], ['users', '👥 อนุมัติผู้ใช้/สิทธิ์', c.pendingUsers]]]);
-  g.push(['งานหม้อแปลง', [['tr', '⚡ บันทึกผลการวัดโหลดหม้อแปลง']]]);
-  g.push(crMenu());
-  g.push(invMenu());
-  g.push(['ข้อมูลพนักงานและยานพาหนะ', [['master', '🚐 พนักงานและยานพาหนะ']]]);
-  return g;
 };
+/* เมนูหลักแบบพับได้: เมนูย่อยซ่อนไว้ จนกว่าผู้ใช้กดเมนูหลัก (กลุ่มของหน้าที่เปิดอยู่แสดงให้เอง) */
+S.navOpen = {};
 function renderNav() {
-  $('#nav').innerHTML = MENU().map(([h, items]) => `<div class="nav-h">${h}</div>` +
-    items.map(([k, t, n]) => `<a data-v="${k}" class="${S.view === k ? 'on' : ''}">${t}${n ? `<span class="badge">${n}</span>` : ''}</a>`).join('')).join('');
+  const groups = MENU(), curG = (groups.find(g => g[1].some(i => i[0] === S.view)) || [])[0];
+  if (S.navView !== S.view) { S.navView = S.view; if (curG) S.navOpen[curG] = true; }
+  $('#nav').innerHTML = groups.map(([h, items]) => {
+    const open = !!S.navOpen[h], sum = items.reduce((t, i) => t + (+i[2] || 0), 0);
+    return `<div class="nav-g ${open ? 'open' : ''}"><button type="button" class="nav-h" data-g="${esc(h)}"><span class="nav-t">${h}</span>${!open && sum ? `<span class="badge">${sum}</span>` : ''}<span class="nav-car">›</span></button>
+      <div class="nav-items">${items.map(([k, t, n]) => `<a data-v="${k}" class="${S.view === k ? 'on' : ''}">${t}${n ? `<span class="badge">${n}</span>` : ''}</a>`).join('')}</div></div>`;
+  }).join('');
   $$('#nav a').forEach(a => a.onclick = () => { toggleSide(false); go(a.dataset.v); });
+  $$('#nav .nav-h').forEach(b => b.onclick = () => { S.navOpen[b.dataset.g] = !S.navOpen[b.dataset.g]; renderNav(); });
 }
 function toggleSide(open) {
   const sd = $('#side'), on = open === undefined ? !sd.classList.contains('open') : open;
@@ -2177,7 +2190,7 @@ const caClean = v => String(v || '').replace(/\s+/g, '').toUpperCase();
 function crFields(r, pre) {
   const v = k => esc(r ? r[k] || '' : '');
   return `<div class="grid sm:grid-cols-2 gap-3">
-    <div><label class="lb">ลำดับที่</label><div class="inp bg-zinc-50 text-zinc-500 text-sm">${r && r.seq ? '<b class="text-zinc-800">' + esc(r.seq) + '</b> (ของวันที่รับคำร้อง)' : 'ระบบออกให้อัตโนมัติ (เลขถัดไปของวันที่รับคำร้อง)'}</div></div>
+    ${r && r.seq ? `<div><label class="lb">ลำดับที่ (ระบบออกให้อัตโนมัติ)</label><div class="inp bg-zinc-50 text-sm"><b>${esc(r.seq)}</b> ของวันที่รับคำร้อง</div></div>` : ''}
     <div><label class="lb">วัน เดือน ปี ที่รับคำร้อง *</label><input type="date" id="${pre}Dt" class="inp" value="${r ? v('received_date') : S.boot.today}"></div>
     <div><label class="lb">หมายเลขผู้ใช้ไฟ * <span class="font-normal text-zinc-400">(ตัวเลขหรือตัวอักษร ไม่มีช่องว่าง)</span></label>
       <input id="${pre}Ca" class="inp font-mono" autocomplete="off" maxlength="20" placeholder="เช่น 020027444955 หรือ ALPG69001591" value="${v('ca')}"><div class="text-[11px] mt-0.5" id="${pre}CaMsg"></div></div>
