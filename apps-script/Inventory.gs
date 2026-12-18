@@ -1,0 +1,2206 @@
+/**
+ * ระบบเบิกจ่ายและตรวจนับพัสดุคลังย่อย ผมต. กฟจ.ลำปาง — ย้ายมาเป็นเมนูหนึ่งของระบบมอบหมายงาน (ตั้งแต่ 2026-12-19.1)
+ * ใช้ฐานข้อมูลเดิม: Google Sheet "ฐานข้อมูลเบิกจ่ายพัสดุ ผมต." (Config INV_SHEET_ID ของระบบมอบหมายงาน)
+ * เข้าสู่ระบบครั้งเดียวที่ระบบมอบหมายงาน บทบาทในระบบพัสดุ (ผู้อนุมัติ/ผู้จ่ายของ/ผู้เบิก) ยังอ่านจากชีต Users เดิม
+ * ใบสั่งเบิกมีแหล่งเดียว: คำร้องที่ส่งผ่านเมนู "ส่งคำร้อง" (source = WEBAPP) ไม่ดึงจากชีต ผบส. อีก
+ *
+ * ทั้งไฟล์อยู่ในฟังก์ชัน INV_MODULE_ เพื่อไม่ให้ชื่อฟังก์ชันชนกับ Code.gs (ระบบมอบหมายงานเรียกผ่าน inv_())
+ */
+function INV_MODULE_(INV_ID_) {
+// ===================== ค่าคงที่ =====================
+const ROLE = { APPROVER: 'APPROVER', ISSUER: 'ISSUER', REQUESTER: 'REQUESTER' };
+const ITEM_STATUS = { IN_STOCK: 'IN_STOCK', RESERVED: 'RESERVED', ISSUED: 'ISSUED', NOT_IN_SAP: 'NOT_IN_SAP' }; /* NOT_IN_SAP = คงคลังเดิมแต่ไม่อยู่ใน IQ09 ล่าสุด */
+const REQ_STATUS = {
+  PENDING: 'PENDING', APPROVED: 'APPROVED', REJECTED: 'REJECTED',
+  ISSUED: 'ISSUED', CLOSED: 'CLOSED', CANCELLED: 'CANCELLED'
+};
+const SESSION_HOURS = 6;
+const inStore_ = i => i.status === ITEM_STATUS.IN_STOCK || i.status === ITEM_STATUS.RESERVED; // ของยังอยู่ในคลังจริง
+const TZ = 'Asia/Bangkok';
+
+// ===================== Web app entry =====================
+function doGet(e) {
+  const q = (e && e.parameter) || {};
+  if (q.decide) return decidePage_(q);   /* ลิงก์ อนุมัติ/ไม่อนุมัติ จากอีเมลลงทะเบียน */
+  if (q.api === 'ping') return json_({ ok: true, data: { app: 'stock-api', time: now_() } });   /* ทดสอบ API จาก GitHub Pages */
+  const front = frontendUrl_();
+  if (front && !q.legacy) return movedPage_(front + (q.page === 'register' ? '?page=register' : ''));
+  return HtmlService.createTemplateFromFile('Index').evaluate()
+    .setTitle('ระบบเบิกจ่ายพัสดุ ผมต.')
+    .addMetaTag('viewport', 'width=device-width, initial-scale=1')
+    .setXFrameOptionsMode(HtmlService.XFrameOptionsMode.ALLOWALL);
+}
+
+/** จุดเรียกเดียวจากหน้าเว็บ: google.script.run.api(token, action, payload) */
+function api(token, action, payload) {
+  try {
+    payload = payload || {};
+    if (action === 'photoData') { const u0 = getSession_(token); if (!u0) return { ok: false, error: 'SESSION_EXPIRED', message: 'กรุณาเข้าสู่ระบบใหม่' }; return ok_(photoData_(payload)); }
+    try { ensureCtSplit_(); } catch (e) { console.error('แยก CT: ' + e); }
+    if (action === 'login') return ok_(login_(payload.username, payload.password));
+    if (action === 'config') return ok_(publicConfig_());
+    if (action === 'requestReset') return ok_(requestReset_(payload.username));
+    if (action === 'confirmReset') return ok_(confirmReset_(payload.username, payload.otp, payload.password));
+    if (action === 'register') return ok_(register_(payload));
+    if (action === 'registerOptions') return ok_({ affils: AFFILS });
+    const user = getSession_(token);
+    if (!user) return { ok: false, error: 'SESSION_EXPIRED', message: 'กรุณาเข้าสู่ระบบใหม่' };
+    const fn = ACTIONS[action];
+    if (!fn) throw new Error('ไม่รู้จักคำสั่ง: ' + action);
+    return ok_(fn(user, payload));
+  } catch (e) {
+    console.error(action, e && e.stack);
+    return { ok: false, error: 'ERROR', message: String(e && e.message || e) };
+  }
+}
+/** API สำหรับหน้าเว็บที่โฮสต์นอก Apps Script (GitHub Pages)
+ *  POST body (text/plain) = {"token":"...","action":"...","payload":{...}}  ตอบกลับเป็น JSON รูปแบบเดียวกับ api() */
+function doPost(e) {
+  let req;
+  try { req = JSON.parse((e && e.postData && e.postData.contents) || '{}'); }
+  catch (err) { return json_({ ok: false, error: 'BAD_REQUEST', message: 'รูปแบบคำขอไม่ถูกต้อง' }); }
+  const t0 = Date.now(), res = api(req.token || null, String(req.action || ''), req.payload || {});
+  res.ms = Date.now() - t0;   /* เวลาที่ server ใช้ (มิลลิวินาที) */
+  return json_(res);
+}
+function json_(obj) { return ContentService.createTextOutput(JSON.stringify(obj)).setMimeType(ContentService.MimeType.JSON); }
+/** URL หน้าเว็บบน GitHub Pages (Config FRONTEND_URL) ถ้าตั้งไว้ ลิงก์ /exec เดิมจะพาไปหน้าใหม่ */
+function frontendUrl_() { return String(config_().FRONTEND_URL || '').trim().replace(/[?#].*$/, ''); }
+function movedPage_(url) {
+  const u = esc_(url);
+  return HtmlService.createHtmlOutput(
+    `<div style="font-family:Tahoma,sans-serif;max-width:480px;margin:60px auto;padding:28px;border:1px solid #d6dde3;border-radius:12px;text-align:center">
+      <div style="font-size:40px">📦</div>
+      <p style="font-size:17px;color:#1c2b39">ระบบเบิกจ่ายพัสดุ ผมต. ย้ายไปที่อยู่ใหม่แล้ว<br>(สแกนบาร์โค้ดด้วยกล้องสดได้)</p>
+      <a target="_top" href="${u}" style="display:inline-block;background:#5b2c83;color:#fff;text-decoration:none;font-weight:bold;padding:12px 26px;border-radius:8px">เปิดระบบ</a>
+      <p style="font-size:13px;color:#62717e;margin-top:16px;word-break:break-all">${u}</p></div>`)
+    .setTitle('ระบบเบิกจ่ายพัสดุ ผมต.').addMetaTag('viewport', 'width=device-width, initial-scale=1')
+    .setXFrameOptionsMode(HtmlService.XFrameOptionsMode.ALLOWALL);
+}
+function ok_(data) { return { ok: true, data: JSON.parse(JSON.stringify(data === undefined ? null : data)) }; }
+
+const ACTIONS = {
+  logout: (u, p) => { CacheService.getScriptCache().remove('S_' + p.token); try { PropertiesService.getScriptProperties().deleteProperty('S_' + p.token); } catch (e) {} return true; },
+  me: (u) => u,
+  dashboard: dashboard_,
+  searchItems: searchItems_,
+  getItem: getItem_,
+  materials: materials_,
+  openCount: openCount_,
+  listCounts: listCounts_,
+  countLookup: countLookup_,
+  countScan: countScan_,
+  countSummary: countSummary_,
+  closeCount: closeCount_,
+  countImport: countImport_,
+  countClearCategory: countClearCategory_,
+  countCandidates: countCandidates_,
+  ordersSync: ordersSync_,
+  listOrders: listOrders_,
+  getOrder: getOrder_,
+  createOrderManual: createOrderManual_,
+  stockList: stockList_,
+  orderAddItem: (u, p) => withLock_(() => { const r = orderAddItem_(u, p); crAutoAck_(u, p.order_no); return r; }),
+  orderRemoveLine: orderRemoveLine_,
+  orderComplete: (u, p) => withLock_(() => { const r = orderComplete_(u, p); crAutoAck_(u, p.order_no); return r; }),
+  crAck: (u, p) => crAck_(CTX_, p),
+  orderCancelIssue: orderCancelIssue_,
+  orderCancel: orderCancel_,
+  orderReopen: orderReopen_,
+  registerDevice: registerDevice_,
+  orderDispatch: orderDispatch_,
+  previewImport: previewImport_,
+  commitImport: commitImport_,
+  listUsers: listUsers_,
+  setUser: setUser_,
+  report: report_,
+  myAccount: myAccount_,
+  requestEmailVerify: requestEmailVerify_,
+  confirmEmail: confirmEmail_,
+  setUserEmail: setUserEmail_
+};
+
+// ===================== ตัวช่วยชีต =====================
+let SS_ = null;
+function ss_() { return SS_ || (SS_ = SpreadsheetApp.openById(INV_ID_)); }   /* ฐานข้อมูลเดิม เปิดจาก Config INV_SHEET_ID ของระบบมอบหมายงาน */
+function sh_(name) {
+  const s = ss_().getSheetByName(name);
+  if (!s) throw new Error('ไม่พบชีต ' + name);
+  return s;
+}
+/* ===== แคชตาราง (เร่งความเร็ว v2026-11-30.6) =====
+ * อ่านชีตครั้งแรกแล้วเก็บใน CacheService (ใช้ร่วมทุกคำขอ) + จำในคำขอเดียวกัน
+ * เขียนผ่าน append_/appendMany_/update_ หรือแก้ชีตด้วยมือ (onEdit) จะล้างแคชของชีตนั้นทันที */
+const TABLE_TTL = 10 * 60, CHUNK = 30000;
+const MEMO_ = {};
+function tver_(name) {
+  const c = CacheService.getScriptCache(), k = 'ITV_' + name;
+  let v = c.get(k);
+  if (!v) { v = String(Date.now()); c.put(k, v, TABLE_TTL); }
+  return v;
+}
+function bump_(name) {
+  delete MEMO_[name];
+  try { CacheService.getScriptCache().put('ITV_' + name, String(Date.now()) + Math.random().toString(36).slice(2, 6), TABLE_TTL); } catch (e) {}
+}
+function cacheGetBig_(key) {
+  const c = CacheService.getScriptCache(), n = +(c.get(key) || 0);
+  if (!n) return null;
+  const keys = []; for (let i = 0; i < n; i++) keys.push(key + '_' + i);
+  const got = c.getAll(keys), parts = [];
+  for (let i = 0; i < n; i++) { if (got[keys[i]] == null) return null; parts.push(got[keys[i]]); }
+  try { return JSON.parse(parts.join('')); } catch (e) { return null; }
+}
+function cachePutBig_(key, obj) {
+  try {
+    const str = JSON.stringify(obj), parts = {};
+    let n = 0; for (let i = 0; i < str.length; i += CHUNK) parts[key + '_' + n++] = str.slice(i, i + CHUNK);
+    if (n > 200) return; /* ใหญ่เกินไม่เก็บ */
+    const c = CacheService.getScriptCache(); c.putAll(parts, TABLE_TTL); c.put(key, String(n), TABLE_TTL);
+  } catch (e) { console.warn('cache put ' + key + ': ' + e); }
+}
+/** แก้ชีตด้วยมือใน Google Sheet = ล้างแคชของชีตนั้น (simple trigger ทำงานเอง ไม่ต้องตั้งค่า) */
+function onEdit(e) { try { bump_(e.range.getSheet().getName()); } catch (err) {} }
+function clearCache() { ['Config', 'Categories', 'StatusCodes', 'Materials', 'Users', 'Items', 'Requests', 'RequestLines', 'Transactions', 'CountSessions', 'CountLines', 'ItemPhotos', 'Orders', 'OrderLines', 'IssuedItems'].forEach(bump_); console.log('ล้างแคชแล้ว'); }
+function rawValues_(name) {
+  if (MEMO_[name]) return MEMO_[name];
+  const ver = tver_(name), key = 'IT_' + name + '_' + ver;
+  let values = cacheGetBig_(key);
+  if (!values) { values = sh_(name).getDataRange().getDisplayValues(); cachePutBig_(key, values); }
+  /* แถวที่เพิ่ง เพิ่ม/แก้ หลังเก็บแคช (เก็บแยกเป็นชุดเล็ก ไม่ต้องอ่านทั้งชีตใหม่) */
+  const ov = CacheService.getScriptCache().get('ITP_' + name + '_' + ver);
+  if (ov) { const m = JSON.parse(ov); Object.keys(m).forEach(r => { setRow_(values, +r, m[r]); }); }
+  MEMO_[name] = values;
+  return values;
+}
+function setRow_(values, rowNum, vals) {
+  const w = (values[0] || vals).length;
+  while (values.length < rowNum - 1) values.push(new Array(w).fill(''));
+  values[rowNum - 1] = vals.map(v => v == null ? '' : String(v));
+}
+/** บันทึกแถวที่เขียนลงชีตแล้วเข้าแคชด้วย (ไม่ล้างทั้งตาราง) */
+function patchRows_(name, start, rows) {
+  const lock = LockService.getDocumentLock();
+  if (!lock || !lock.tryLock(5000)) return bump_(name);
+  try {
+    const c = CacheService.getScriptCache(), ver = tver_(name), key = 'ITP_' + name + '_' + ver;
+    const m = JSON.parse(c.get(key) || '{}');
+    rows.forEach((r, i) => { m[start + i] = r.map(v => v == null ? '' : String(v)); });
+    const str = JSON.stringify(m);
+    if (str.length > 30000) return bump_(name); /* ชุดแก้ใหญ่แล้ว อ่านชีตใหม่ทั้งหมดครั้งถัดไป */
+    c.put(key, str, TABLE_TTL);
+    if (MEMO_[name]) rows.forEach((r, i) => setRow_(MEMO_[name], start + i, r));
+  } catch (e) { bump_(name); } finally { try { lock.releaseLock(); } catch (e) {} }
+}
+/** อ่านทั้งชีตเป็น object (ทุกค่าเป็นข้อความ) พร้อม _row = เลขแถวจริง */
+function table_(name) {
+  const values = rawValues_(name).slice();
+  const header = values.shift() || [];
+  const rows = values.map((r, i) => {
+    const o = { _row: i + 2 };
+    header.forEach((h, j) => { o[h] = r[j]; });
+    return o;
+  }).filter(o => header.some(h => o[h] !== ''));
+  return { get sheet() { return sh_(name); }, header: header, rows: rows };
+}
+function headerOf_(name) { return (rawValues_(name)[0] || []).slice(); }
+function append_(name, obj) {
+  const s = sh_(name), h = headerOf_(name);
+  const row = h.map(k => obj[k] === undefined || obj[k] === null ? '' : String(obj[k]));
+  const at = s.getLastRow() + 1;
+  s.getRange(at, 1, 1, h.length).setNumberFormat('@').setValues([row]);
+  patchRows_(name, at, [row]);
+}
+function appendMany_(name, objs) {
+  if (!objs.length) return;
+  const s = sh_(name), h = headerOf_(name);
+  const rows = objs.map(o => h.map(k => o[k] === undefined || o[k] === null ? '' : String(o[k])));
+  const at = s.getLastRow() + 1;
+  s.getRange(at, 1, rows.length, h.length).setNumberFormat('@').setValues(rows);
+  patchRows_(name, at, rows);
+}
+/** แก้บางคอลัมน์ของแถว */
+function update_(name, rowNum, patch) {
+  const s = sh_(name), h = headerOf_(name);
+  const range = s.getRange(rowNum, 1, 1, h.length);
+  const cur = range.getDisplayValues()[0];
+  const cached = rawValues_(name)[rowNum - 1];
+  if (!cached || String(cached[0]) !== String(cur[0])) { /* มีคนแทรก/ลบแถวในชีตด้วยมือ ข้อมูลในแคชเลื่อน */
+    bump_(name); throw new Error('ข้อมูลในชีต ' + name + ' เพิ่งถูกแก้ไข กรุณาลองใหม่อีกครั้ง');
+  }
+  h.forEach((k, j) => { if (patch[k] !== undefined) cur[j] = String(patch[k]); });
+  range.setNumberFormat('@').setValues([cur]);
+  patchRows_(name, rowNum, [cur]);
+}
+/** หาแถวจากค่าในคอลัมน์ (ตรงทั้งเซลล์ ไม่สนตัวพิมพ์) อ่านจากแคช */
+function findRow_(name, colName, value) {
+  if (value === '' || value == null) return null;
+  const v = String(value).toLowerCase();
+  const t = table_(name);
+  if (t.header.indexOf(colName) < 0) return null;
+  return t.rows.find(o => String(o[colName]).toLowerCase() === v) || null;
+}
+function now_() { return Utilities.formatDate(new Date(), TZ, 'yyyy-MM-dd HH:mm:ss'); }
+function today_() { return Utilities.formatDate(new Date(), TZ, 'yyMMdd'); }
+function withLock_(fn) { return WO_LOCK_(fn); }   /* ล็อกเดียวกับระบบมอบหมายงาน (เรียกซ้อนกันได้) */
+function config_() {
+  const c = {};
+  table_('Config').rows.forEach(r => { c[r.key] = r.value; });
+  return c;
+}
+function setConfig_(key, value) {
+  const r = findRow_('Config', 'key', key);
+  if (r) update_('Config', r._row, { value: value }); else append_('Config', { key: key, value: value });
+}
+function publicConfig_() {
+  return {
+    appName: config_().APP_NAME,
+    appUrl: frontendUrl_() || String(config_().PUBLIC_URL || '').trim() || ScriptApp.getService().getUrl(),
+    categories: table_('Categories').rows.map(stripRow_),
+    statusCodes: table_('StatusCodes').rows.map(stripRow_)
+  };
+}
+function stripRow_(o) { const c = Object.assign({}, o); delete c._row; return c; }
+function need_(user, roles) {
+  if (roles.indexOf(user.role) < 0) throw new Error('สิทธิ์ของคุณทำรายการนี้ไม่ได้');
+}
+function normSerial_(s) { return String(s || '').trim().toUpperCase().replace(/\s+/g, ''); }
+
+// ===================== เข้าสู่ระบบ (ใช้ชีต Register ของ Dashboard ผมต.) =====================
+/* กติกาเดียวกับ Dashboard: Username ไม่สนตัวพิมพ์, สถานะบัญชีว่าง = บัญชีเดิมก่อนมีระบบอนุมัติ (ใช้ได้),
+   "รออนุมัติ" / "ไม่อนุมัติ" เข้าไม่ได้, รหัสผิด 5 ครั้งล็อก 15 นาที */
+const MAX_FAIL = 5, LOCK_SEC = 15 * 60;
+function login_(username, password) {
+  username = String(username || '').trim();
+  password = String(password || '');
+  if (!username || !password) throw new Error('กรุณากรอกชื่อผู้ใช้และรหัสผ่าน');
+  const cache = CacheService.getScriptCache(), fk = 'F_' + username.toLowerCase();
+  const fails = +(cache.get(fk) || 0);
+  if (fails >= MAX_FAIL) throw new Error('บัญชีถูกล็อกชั่วคราว 15 นาที เนื่องจากกรอกรหัสผ่านผิดหลายครั้ง');
+
+  const r = reg_(), f = regFind_(r, username);
+  const fmt = f ? verifyPassword_(password, regGet_(r, f.rec, 'Password')) : '';
+  if (!fmt) {
+    cache.put(fk, String(fails + 1), LOCK_SEC);
+    authLog_(username, 'LOGIN', '', f ? 'BAD_PASSWORD' : 'NO_USER');
+    throw new Error('ชื่อผู้ใช้หรือรหัสผ่านไม่ถูกต้อง' + (fails + 1 >= 3 ? ' (เหลือ ' + (MAX_FAIL - fails - 1) + ' ครั้งก่อนถูกล็อก)' : ''));
+  }
+  cache.remove(fk);
+  const cfg = config_();
+  if (!cfg.PASSWORD_HASH_FORMAT) setConfig_('PASSWORD_HASH_FORMAT', fmt); /* เรียนรู้สูตร hash ของ Dashboard จากการล็อกอินจริง */
+
+  const empId = f.empId;
+  const local = findRow_('Users', 'emp_id', empId);
+  const isApprover = local && local.role === ROLE.APPROVER;
+  const st = regGet_(r, f.rec, 'สถานะบัญชี');
+  if ((st === ST_PENDING || st === ST_NO) && !isApprover) {
+    authLog_(username, 'LOGIN', '', 'STATUS_' + st);
+    throw new Error(st === ST_PENDING ? 'บัญชีของคุณกำลังรอผู้ดูแลระบบอนุมัติ กรุณาลองใหม่ภายหลัง' : 'บัญชีนี้ไม่ได้รับอนุมัติให้ใช้งาน กรุณาติดต่อผู้ดูแลระบบ');
+  }
+  if (local && String(local.active).toUpperCase() === 'FALSE') throw new Error('บัญชีถูกปิดการใช้งานในระบบพัสดุ');
+
+  if (!local) { /* เข้าระบบพัสดุครั้งแรก = ผู้เบิก (ผู้อนุมัติเปลี่ยนบทบาทได้ที่เมนู ผู้ใช้) */
+    append_('Users', { emp_id: empId, full_name: f.name, position: regGet_(r, f.rec, 'สังกัด'),
+      role: ROLE.REQUESTER, active: 'TRUE', note: 'สร้างอัตโนมัติเมื่อเข้าระบบครั้งแรก (บัญชี Dashboard)', updated_at: now_() });
+  }
+  const user = {
+    id: empId, username: f.username,
+    name: (local && local.full_name) || f.name,
+    position: (local && local.position) || regGet_(r, f.rec, 'สังกัด'),
+    role: (local && local.role) || ROLE.REQUESTER
+  };
+  const token = Utilities.getUuid();
+  sessSave_(token, user);
+  authLog_(f.username, 'LOGIN', '', 'OK');
+  return { token: token, user: user };
+}
+/** รูปแบบรหัสผ่านใน Register: sha256$<salt>$<hex> */
+const HASH_FORMATS = {
+  'salt|pw': (salt, pw) => salt + '|' + pw,   /* สูตรจริงของ Dashboard ผมต. (hash_ ในโค้ด Dashboard) */
+  'salt+pw': (salt, pw) => salt + pw, 'pw+salt': (salt, pw) => pw + salt,
+  'salt:pw': (salt, pw) => salt + ':' + pw, 'pw:salt': (salt, pw) => pw + ':' + salt
+};
+/** คืนชื่อสูตรที่ตรง (ใช้เป็น true/false ได้) */
+function verifyPassword_(pw, stored) {
+  const parts = String(stored || '').split('$');
+  if (parts.length !== 3 || parts[0] !== 'sha256') return ''; // ไม่รับรหัสผ่านแบบข้อความธรรมดา
+  const salt = parts[1], hash = parts[2].toLowerCase();
+  return Object.keys(HASH_FORMATS).find(k => sha256Hex_(HASH_FORMATS[k](salt, pw)) === hash) || '';
+}
+function makeHash_(pw) {
+  const fmt = 'salt|pw'; /* ต้องตรงกับ hash_ ของ Dashboard เสมอ ไม่งั้นรหัสที่ตั้งจากระบบพัสดุจะเข้า Dashboard ไม่ได้ */
+  const salt = Utilities.getUuid().replace(/-/g, '').slice(0, 16);
+  return 'sha256$' + salt + '$' + sha256Hex_(HASH_FORMATS[fmt](salt, pw));
+}
+function sha256Hex_(s) {
+  return Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, s, Utilities.Charset.UTF_8)
+    .map(b => ('0' + (b & 0xff).toString(16)).slice(-2)).join('');
+}
+/* v2026-12-04.24: เก็บ session ใน ScriptProperties ด้วย (แคชของ Google ถูกล้างก่อนกำหนดได้ ทำให้ผู้ใช้หลุดต้องล็อกอินใหม่บ่อย) */
+function sessSave_(token, user) {
+  CacheService.getScriptCache().put('S_' + token, JSON.stringify(user), SESSION_HOURS * 3600);
+  try {
+    const pr = PropertiesService.getScriptProperties(), now = Date.now(), all = pr.getProperties();
+    Object.keys(all).forEach(k => { if (k.indexOf('S_') === 0) { try { if (JSON.parse(all[k]).exp < now) pr.deleteProperty(k); } catch (e) { pr.deleteProperty(k); } } });
+    pr.setProperty('S_' + token, JSON.stringify({ u: user, exp: now + SESSION_HOURS * 3600 * 1000 }));
+  } catch (e) { console.warn('session prop: ' + e); }
+}
+function getSession_(token) {
+  if (!token) return null;
+  const c = CacheService.getScriptCache();
+  let raw = c.get('S_' + token);
+  if (!raw) {
+    try {
+      const pr = PropertiesService.getScriptProperties(), sp = pr.getProperty('S_' + token);
+      if (sp) {
+        const o = JSON.parse(sp);
+        if (o.exp > Date.now()) { raw = JSON.stringify(o.u); pr.setProperty('S_' + token, JSON.stringify({ u: o.u, exp: Date.now() + SESSION_HOURS * 3600 * 1000 })); }
+        else pr.deleteProperty('S_' + token);
+      }
+    } catch (e) {}
+  }
+  if (!raw) return null;
+  const u = JSON.parse(raw);
+  // อ่านบทบาทล่าสุดทุกครั้ง เผื่อผู้อนุมัติเปลี่ยนสิทธิ์ระหว่างใช้งาน
+  const local = findRow_('Users', 'emp_id', u.id);
+  if (local) {
+    if (String(local.active).toUpperCase() === 'FALSE') return null;
+    u.role = local.role;
+  }
+  c.put('S_' + token, JSON.stringify(u), SESSION_HOURS * 3600);
+  return u;
+}
+
+// ===================== Dashboard / ค้นหา =====================
+function dashboard_(user) {
+  const items = table_('Items').rows;
+  const cats = table_('Categories').rows;
+  const byCat = cats.map(c => ({
+    code: c.code, name: c.name_th,
+    inStock: items.filter(i => i.category === c.code && i.status === ITEM_STATUS.IN_STOCK).length,
+    reserved: items.filter(i => i.category === c.code && i.status === ITEM_STATUS.RESERVED).length
+  }));
+  ensureOrderSheets_();
+  const orders = table_('Orders').rows;
+  const mats = table_('Materials').rows;
+  const low = mats.filter(m => m.min_stock !== '' && Number(m.min_stock) > 0).map(m => ({
+    material_code: m.material_code, description: m.description, min_stock: Number(m.min_stock),
+    inStock: items.filter(i => i.material_code === m.material_code && i.status === ITEM_STATUS.IN_STOCK).length
+  })).filter(m => m.inStock < m.min_stock);
+  return {
+    user: user,
+    totalInStock: items.filter(i => i.status === ITEM_STATUS.IN_STOCK).length,
+    byCat: byCat,
+    stock: stockBreakdown_(items, cats, mats),
+    waitingOrders: orders.filter(r => r.status === ORDER_ST.WAITING).length,
+    lowStock: low,
+    openCount: table_('CountSessions').rows.filter(c => c.status === 'OPEN').map(stripRow_)
+  };
+}
+function searchItems_(user, p) {
+  const q = String(p.q || '').trim().toUpperCase();
+  let rows = table_('Items').rows;
+  if (p.category) rows = rows.filter(r => r.category === p.category);
+  if (p.status) rows = rows.filter(r => r.status === p.status);
+  if (p.material_code) rows = rows.filter(r => r.material_code === p.material_code);
+  if (q) rows = rows.filter(r => (r.serial + ' ' + r.material_code + ' ' + r.description + ' ' + r.brand + ' ' + r.mfr_serial).toUpperCase().indexOf(q) >= 0);
+  return { total: rows.length, rows: rows.slice(0, 200).map(stripRow_) };
+}
+function getItem_(user, p) {
+  const serial = normSerial_(p.serial);
+  const item = findRow_('Items', 'serial', serial);
+  /* v2026-12-08.26: p.photoOnly (หน้าตารางสรุปตรวจนับ) = เลขที่ไม่มีในทะเบียนก็คืนรูปล่าสุดให้ด้วย */
+  if (!item) { const ph = p.photoOnly ? lastPhoto_(serial, false) : null; return ph ? { item: null, history: [], lastPhoto: ph } : null; }
+  const tx = table_('Transactions').rows.filter(t => t.serial === item.serial).map(stripRow_).reverse();
+  return { item: stripRow_(item), history: tx, lastPhoto: lastPhoto_(item.serial, false) };
+}
+function materials_(user, p) {
+  const items = table_('Items').rows;
+  return table_('Materials').rows.map(m => {
+    const o = stripRow_(m);
+    o.inStock = items.filter(i => i.material_code === m.material_code && i.status === ITEM_STATUS.IN_STOCK).length;
+    return o;
+  });
+}
+
+/* ===== Dashboard หน้าแรก: คงคลังแยกประเภท × ขนาด × Batch (N/B/R) v2026-11-30.12 ===== */
+function sizeLabel_(cat, desc, material) {
+  const d = String(desc || '').toUpperCase().replace(/\s+/g, ' ');
+  if (cat === 'TR') {
+    /* เฟส: จากคำอธิบาย (1 P / 3P) ถ้าไม่มี ใช้รหัสวัสดุ 1-05-000 = 1 เฟส, 1-05-001 = 3 เฟส */
+    const k = d.match(/(\d+(?:\.\d+)?)\s*KVA/), ph = d.match(/(?:^|[^0-9])([13])\s*P(?![A-Z])/);
+    const m = String(material || '');
+    const phase = ph ? ph[1] : m.indexOf('1-05-000') === 0 ? '1' : m.indexOf('1-05-001') === 0 ? '3' : '';
+    return (phase ? phase + ' เฟส ' : 'ไม่ระบุเฟส ') + (k ? k[1] + ' kVA' : 'ไม่ระบุขนาด');
+  }
+  if (cat === 'CT' || cat === 'CTHV') { const r = d.match(/(\d+)\s*\/\s*5\s*A/); return r ? r[1] + '/5 A' : 'ไม่ระบุขนาด'; }
+  if (cat === 'METER') {
+    const ph = d.match(/(?:^|[^0-9])([13])\s*P(?![A-Z])/), w = d.match(/(?:^|[^0-9/])([234])\s*W(?![A-Z])/);
+    const rt = d.match(/(\d+)\s*\(\s*(\d+)\s*\)\s*A/) || d.match(/(\d+)\s*A\b/);
+    const tags = ['SMART', 'AMI', 'AMR', 'TOU', 'DEMAND'].filter(t => d.indexOf(t) >= 0);
+    if (d.indexOf('(E)') >= 0 && !tags.length) tags.push('อิเล็กทรอนิกส์');
+    const parts = [ph ? ph[1] + 'P' + (w ? w[1] + 'W' : '') : '', rt ? (rt[2] ? rt[1] + '(' + rt[2] + ')A' : rt[1] + 'A') : '', tags.join('/')].filter(String);
+    return parts.length ? parts.join(' ') : 'ไม่ระบุ';
+  }
+  return String(desc || 'ไม่ระบุ').trim();
+}
+const sizeNum_ = l => { const m = String(l).match(/\d+(?:\.\d+)?/); return m ? +m[0] : 1e9; };
+function stockBreakdown_(items, cats, mats) {
+  const matDesc = {};
+  mats.forEach(m => { matDesc[m.material_code] = m.description; });
+  const bk = b => { const x = String(b || '').trim().toUpperCase(); return x === 'N' || x === 'B' || x === 'R' ? x : 'X'; };
+  const out = {};
+  cats.map(c => c.code).concat(['OTHER']).forEach(code => { out[code] = { code: code, name: (cats.find(c => c.code === code) || {}).name_th || 'อื่นๆ', total: 0, reserved: 0, batch: { N: 0, B: 0, R: 0, X: 0 }, groups: {} }; });
+  items.forEach(i => {
+    if (i.status !== ITEM_STATUS.IN_STOCK && i.status !== ITEM_STATUS.RESERVED) return;
+    const c = out[i.category] || out.OTHER;
+    if (i.status === ITEM_STATUS.RESERVED) { c.reserved++; return; }
+    const b = bk(i.batch), lbl = sizeLabel_(c.code, matDesc[i.material_code] || i.description, i.material_code);
+    c.total++; c.batch[b]++;
+    const g = c.groups[lbl] || (c.groups[lbl] = { label: lbl, total: 0, batch: { N: 0, B: 0, R: 0, X: 0 } });
+    g.total++; g.batch[b]++;
+  });
+  return Object.keys(out).map(k => out[k]).filter(c => c.total || c.reserved).map(c => {
+    c.groups = Object.keys(c.groups).map(k => c.groups[k]).sort((a, b) => b.total - a.total || a.label.localeCompare(b.label));   /* มากที่สุดก่อน */
+    return c;
+  });
+}
+
+// ===================== ใบเบิก =====================
+function createRequest_(user, p) {
+  const refs = ['order_no', 'petition_no', 'ca_no'].filter(k => String(p[k] || '').trim());
+  if (!refs.length && !p.photo) throw new Error('ต้องระบุเลขใบสั่ง เลขคำร้อง หมายเลขผู้ใช้ไฟฟ้า หรือแนบรูปใบคำร้อง อย่างน้อย 1 อย่าง');
+  const lines = (p.lines || []).filter(l => l.material_code && Number(l.qty) > 0);
+  if (!lines.length) throw new Error('กรุณาเลือกพัสดุอย่างน้อย 1 รายการ');
+  const mats = {};
+  table_('Materials').rows.forEach(m => { mats[m.material_code] = m; });
+  lines.forEach(l => { if (!mats[l.material_code]) throw new Error('ไม่พบรหัสวัสดุ ' + l.material_code); });
+
+  return withLock_(() => {
+    const prefix = 'REQ-' + today_() + '-';
+    const n = table_('Requests').rows.filter(r => r.req_no.indexOf(prefix) === 0).length + 1;
+    const reqNo = prefix + ('00' + n).slice(-3);
+    const photoUrl = p.photo ? savePhoto_(p.photo, reqNo + '_ใบคำร้อง') : '';
+    append_('Requests', {
+      req_no: reqNo, created_at: now_(), requester_id: user.id, requester_name: user.name,
+      order_no: p.order_no, petition_no: p.petition_no, ca_no: p.ca_no, petition_photo_url: photoUrl,
+      purpose: p.purpose, status: REQ_STATUS.PENDING, note: p.note
+    });
+    appendMany_('RequestLines', lines.map((l, i) => ({
+      req_no: reqNo, line_no: i + 1, material_code: l.material_code,
+      description: mats[l.material_code].description, qty_requested: Number(l.qty), qty_approved: '', serials_issued: ''
+    })));
+    notify_('ใบเบิกใหม่ ' + reqNo + ' จาก ' + user.name + ' รออนุมัติ');
+    return { req_no: reqNo };
+  });
+}
+function listRequests_(user, p) {
+  let rows = table_('Requests').rows;
+  if (p.mine) rows = rows.filter(r => r.requester_id === user.id);
+  if (p.status) rows = rows.filter(r => String(p.status).split(',').indexOf(r.status) >= 0);
+  const lines = table_('RequestLines').rows;
+  return rows.reverse().slice(0, 200).map(r => {
+    const o = stripRow_(r);
+    const ls = lines.filter(l => l.req_no === r.req_no);
+    o.itemCount = ls.reduce((a, l) => a + Number(l.qty_approved || l.qty_requested || 0), 0);
+    o.summary = ls.map(l => l.description + ' x' + (l.qty_approved || l.qty_requested)).join(', ');
+    return o;
+  });
+}
+function getRequest_(user, p) {
+  const r = findRow_('Requests', 'req_no', p.req_no);
+  if (!r) throw new Error('ไม่พบใบเบิก ' + p.req_no);
+  const lines = table_('RequestLines').rows.filter(l => l.req_no === r.req_no).map(l => {
+    const o = stripRow_(l);
+    o.serials = l.serials_issued ? l.serials_issued.split(',') : [];
+    return o;
+  });
+  return { request: stripRow_(r), lines: lines };
+}
+function approveRequest_(user, p) {
+  need_(user, [ROLE.APPROVER]);
+  return withLock_(() => {
+    const r = findRow_('Requests', 'req_no', p.req_no);
+    if (!r) throw new Error('ไม่พบใบเบิก');
+    if (r.status !== REQ_STATUS.PENDING) throw new Error('ใบเบิกนี้ไม่ได้อยู่ในสถานะรออนุมัติ');
+    if (r.requester_id === user.id) throw new Error('ผู้อนุมัติอนุมัติใบเบิกของตัวเองไม่ได้');
+    const approve = p.decision === 'APPROVE';
+    if (!approve && !String(p.note || '').trim()) throw new Error('กรุณาระบุเหตุผลที่ไม่อนุมัติ');
+    if (approve) {
+      table_('RequestLines').rows.filter(l => l.req_no === r.req_no).forEach(l => {
+        const q = p.qtys && p.qtys[l.line_no] !== undefined ? Number(p.qtys[l.line_no]) : Number(l.qty_requested);
+        if (q < 0 || q > Number(l.qty_requested)) throw new Error('จำนวนอนุมัติบรรทัด ' + l.line_no + ' ไม่ถูกต้อง');
+        update_('RequestLines', l._row, { qty_approved: q });
+      });
+    }
+    update_('Requests', r._row, {
+      status: approve ? REQ_STATUS.APPROVED : REQ_STATUS.REJECTED,
+      approver_id: user.id, approver_name: user.name, approved_at: now_(), approve_note: p.note || ''
+    });
+    notify_('ใบเบิก ' + r.req_no + (approve ? ' อนุมัติแล้ว รอจ่ายของ' : ' ไม่อนุมัติ: ' + p.note));
+    return true;
+  });
+}
+function cancelRequest_(user, p) {
+  return withLock_(() => {
+    const r = findRow_('Requests', 'req_no', p.req_no);
+    if (!r) throw new Error('ไม่พบใบเบิก');
+    if (r.requester_id !== user.id && user.role !== ROLE.APPROVER) throw new Error('ยกเลิกได้เฉพาะผู้เบิกหรือผู้อนุมัติ');
+    if ([REQ_STATUS.PENDING, REQ_STATUS.APPROVED].indexOf(r.status) < 0) throw new Error('ยกเลิกใบเบิกสถานะนี้ไม่ได้');
+    releaseReserved_(r.req_no);
+    update_('Requests', r._row, { status: REQ_STATUS.CANCELLED, note: (r.note ? r.note + ' | ' : '') + 'ยกเลิกโดย ' + user.name });
+    return true;
+  });
+}
+function releaseReserved_(reqNo) {
+  table_('Items').rows.filter(i => i.reserved_req === reqNo && i.status === ITEM_STATUS.RESERVED)
+    .forEach(i => update_('Items', i._row, { status: ITEM_STATUS.IN_STOCK, reserved_req: '', updated_at: now_() }));
+  table_('RequestLines').rows.filter(l => l.req_no === reqNo)
+    .forEach(l => update_('RequestLines', l._row, { serials_issued: '' }));
+}
+
+// ===================== จ่ายของ (สแกน) =====================
+function issueScan_(user, p) {
+  need_(user, [ROLE.ISSUER, ROLE.APPROVER]);
+  const serial = normSerial_(p.serial);
+  return withLock_(() => {
+    const r = findRow_('Requests', 'req_no', p.req_no);
+    if (!r || r.status !== REQ_STATUS.APPROVED) throw new Error('ใบเบิกนี้ยังไม่พร้อมจ่าย');
+    if (r.requester_id === user.id) throw new Error('ผู้จ่ายของต้องไม่ใช่ผู้เบิกคนเดียวกัน');
+    const item = findRow_('Items', 'serial', serial);
+    if (!item) throw new Error('ไม่พบเลขผลิตภัณฑ์ ' + serial + ' ในคลัง');
+    if (item.status === ITEM_STATUS.ISSUED) throw new Error(serial + ' ถูกจ่ายออกไปแล้ว');
+    if (item.status === ITEM_STATUS.RESERVED) throw new Error(serial + (item.reserved_req === r.req_no ? ' สแกนไปแล้วในใบนี้' : ' ถูกจองโดยใบเบิก ' + item.reserved_req));
+    const blocked = String(config_().BLOCKED_STATUSES || '').split(',').map(s => s.trim()).filter(String);
+    if (blocked.indexOf(item.user_status) >= 0) throw new Error(serial + ' สถานะ ' + item.user_status + ' ห้ามเบิก');
+    const line = table_('RequestLines').rows.find(l => l.req_no === r.req_no && l.material_code === item.material_code);
+    if (!line) throw new Error(serial + ' เป็นรหัสวัสดุ ' + item.material_code + ' ซึ่งไม่อยู่ในใบเบิกนี้');
+    const got = line.serials_issued ? line.serials_issued.split(',') : [];
+    if (got.length >= Number(line.qty_approved)) throw new Error('รายการ ' + line.description + ' ครบจำนวนแล้ว');
+    got.push(item.serial);
+    update_('RequestLines', line._row, { serials_issued: got.join(',') });
+    update_('Items', item._row, { status: ITEM_STATUS.RESERVED, reserved_req: r.req_no, updated_at: now_() });
+    lastMethod_(r.req_no, item.serial, p.method);
+    return { serial: item.serial, description: item.description, line_no: line.line_no, count: got.length, of: Number(line.qty_approved) };
+  });
+}
+function lastMethod_(reqNo, serial, method) {
+  CacheService.getScriptCache().put('IM_' + reqNo + '_' + serial, method || 'type', 21600);
+}
+function issueUnscan_(user, p) {
+  need_(user, [ROLE.ISSUER, ROLE.APPROVER]);
+  const serial = normSerial_(p.serial);
+  return withLock_(() => {
+    const item = findRow_('Items', 'serial', serial);
+    if (!item || item.reserved_req !== p.req_no) throw new Error('ชิ้นนี้ไม่ได้อยู่ในใบเบิกนี้');
+    const line = table_('RequestLines').rows.find(l => l.req_no === p.req_no && l.material_code === item.material_code);
+    if (line) update_('RequestLines', line._row, { serials_issued: line.serials_issued.split(',').filter(s => s !== item.serial).join(',') });
+    update_('Items', item._row, { status: ITEM_STATUS.IN_STOCK, reserved_req: '', updated_at: now_() });
+    return true;
+  });
+}
+function completeIssue_(user, p) {
+  need_(user, [ROLE.ISSUER, ROLE.APPROVER]);
+  return withLock_(() => {
+    const r = findRow_('Requests', 'req_no', p.req_no);
+    if (!r || r.status !== REQ_STATUS.APPROVED) throw new Error('ใบเบิกนี้ยังไม่พร้อมจ่าย');
+    const lines = table_('RequestLines').rows.filter(l => l.req_no === r.req_no);
+    const short = lines.filter(l => (l.serials_issued ? l.serials_issued.split(',').length : 0) < Number(l.qty_approved));
+    if (short.length && !p.allowPartial) throw new Error('ยังสแกนไม่ครบ: ' + short.map(l => l.description).join(', '));
+    const photoUrl = p.photo ? savePhoto_(p.photo, r.req_no + '_หลักฐานจ่าย') : '';
+    const ts = now_(), cache = CacheService.getScriptCache();
+    const tx = [];
+    table_('Items').rows.filter(i => i.reserved_req === r.req_no && i.status === ITEM_STATUS.RESERVED).forEach(i => {
+      update_('Items', i._row, { status: ITEM_STATUS.ISSUED, updated_at: ts });
+      tx.push({ tx_id: 'TX-' + Utilities.getUuid().slice(0, 8), timestamp: ts, type: 'ISSUE', serial: i.serial,
+        material_code: i.material_code, ref_no: r.req_no, user_id: user.id, user_name: user.name,
+        input_method: cache.get('IM_' + r.req_no + '_' + i.serial) || 'type', photo_url: photoUrl,
+        note: [r.order_no && 'ใบสั่ง ' + r.order_no, r.petition_no && 'คำร้อง ' + r.petition_no, r.ca_no && 'CA ' + r.ca_no].filter(String).join(' ') });
+    });
+    appendMany_('Transactions', tx);
+    update_('Requests', r._row, { status: REQ_STATUS.ISSUED, issuer_id: user.id, issuer_name: user.name, issued_at: ts });
+    notify_('ใบเบิก ' + r.req_no + ' จ่ายของแล้ว ' + tx.length + ' ชิ้น');
+    return { issued: tx.length };
+  });
+}
+function confirmReceive_(user, p) {
+  return withLock_(() => {
+    const r = findRow_('Requests', 'req_no', p.req_no);
+    if (!r || r.status !== REQ_STATUS.ISSUED) throw new Error('ใบเบิกนี้ยังไม่ได้จ่ายของ');
+    if (r.requester_id !== user.id) throw new Error('ยืนยันรับของได้เฉพาะผู้เบิก');
+    update_('Requests', r._row, { status: REQ_STATUS.CLOSED, received_at: now_() });
+    return true;
+  });
+}
+
+// ===================== ตรวจนับ =====================
+function openCount_(user, p) {
+  need_(user, [ROLE.ISSUER, ROLE.APPROVER]);
+  return withLock_(() => {
+    if (table_('CountSessions').rows.some(c => c.status === 'OPEN')) throw new Error('มีรอบตรวจนับที่เปิดอยู่แล้ว ปิดรอบเดิมก่อน');
+    const scope = p.scope || 'ALL';
+    const expected = table_('Items').rows.filter(i => inStore_(i) && (scope === 'ALL' || i.category === scope)).length;
+    const id = 'CNT-' + Utilities.formatDate(new Date(), TZ, 'yyMMdd-HHmmss');
+    append_('CountSessions', { count_id: id, started_at: now_(), scope: scope, status: 'OPEN', opened_by: user.name, expected: expected });
+    return { count_id: id, expected: expected };
+  });
+}
+function listCounts_() { return table_('CountSessions').rows.map(stripRow_).reverse(); }
+/** ขั้นที่ 1 ของการตรวจนับ: รับเลขผลิตภัณฑ์ แล้วคืนข้อมูลจาก IQ09 + รูปครั้งล่าสุด */
+function countLookup_(user, p) {
+  const serial = normSerial_(p.serial);
+  if (!serial) throw new Error('กรุณาระบุเลขผลิตภัณฑ์');
+  const cs = p.count_id ? findRow_('CountSessions', 'count_id', p.count_id) : null;
+  if (p.count_id && (!cs || cs.status !== 'OPEN')) throw new Error('รอบตรวจนับนี้ปิดแล้ว');
+  const item = findRow_('Items', 'serial', serial);
+  const dup = cs ? table_('CountLines').rows.find(l => l.count_id === cs.count_id && l.serial === serial) : null;
+  const st = item ? table_('StatusCodes').rows.find(x => x.code === item.user_status) : null;
+  let check = 'FOUND', info = 'ตรงกับข้อมูล IQ09';
+  if (!item) { check = 'EXTRA'; info = 'ไม่พบเลขนี้ในข้อมูล IQ09 (บันทึกเป็นเกินบัญชีไว้ก่อนได้)'; }
+  else if (!inStore_(item)) { check = 'EXTRA'; info = 'ทะเบียนระบุว่าจ่ายออกไปแล้ว'; }
+  else if (cs && cs.scope !== 'ALL' && item.category !== cs.scope) { check = 'EXTRA'; info = 'อยู่นอกขอบเขตรอบนี้ (' + cs.scope + ')'; }
+  return {
+    serial: serial, check: check, info: info,
+    item: item ? stripRow_(item) : null,
+    guessCategory: item ? '' : (roundPhotoCat_(serial) || guessCategory_(serial)),
+    statusMeaning: st ? st.meaning_th : '',
+    alreadyCounted: dup ? { scanned_at: dup.scanned_at, scanned_by: dup.scanned_by, result: dup.result, location: dup.location || '', input_method: dup.input_method || '' } : null,
+    lastPhoto: lastPhoto_(serial, false),
+    /* รูปที่ถ่ายไว้แล้วในรอบเดียวกัน: บันทึกได้โดยไม่ต้องถ่ายใหม่ */
+    roundPhoto: cs ? roundPhoto_(serial, cs.count_id) : null
+  };
+}
+function roundPhotoCat_(serial) {
+  ensureSheet_('ItemPhotos', PHOTO_HEADER);
+  const r = table_('ItemPhotos').rows.filter(x => normSerial_(x.serial) === serial && x.category).pop();
+  return r ? r.category : '';
+}
+function roundPhoto_(serial, countId) {
+  ensureSheet_('ItemPhotos', PHOTO_HEADER);
+  const rows = table_('ItemPhotos').rows.filter(r => normSerial_(r.serial) === serial && r.count_id === countId && r.file_id);
+  return rows.length ? stripRow_(rows[rows.length - 1]) : null;
+}
+/** รูปล่าสุดของพัสดุ (คืนรูปเป็น dataURL เพื่อให้ดูได้โดยไม่ต้องแชร์ไฟล์ใน Drive) */
+/** โหลดรูปทีหลัง (หน้าเว็บแสดงข้อมูลก่อน แล้วค่อยดึงรูป) เก็บแคช 6 ชม. */
+function photoData_(p) {
+  const id = String(p.file_id || '');
+  if (!id || !table_('ItemPhotos').rows.some(r => r.file_id === id)) throw new Error('ไม่พบรูป');
+  /* v2026-12-04.24: ไม่เก็บรูปในแคชแล้ว รูปละ ~200KB เบียดแคชตาราง/ล็อกอินจนถูกล้าง ระบบต้องอ่านชีตใหม่ทุกครั้งและผู้ใช้หลุดบ่อย */
+  const blob = DriveApp.getFileById(id).getBlob();
+  return { file_id: id, dataUrl: 'data:' + blob.getContentType() + ';base64,' + Utilities.base64Encode(blob.getBytes()) };
+}
+function lastPhoto_(serial, withImage) {
+  ensureSheet_('ItemPhotos', PHOTO_HEADER);
+  const k = normSerial_(serial);
+  const rows = table_('ItemPhotos').rows.filter(r => normSerial_(r.serial) === k);
+  if (!rows.length) return null;
+  const r = stripRow_(rows[rows.length - 1]);
+  r.total = rows.length;
+  if (withImage && r.file_id) {
+    try {
+      const blob = DriveApp.getFileById(r.file_id).getBlob();
+      r.dataUrl = 'data:' + blob.getContentType() + ';base64,' + Utilities.base64Encode(blob.getBytes());
+    } catch (e) { r.dataUrl = ''; }
+  }
+  return r;
+}
+/** ขั้นที่ 2: บันทึกผลตรวจนับ ต้องมีรูปถ่ายเสมอ */
+function countScan_(user, p) {
+  const serial = normSerial_(p.serial);
+  if (!p.photo && !p.reuse_photo) throw new Error('กรุณาถ่ายรูปพัสดุก่อนบันทึก');
+  const place = String(p.location || '').trim().slice(0, 100);
+  if (!place) throw new Error('กรุณาระบุพื้นที่จัดเก็บพัสดุ');
+  /* ตรวจก่อน แล้วเขียนรูปลง Drive นอก lock (ไม่ให้คนอื่นต้องรอระหว่างอัปโหลดรูป) */
+  const cs0 = findRow_('CountSessions', 'count_id', p.count_id);
+  if (!cs0 || cs0.status !== 'OPEN') throw new Error('รอบตรวจนับนี้ปิดแล้ว');
+  const dup0 = table_('CountLines').rows.find(l => l.count_id === cs0.count_id && l.serial === serial);
+  if (dup0 && !p.overwrite) return { serial: serial, result: dup0.result, duplicate: true };
+  const item0 = findRow_('Items', 'serial', serial);
+  const takenAt0 = p.taken_at || now_();
+  let photo, reused = null;
+  if (p.photo) photo = saveCountPhoto_(p.photo, serial, item0 ? item0.category : (p.category || 'OTHER'), takenAt0);
+  else {
+    /* ใช้รูปเดิมได้เฉพาะรูปที่ถ่ายในรอบตรวจนับเดียวกัน คนละรอบต้องถ่ายใหม่ */
+    reused = roundPhoto_(serial, cs0.count_id);
+    if (!reused) throw new Error('ไม่มีรูปของรอบนี้ กรุณาถ่ายรูปพัสดุใหม่');
+    photo = { id: reused.file_id, url: reused.file_url, name: reused.file_name, folder: reused.folder };
+  }
+  const trash = () => { if (!reused) { try { DriveApp.getFileById(photo.id).setTrashed(true); } catch (e) {} } };
+  return withLock_(() => {
+    const cs = findRow_('CountSessions', 'count_id', p.count_id);
+    if (!cs || cs.status !== 'OPEN') { trash(); throw new Error('รอบตรวจนับนี้ปิดแล้ว'); }
+    const dup = table_('CountLines').rows.find(l => l.count_id === cs.count_id && l.serial === serial);
+    if (dup && !p.overwrite) { trash(); return { serial: serial, result: dup.result, duplicate: true }; }
+    /* บันทึกใหม่ทับ (v2026-12-04.23): แก้แถวเดิมในที่ + ต่อท้ายผลเดิมลง CountLinesArchive
+     * เดิมเขียน CountLines ใหม่ทั้งชีต + อ่าน Archive ทั้งชีตทุกครั้ง ทำให้ทุกคนต้องรอ lock และแคชถูกล้าง */
+    const dupOld = dup ? (rawValues_('CountLines')[dup._row - 1] || []).slice() : null;
+    const item = findRow_('Items', 'serial', serial);
+    let result = 'FOUND', info = '';
+    if (!item) { result = 'EXTRA'; info = 'ไม่มีในทะเบียน'; }
+    else if (!inStore_(item)) { result = 'EXTRA'; info = 'ทะเบียนระบุว่าจ่ายออกแล้ว'; }
+    else if (cs.scope !== 'ALL' && item.category !== cs.scope) { result = 'EXTRA'; info = 'นอกขอบเขตรอบนี้'; }
+    const category = item ? item.category : (p.category || 'OTHER');
+    const takenAt = takenAt0;
+    const loc = p.lat !== undefined && p.lat !== null && p.lat !== '' ? { lat: p.lat, lng: p.lng, acc: p.acc } : null;
+    ensureSheet_('ItemPhotos', PHOTO_HEADER);
+    ensureHeaders_('ItemPhotos', ['location']);
+    if (!reused) append_('ItemPhotos', { serial: serial, category: category, count_id: cs.count_id, taken_at: takenAt,
+      latitude: loc ? loc.lat : '', longitude: loc ? loc.lng : '', accuracy_m: loc ? loc.acc : '',
+      file_name: photo.name, file_id: photo.id, file_url: photo.url, folder: photo.folder, taken_by: user.name, location: place });
+    ensureHeaders_('CountLines', ['photo_url', 'latitude', 'longitude', 'location']);
+    const line = { count_id: cs.count_id, serial: serial, result: result, scanned_at: takenAt, location: place,
+      scanned_by: user.name, input_method: p.method || 'type', condition: p.condition || '',
+      note: [info, reused ? 'ใช้รูปเดิมของรอบนี้ (' + reused.taken_at + ')' : (loc ? '' : 'ไม่ได้รับพิกัด')].filter(String).join(' | '),
+      photo_url: photo.url, latitude: loc ? loc.lat : (reused ? reused.latitude : ''), longitude: loc ? loc.lng : (reused ? reused.longitude : '') };
+    if (dup) {
+      archiveAppend_(headerOf_('CountLines'), [dupOld], user, 'บันทึกใหม่ทับผลเดิม');   /* เก็บผลเดิมก่อน แล้วค่อยแก้แถว */
+      update_('CountLines', dup._row, line);
+    } else append_('CountLines', line);
+    return { serial: serial, result: result, info: info, description: item ? item.description : '', file_name: photo.name };
+  });
+}
+function countSummary_(user, p) {
+  const cs = findRow_('CountSessions', 'count_id', p.count_id);
+  if (!cs) throw new Error('ไม่พบรอบตรวจนับ');
+  const lines = table_('CountLines').rows.filter(l => l.count_id === cs.count_id);
+  /* เทียบผลที่ตรวจนับไว้กับ IQ09 ปัจจุบันทุกครั้ง (นำเข้า IQ09 ใหม่แล้วผลจะปรับตามเอง ไม่ต้องนับใหม่) */
+  const scanned = classifyCountLines_(cs, lines);
+  const found = {}, scanBy = {};
+  scanned.filter(l => l.result === 'FOUND').forEach(l => { found[l.serial] = true; scanBy[normSerial_(l.serial)] = l; });
+  const expectedItems = table_('Items').rows.filter(i => inStore_(i) && (cs.scope === 'ALL' || i.category === cs.scope));
+  const missing = expectedItems.filter(i => !found[normSerial_(i.serial)]);
+  const extraLines = scanned.filter(l => l.result === 'EXTRA');
+  // ---- สรุปแยกตามประเภทอุปกรณ์ ----
+  const itemCat = {};
+  table_('Items').rows.forEach(i => { itemCat[normSerial_(i.serial)] = i.category; });
+  const photoCat = {};
+  if (extraLines.length) { ensureSheet_('ItemPhotos', PHOTO_HEADER); table_('ItemPhotos').rows.forEach(r => { if (r.category) photoCat[normSerial_(r.serial)] = r.category; }); }
+  extraLines.forEach(l => { const k = normSerial_(l.serial); l.category = itemCat[k] || photoCat[k] || guessCategory_(k); });
+  const cats = {};
+  const bucket = c => cats[c] || (cats[c] = { category: c, expected: 0, found: 0, missing: 0, extra: 0 });
+  expectedItems.forEach(i => { const b = bucket(i.category || 'OTHER'); b.expected++; if (found[normSerial_(i.serial)]) b.found++; else b.missing++; });
+  extraLines.forEach(l => { bucket(l.category).extra++; });
+  const pct = (n, d) => d ? Math.round(n / d * 1000) / 10 : null;
+  const byCategory = Object.keys(cats).map(k => cats[k]).map(b => Object.assign(b, {
+    foundPct: pct(b.found, b.expected), missingPct: pct(b.missing, b.expected), extraPct: pct(b.extra, b.expected)
+  })).sort((a, b) => b.expected - a.expected || b.extra - a.extra);
+  return {
+    session: stripRow_(cs),
+    expected: expectedItems.length,
+    found: Object.keys(found).length,
+    missing: missing.length,
+    extra: extraLines.length,
+    byCategory: byCategory,
+    missingList: missing.map(i => ({ serial: i.serial, category: i.category || 'OTHER', material_code: i.material_code, description: i.description, batch: i.batch || '' })),
+    /* รายการที่พบ (ตามบัญชี) ใช้กรองตามเลขผลิตภัณฑ์และ export จากตัวเลขในตารางสรุป */
+    foundList: expectedItems.filter(i => found[normSerial_(i.serial)]).map(i => {
+      const l = scanBy[normSerial_(i.serial)] || {};
+      return { serial: i.serial, category: i.category || 'OTHER', material_code: i.material_code, description: i.description, batch: i.batch || '',
+        location: l.location || '', scanned_at: l.scanned_at || '', scanned_by: l.scanned_by || '', input_method: l.input_method || '', note: l.note || '' };
+    }),
+    /* พื้นที่จัดเก็บที่เคยกรอก (ใช้เป็นตัวเลือกแนะนำ) ล่าสุดก่อน */
+    locations: countLocations_(),
+    extraList: extraLines,
+    recent: scanned.slice(-20).reverse()
+  };
+}
+function countLocations_() {
+  const seen = {}, out = [];
+  const rows = table_('CountLines').rows;
+  for (let k = rows.length - 1; k >= 0 && out.length < 100; k--) {
+    const v = String(rows[k].location || '').trim();
+    if (v && !seen[v]) { seen[v] = true; out.push(v); }
+  }
+  return out;
+}
+/** เหตุผลที่ระบบใส่ไว้ใน note ตอนสแกน (ตัดออกแล้วใส่เหตุผลล่าสุดแทน) */
+const COUNT_REASONS = ['ไม่มีในทะเบียน', 'ทะเบียนระบุว่าจ่ายออกแล้ว', 'นอกขอบเขตรอบนี้', 'ไม่อยู่ใน IQ09 ล่าสุด'];
+/** จัดผลของรายการที่สแกน/นำเข้าแล้วใหม่ เทียบกับ Items ปัจจุบัน (ไม่รวมแถว MISSING ที่ระบบเติมตอนปิดรอบ)
+ *  คืน array ของแถว (ไม่มี _row) พร้อม result/info ล่าสุด และ prev_result = ผลตอนบันทึก */
+function classifyCountLines_(cs, lines, items) {
+  const byS = {};
+  (items || table_('Items').rows).forEach(i => { byS[normSerial_(i.serial)] = i; });
+  return lines.filter(l => l.result !== 'MISSING').map(l => {
+    const o = stripRow_(l), k = normSerial_(o.serial), item = byS[k];
+    let info = '';
+    if (!item) info = 'ไม่มีในทะเบียน';
+    else if (item.status === ITEM_STATUS.NOT_IN_SAP) info = 'ไม่อยู่ใน IQ09 ล่าสุด';
+    else if (!inStore_(item)) info = 'ทะเบียนระบุว่าจ่ายออกแล้ว';
+    else if (cs.scope !== 'ALL' && item.category !== cs.scope) info = 'นอกขอบเขตรอบนี้';
+    o.prev_result = o.result;
+    o.result = info ? 'EXTRA' : 'FOUND';
+    o.info = info;
+    o.note = [info].concat(String(o.note || '').split(' | ').filter(x => x && COUNT_REASONS.indexOf(x) < 0)).filter(String).join(' | ');
+    if (item) o.description = item.description;
+    return o;
+  });
+}
+/** เขียนผลที่จัดใหม่กลับลงคอลัมน์ result/note ของ CountLines (ใช้หลังนำเข้า IQ09 และตอนปิดรอบ) คืนจำนวนที่เปลี่ยน */
+function syncCountLines_(cs, items) {
+  const t = table_('CountLines');
+  const mine = t.rows.filter(l => l.count_id === cs.count_id && l.result !== 'MISSING');
+  if (!mine.length) return { toFound: 0, toExtra: 0 };
+  const fresh = classifyCountLines_(cs, mine, items);
+  const rCol = t.header.indexOf('result') + 1, nCol = t.header.indexOf('note') + 1;
+  const stat = { toFound: 0, toExtra: 0 };
+  const last = t.sheet.getLastRow();
+  const rRng = t.sheet.getRange(2, rCol, last - 1, 1), nRng = t.sheet.getRange(2, nCol, last - 1, 1);
+  const rv = rRng.getDisplayValues(), nv = nRng.getDisplayValues();
+  fresh.forEach((f, k) => {
+    const row = mine[k]._row - 2;
+    if (rv[row][0] !== f.result) { if (f.result === 'FOUND') stat.toFound++; else stat.toExtra++; }
+    rv[row][0] = f.result; nv[row][0] = f.note;
+  });
+  if (stat.toFound || stat.toExtra) {
+    rRng.setNumberFormat('@').setValues(rv);
+    nRng.setNumberFormat('@').setValues(nv);
+    bump_('CountLines');
+  }
+  return stat;
+}
+/** ย้ายแถว CountLines ของรอบนี้ที่ pred(serial) เป็นจริง ไปเก็บสำรองที่ CountLinesArchive แล้วลบออกจาก CountLines
+ *  (เขียนแถวที่เหลือกลับทั้งชีตครั้งเดียว เร็วกว่าลบทีละแถว) ต้องเรียกภายใน withLock_ */
+function archiveCountLines_(countId, pred, user, label) {
+  const sheet = sh_('CountLines');
+  const all = sheet.getDataRange().getDisplayValues();
+  const head = all[0], ci = head.indexOf('count_id'), si = head.indexOf('serial');
+  const keep = [], drop = [];
+  all.slice(1).forEach(r => { (r[ci] === countId && r[si] !== '' && pred(normSerial_(r[si])) ? drop : keep).push(r); });
+  if (!drop.length) return { cleared: 0, at: now_() };
+  const a = archiveAppend_(head, drop, user, label), ts = a.ts;
+  SpreadsheetApp.flush();
+  if (a.sheet.getLastRow() < a.at + drop.length - 1) throw new Error('เก็บสำรองไม่สำเร็จ ยังไม่ได้ลบข้อมูล');
+  const n = all.length - 1;
+  if (keep.length) sheet.getRange(2, 1, keep.length, head.length).setNumberFormat('@').setValues(keep);
+  if (n > keep.length) sheet.getRange(2 + keep.length, 1, n - keep.length, head.length).clearContent();
+  bump_('CountLines');
+  return { cleared: drop.length, at: ts };
+}
+/** ต่อท้ายแถว CountLines (array ตามลำดับ head) ลงชีต CountLinesArchive
+ *  อ่านเฉพาะแถวหัวตารางของ Archive (ไม่อ่านทั้งชีต ซึ่งโตขึ้นเรื่อยๆ) v2026-12-04.23 */
+function archiveAppend_(head, rows, user, label) {
+  const archHead = head.concat(['archived_at', 'archived_by']);
+  ensureSheet_('CountLinesArchive', archHead);
+  const arch = sh_('CountLinesArchive');
+  let ah = arch.getRange(1, 1, 1, Math.max(1, arch.getLastColumn())).getDisplayValues()[0];
+  while (ah.length && ah[ah.length - 1] === '') ah.pop();
+  const add = archHead.filter(c => c && ah.indexOf(c) < 0);
+  if (add.length) { arch.getRange(1, ah.length + 1, 1, add.length).setValues([add]).setFontWeight('bold'); ah = ah.concat(add); }
+  const ts = now_(), at = arch.getLastRow() + 1, by = user.name + ' (' + label + ')';
+  arch.getRange(at, 1, rows.length, ah.length).setNumberFormat('@').setValues(rows.map(r => {
+    const o = {}; head.forEach((h, j) => { o[h] = r[j]; }); o.archived_at = ts; o.archived_by = by;
+    return ah.map(h => o[h] === undefined || o[h] === null ? '' : String(o[h]));
+  }));
+  bump_('CountLinesArchive');
+  return { sheet: arch, at: at, ts: ts };
+}
+/** รายการสำหรับแนะนำตอนพิมพ์เลขผลิตภัณฑ์ในรอบตรวจนับ: ของตามบัญชีของรอบ + ที่บันทึกแล้ว
+ *  แต่ละแถว [serial, material_code, category, description, batch, ผล (FOUND/EXTRA/''), location, brand] */
+function countCandidates_(user, p) {
+  const cs = findRow_('CountSessions', 'count_id', p.count_id);
+  if (!cs) throw new Error('ไม่พบรอบตรวจนับ');
+  const done = {};
+  table_('CountLines').rows.forEach(l => { if (l.count_id === cs.count_id && l.result !== 'MISSING') done[normSerial_(l.serial)] = l; });
+  const out = [], seen = {};
+  table_('Items').rows.forEach(i => {
+    const k = normSerial_(i.serial);
+    const l = done[k];
+    if (!l && !(inStore_(i) && (cs.scope === 'ALL' || i.category === cs.scope))) return;
+    seen[k] = true;
+    out.push([i.serial, i.material_code, i.category, i.description, i.batch || '', l ? l.result : '', l ? (l.location || '') : '', i.brand || '']);
+  });
+  Object.keys(done).forEach(k => { if (!seen[k]) { const l = done[k]; out.push([l.serial, '', guessCategory_(k), 'ไม่มีในทะเบียน IQ09', '', l.result, l.location || '', '']); } });
+  return out;
+}
+/** ล้างผลตรวจนับของประเภทเดียวในรอบที่เปิดอยู่ (ผู้อนุมัติ) เพื่อสแกนใหม่
+ *  แถวที่ล้างจะย้ายไปเก็บที่ชีต CountLinesArchive ก่อนเสมอ (กู้คืนได้) รูปใน Drive และ ItemPhotos ไม่ถูกลบ
+ *  p.commit ไม่ใส่ = ดูจำนวนก่อน */
+function countClearCategory_(user, p) {
+  need_(user, [ROLE.APPROVER]);
+  const cat = String(p.category || '').trim();
+  if (!cat) throw new Error('กรุณาเลือกประเภทอุปกรณ์');
+  const run = () => {
+    const cs = findRow_('CountSessions', 'count_id', p.count_id);
+    if (!cs || cs.status !== 'OPEN') throw new Error('ล้างได้เฉพาะรอบตรวจนับที่เปิดอยู่');
+    const itemCat = {};
+    table_('Items').rows.forEach(i => { itemCat[normSerial_(i.serial)] = i.category; });
+    const photoCat = {};
+    ensureSheet_('ItemPhotos', PHOTO_HEADER);
+    table_('ItemPhotos').rows.forEach(r => { if (r.category) photoCat[normSerial_(r.serial)] = r.category; });
+    const catOf = serial => { const k = normSerial_(serial); return itemCat[k] || photoCat[k] || guessCategory_(k); };
+    const by = { FOUND: 0, EXTRA: 0 };
+    let rows = 0;
+    table_('CountLines').rows.forEach(l => { if (l.count_id === cs.count_id && l.serial !== '' && catOf(l.serial) === cat) { rows++; by[l.result] = (by[l.result] || 0) + 1; } });
+    const out = { count_id: cs.count_id, category: cat, rows: rows, found: by.FOUND || 0, extra: by.EXTRA || 0 };
+    if (!p.commit || !rows) return out;
+    const label = 'ล้างผลตรวจนับ ' + ((table_('Categories').rows.find(c => c.code === cat) || {}).name_th || cat);
+    const r = archiveCountLines_(cs.count_id, serial => catOf(serial) === cat, user, label);
+    out.cleared = r.cleared; out.archived_at = r.at;
+    return out;
+  };
+  return p.commit ? withLock_(run) : run();
+}
+/** เดาประเภทจากรูปแบบเลข สำหรับเลขที่ไม่มีในทะเบียน (หม้อแปลง TR99-999999, โมเด็ม AA99999999) */
+function guessCategory_(serial) {
+  if (/^TR\d{2}-\d{6}$/.test(serial)) return 'TR';
+  if (/^[A-Z]{2}\d{8}$/.test(serial)) return 'MODEM';
+  return 'UNKNOWN';
+}
+function closeCount_(user, p) {
+  need_(user, [ROLE.APPROVER]);
+  const s = countSummary_(user, p);
+  return withLock_(() => {
+    const cs = findRow_('CountSessions', 'count_id', p.count_id);
+    const ts = now_();
+    syncCountLines_(cs);
+    const foundSet = {};
+    classifyCountLines_(cs, table_('CountLines').rows.filter(l => l.count_id === cs.count_id)).filter(l => l.result === 'FOUND').forEach(l => { foundSet[l.serial] = true; });
+    /* เขียนคอลัมน์ last_count_date ครั้งเดียวทั้งคอลัมน์ (เดิมเขียนทีละแถว ช้ามาก) */
+    const it = table_('Items'), col = it.header.indexOf('last_count_date');
+    if (col >= 0 && it.rows.length) {
+      const last = it.sheet.getLastRow(), rng = it.sheet.getRange(2, col + 1, last - 1, 1);
+      const vals = rng.getDisplayValues(), keyCol = it.header.indexOf('serial');
+      const serials = it.sheet.getRange(2, keyCol + 1, last - 1, 1).getDisplayValues();
+      serials.forEach((r, k) => { if (foundSet[normSerial_(r[0])]) vals[k][0] = ts.slice(0, 10); });
+      rng.setNumberFormat('@').setValues(vals);
+      bump_('Items');
+    }
+    appendMany_('CountLines', s.missingList.map(m => ({ count_id: cs.count_id, serial: m.serial, result: 'MISSING', scanned_at: ts, scanned_by: 'system', note: 'ไม่พบตอนปิดรอบ' })));
+    update_('CountSessions', cs._row, { status: 'CLOSED', closed_by: user.name, closed_at: ts,
+      found: s.found, missing: s.missing, extra: s.extra, note: p.note || '' });
+    return s;
+  });
+}
+
+/** นำเข้าเลขผลิตภัณฑ์หลายรายการจากไฟล์ (.txt / .csv / Excel) โดยไม่ต้องแนบรูป
+ *  เฉพาะผู้อนุมัติ บทบาทอื่นต้องใช้ countScan_ ที่บังคับแนบรูปทุกรายการ
+ *  p = { count_id, serials: [...], file_name, commit: true|false } (commit=false คือดูตัวอย่างก่อนบันทึก) */
+const COUNT_IMPORT_MAX = 5000;
+function countImport_(user, p) {
+  need_(user, [ROLE.APPROVER]);
+  const raw = Array.isArray(p.serials) ? p.serials : [];
+  if (!raw.length) throw new Error('ไม่พบเลขผลิตภัณฑ์ในไฟล์');
+  if (raw.length > COUNT_IMPORT_MAX) throw new Error('นำเข้าได้ครั้งละไม่เกิน ' + COUNT_IMPORT_MAX + ' รายการ');
+  const place = String(p.location || '').trim().slice(0, 100);
+  if (p.commit && !place) throw new Error('กรุณาระบุพื้นที่จัดเก็บพัสดุ');
+  const run = () => {
+    const cs = findRow_('CountSessions', 'count_id', p.count_id);
+    if (!cs || cs.status !== 'OPEN') throw new Error('รอบตรวจนับนี้ปิดแล้ว');
+    const counted = {};
+    table_('CountLines').rows.forEach(l => { if (l.count_id === cs.count_id) counted[normSerial_(l.serial)] = l; });
+    const items = {};
+    table_('Items').rows.forEach(i => { items[normSerial_(i.serial)] = i; });
+    const seen = {}, out = { found: [], extra: [], already: [], replaced: [], duplicateInFile: 0 };
+    raw.forEach(v => {
+      const serial = normSerial_(v);
+      if (!serial) return;
+      if (seen[serial]) { out.duplicateInFile++; return; }
+      seen[serial] = true;
+      if (counted[serial] && !p.overwrite) { out.already.push({ serial: serial, location: counted[serial].location || '', scanned_at: counted[serial].scanned_at || '', scanned_by: counted[serial].scanned_by || '' }); return; }
+      if (counted[serial]) out.replaced.push(serial);
+      const item = items[serial];
+      let info = '';
+      if (!item) info = 'ไม่มีในทะเบียน';
+      else if (!inStore_(item)) info = 'ทะเบียนระบุว่าจ่ายออกแล้ว';
+      else if (cs.scope !== 'ALL' && item.category !== cs.scope) info = 'นอกขอบเขตรอบนี้';
+      const row = { serial: serial, description: item ? item.description : '', info: info };
+      (info ? out.extra : out.found).push(row);
+    });
+    const summary = { total: Object.keys(seen).length, found: out.found.length, extra: out.extra.length,
+      already: out.already.length, replaced: out.replaced.length, duplicateInFile: out.duplicateInFile,
+      foundList: out.found.slice(0, 300), extraList: out.extra.slice(0, 300), alreadyList: out.already.slice(0, 300) };
+    if (!p.commit) return summary;
+    if (out.replaced.length) { const rp = {}; out.replaced.forEach(k => { rp[k] = true; }); archiveCountLines_(cs.count_id, k => !!rp[k], user, 'นำเข้าไฟล์ทับผลเดิม'); }
+    const ts = now_();
+    const src = 'นำเข้าจากไฟล์' + (p.file_name ? ' ' + String(p.file_name).slice(0, 80) : '') + ' (ไม่แนบรูป โดยผู้อนุมัติ)';
+    ensureHeaders_('CountLines', ['photo_url', 'latitude', 'longitude', 'location']);
+    appendMany_('CountLines', out.found.concat(out.extra).map(r => ({ count_id: cs.count_id, serial: r.serial,
+      result: r.info ? 'EXTRA' : 'FOUND', scanned_at: ts, location: place, scanned_by: user.name, input_method: 'file',
+      condition: '', note: [r.info, src].filter(String).join(' | ') })));
+    summary.saved = out.found.length + out.extra.length;
+    return summary;
+  };
+  return p.commit ? withLock_(run) : run();
+}
+
+// ===================== นำเข้า IQ09 =====================
+/** rows = array ของ object ที่หัวคอลัมน์เป็นภาษาไทยตาม IQ09 (อ่านจาก Excel ฝั่งหน้าเว็บด้วย SheetJS) */
+const IQ09_MAP = {
+  'เลขที่ผลิตภัณฑ์': 'serial', 'วัสดุ': 'material_code', 'คำอธิบาย': 'description', 'ชื่อผลิตภัณฑ์': 'brand',
+  'เลข-ผู้ผลิต': 'mfr_serial', 'แบทช์': 'batch', 'ประเภทสต็อค': 'stock_type', 'สถานะผู้ใช้': 'user_status',
+  'เหตุผลกิจกรรม': 'activity_reason', 'วันที่ถอดออก': 'removed_date', 'วันที่ติดตั้ง': 'installed_date',
+  'สินทรัพย์': 'asset_no', 'ที่เก็บสินค้า': 'storage_loc', 'สถานะระบบ': 'sap_status'
+};
+const SAP_FIELDS = ['material_code', 'description', 'brand', 'mfr_serial', 'batch', 'stock_type', 'user_status', 'activity_reason', 'removed_date', 'installed_date', 'asset_no', 'storage_loc', 'sap_status'];
+function mapIq09_(rows) {
+  if (!rows || !rows.length) throw new Error('ไฟล์ไม่มีข้อมูล');
+  if (!('เลขที่ผลิตภัณฑ์' in rows[0]) || !('วัสดุ' in rows[0])) throw new Error('ไม่ใช่ไฟล์ IQ09 (ไม่พบคอลัมน์ เลขที่ผลิตภัณฑ์/วัสดุ)');
+  return rows.map(r => {
+    const o = {};
+    Object.keys(IQ09_MAP).forEach(k => { o[IQ09_MAP[k]] = r[k] === undefined || r[k] === null ? '' : String(r[k]).trim(); });
+    o.serial = normSerial_(o.serial);
+    return o;
+  }).filter(o => o.serial);
+}
+/** ประเภทจากรหัสวัสดุ (+ คำอธิบาย ถ้าประเภทนั้นกำหนด desc_regex เช่น CT แรงสูง = มี 22 kV) */
+function catOf_(material, cats, desc) {
+  material = String(material || ''); desc = String(desc || '');
+  const pre = c => String(c.material_prefixes || '').split(',').some(px => px.trim() && material.indexOf(px.trim()) === 0);
+  const withRe = cats.filter(c => String(c.desc_regex || '').trim()), plain = cats.filter(c => !String(c.desc_regex || '').trim());
+  let c = withRe.find(c => { if (!pre(c)) return false; try { return new RegExp(String(c.desc_regex).trim(), 'i').test(desc); } catch (e) { return false; } });
+  if (!c) c = plain.find(pre);
+  return c ? c.code : 'OTHER';
+}
+/* ===== แยก CT แรงต่ำ / CT แรงสูง (v2026-11-30.9) — รันอัตโนมัติครั้งเดียว =====
+ * CT แรงสูง (CTHV) = รายละเอียดอุปกรณ์มี "22 kV", CT แรงต่ำ (CT) = ไม่มี */
+const CT_HV_REGEX = '22\\s*KV';
+function ensureCtSplit_() {
+  if (config_().CT_SPLIT_DONE) return;
+  withLock_(() => {
+    if (config_().CT_SPLIT_DONE) return;
+    ensureHeaders_('Categories', ['desc_regex']);
+    const cats = table_('Categories'), ct = cats.rows.find(c => c.code === 'CT');
+    if (!ct) { setConfig_('CT_SPLIT_DONE', now_() + ' (ไม่มีประเภท CT)'); return; }
+    if (ct.name_th === 'CT') update_('Categories', ct._row, { name_th: 'CT แรงต่ำ' });
+    if (!cats.rows.some(c => c.code === 'CTHV')) {
+      append_('Categories', { code: 'CTHV', name_th: 'CT แรงสูง', material_prefixes: ct.material_prefixes, serial_regex: ct.serial_regex,
+        example: ct.example, hint_th: ct.hint_th, camera_scan: ct.camera_scan, desc_regex: CT_HV_REGEX });
+    }
+    const n = reclassCt_();
+    setConfig_('CT_SPLIT_DONE', now_() + ' (ย้ายเป็น CT แรงสูง ' + n + ' ชิ้น)');
+    console.log('แยก CT แล้ว: CT แรงสูง ' + n + ' ชิ้น');
+  });
+}
+/** จัดประเภท CT ใหม่ใน Items และ Materials ตามคำอธิบาย คืนจำนวนชิ้นที่เป็น CT แรงสูง */
+function reclassCt_() {
+  const cats = table_('Categories').rows;
+  let hv = 0;
+  ['Items', 'Materials'].forEach(name => {
+    const t = table_(name), h = t.header, cc = h.indexOf('category'), mc = h.indexOf('material_code'), dc = h.indexOf('description');
+    if (cc < 0 || mc < 0 || !t.rows.length) return;
+    const s = t.sheet, last = s.getLastRow();
+    const data = s.getRange(2, 1, last - 1, h.length).getDisplayValues();
+    let changed = false;
+    data.forEach(row => {
+      if (row[cc] !== 'CT' && row[cc] !== 'CTHV') return;
+      const c = catOf_(row[mc], cats, dc >= 0 ? row[dc] : '');
+      if (c === 'CTHV' && name === 'Items') hv++;
+      if (c !== row[cc]) { row[cc] = c; changed = true; }
+    });
+    if (changed) { s.getRange(2, cc + 1, data.length, 1).setNumberFormat('@').setValues(data.map(r => [r[cc]])); bump_(name); }
+  });
+  return hv;
+}
+function diffImport_(rows) {
+  const incoming = mapIq09_(rows);
+  const items = table_('Items').rows;
+  const byS = {};
+  items.forEach(i => { byS[i.serial] = i; });
+  const inc = {};
+  incoming.forEach(r => { inc[r.serial] = r; });
+  const added = incoming.filter(r => !byS[r.serial]);
+  const changed = incoming.filter(r => byS[r.serial] && SAP_FIELDS.some(f => String(byS[r.serial][f]) !== r[f]));
+  const missing = items.filter(i => i.status === ITEM_STATUS.IN_STOCK && !inc[i.serial] && i.source !== 'MANUAL'); /* อุปกรณ์ที่ลงทะเบียนเอง ไม่อยู่ใน IQ09 อยู่แล้ว */
+  const back = items.filter(i => i.status === ITEM_STATUS.NOT_IN_SAP && inc[i.serial]);
+  const issuedButInSap = items.filter(i => i.status === ITEM_STATUS.ISSUED && inc[i.serial]);
+  return { incoming: incoming, added: added, changed: changed, missing: missing, back: back, issuedButInSap: issuedButInSap, byS: byS };
+}
+/** ผลกระทบต่อรอบตรวจนับที่เปิดอยู่ ถ้านำเข้า IQ09 นี้ (คำนวณจาก Items จำลองหลังนำเข้า) */
+function countImpact_(d) {
+  const cs = table_('CountSessions').rows.find(c => c.status === 'OPEN');
+  if (!cs) return null;
+  const cats = table_('Categories').rows;
+  const gone = {}, back = {}, chg = {};
+  d.missing.forEach(r => { gone[r.serial] = true; });
+  d.back.forEach(r => { back[r.serial] = true; });
+  d.changed.forEach(r => { chg[r.serial] = r; });
+  const sim = table_('Items').rows.map(i => {
+    const o = Object.assign({}, i), r = chg[i.serial];
+    if (gone[i.serial]) o.status = ITEM_STATUS.NOT_IN_SAP;
+    if (back[i.serial]) o.status = ITEM_STATUS.IN_STOCK;
+    if (r) { Object.assign(o, r); o.category = catOf_(r.material_code, cats, r.description); }
+    return o;
+  }).concat(d.added.map(r => Object.assign({}, r, { category: catOf_(r.material_code, cats, r.description), status: ITEM_STATUS.IN_STOCK })));
+  const lines = table_('CountLines').rows.filter(l => l.count_id === cs.count_id);
+  const before = classifyCountLines_(cs, lines), after = classifyCountLines_(cs, lines, sim);
+  let toFound = 0, toExtra = 0;
+  after.forEach((a, k) => { if (a.result !== before[k].result) { if (a.result === 'FOUND') toFound++; else toExtra++; } });
+  const found = {};
+  after.filter(a => a.result === 'FOUND').forEach(a => { found[a.serial] = true; });
+  const expItems = sim.filter(i => inStore_(i) && (cs.scope === 'ALL' || i.category === cs.scope));
+  return { count_id: cs.count_id, counted: after.length, toFound: toFound, toExtra: toExtra,
+    expected: expItems.length, found: Object.keys(found).length, missing: expItems.filter(i => !found[normSerial_(i.serial)]).length,
+    extra: after.filter(a => a.result === 'EXTRA').length };
+}
+function previewImport_(user, p) {
+  need_(user, [ROLE.ISSUER, ROLE.APPROVER]);
+  const d = diffImport_(p.rows);
+  const pick = a => a.slice(0, 100).map(x => ({ serial: x.serial, material_code: x.material_code, description: x.description, user_status: x.user_status }));
+  return { openCount: countImpact_(d), back: d.back.length, total: d.incoming.length, added: d.added.length, changed: d.changed.length, missing: d.missing.length,
+    issuedButInSap: d.issuedButInSap.length,
+    addedList: pick(d.added), changedList: pick(d.changed), missingList: pick(d.missing), issuedButInSapList: pick(d.issuedButInSap) };
+}
+function commitImport_(user, p) {
+  need_(user, [ROLE.ISSUER, ROLE.APPROVER]);
+  return withLock_(() => {
+    const d = diffImport_(p.rows);
+    const cats = table_('Categories').rows;
+    const id = 'IMP-' + Utilities.formatDate(new Date(), TZ, 'yyyyMMdd-HHmm');
+    const ts = now_();
+    // อัปเดตแถวที่เปลี่ยน (เขียนทั้งชีตครั้งเดียวเพื่อความเร็ว)
+    const s = sh_('Items'), h = headerOf_('Items');
+    const impact = countImpact_(d);
+    if ((d.changed.length || d.missing.length || d.back.length) && s.getLastRow() > 1) {
+      const data = s.getRange(2, 1, s.getLastRow() - 1, h.length).getDisplayValues();
+      const sIdx = h.indexOf('serial'), stIdx = h.indexOf('status');
+      const chg = {}, gone = {}, back = {};
+      d.changed.forEach(r => { chg[r.serial] = r; });
+      d.missing.forEach(r => { gone[r.serial] = true; });
+      d.back.forEach(r => { back[r.serial] = true; });
+      data.forEach(row => {
+        const k = row[sIdx], r = chg[k];
+        /* ของคงคลังที่ไม่อยู่ใน IQ09 ใหม่ → ไม่นับเป็นของตามบัญชีแล้ว, กลับมาอยู่ใน IQ09 → คงคลังอีกครั้ง */
+        if (gone[k]) { row[stIdx] = ITEM_STATUS.NOT_IN_SAP; row[h.indexOf('last_import_id')] = id; row[h.indexOf('updated_at')] = ts; }
+        if (back[k]) { row[stIdx] = ITEM_STATUS.IN_STOCK; row[h.indexOf('last_import_id')] = id; row[h.indexOf('updated_at')] = ts; }
+        if (!r) return;
+        SAP_FIELDS.forEach(f => { row[h.indexOf(f)] = r[f]; });
+        row[h.indexOf('category')] = catOf_(r.material_code, cats, r.description);
+        row[h.indexOf('last_import_id')] = id;
+        row[h.indexOf('updated_at')] = ts;
+      });
+      s.getRange(2, 1, data.length, h.length).setNumberFormat('@').setValues(data);
+      bump_('Items');
+    }
+    appendMany_('Items', d.added.map(r => Object.assign({}, r, {
+      category: catOf_(r.material_code, cats, r.description), status: ITEM_STATUS.IN_STOCK, last_import_id: id, updated_at: ts })));
+    // รหัสวัสดุใหม่
+    const mats = {};
+    table_('Materials').rows.forEach(m => { mats[m.material_code] = true; });
+    const newMats = {};
+    d.added.forEach(r => { if (!mats[r.material_code]) newMats[r.material_code] = r.description; });
+    appendMany_('Materials', Object.keys(newMats).map(k => ({ material_code: k, description: newMats[k], category: catOf_(k, cats, newMats[k]), min_stock: '' })));
+    appendMany_('Transactions', d.added.map(r => ({ tx_id: 'TX-' + Utilities.getUuid().slice(0, 8), timestamp: ts, type: 'IMPORT',
+      serial: r.serial, material_code: r.material_code, ref_no: id, user_id: user.id, user_name: user.name, input_method: 'file' })));
+    let fileId = '';
+    if (p.fileBase64) fileId = saveFile_(p.fileBase64, p.fileName || (id + '.xlsx'), 'IMPORT_FOLDER_ID', 'ไฟล์ IQ09 ที่นำเข้า');
+    append_('Imports', { import_id: id, imported_at: ts, file_name: p.fileName, file_id: fileId, imported_by: user.name,
+      total_rows: d.incoming.length, new_items: d.added.length, missing_items: d.missing.length, changed_items: d.changed.length,
+      note: d.issuedButInSap.length ? ('จ่ายแล้วแต่ SAP ยังคงคลัง ' + d.issuedButInSap.length + ' ชิ้น (รอตัดใน SAP)') : '' });
+    /* รอบตรวจนับที่เปิดอยู่: ผลที่นับไว้คงเดิม แต่จัด พบ/เกินบัญชี ใหม่เทียบกับ IQ09 ใหม่ */
+    const open = table_('CountSessions').rows.filter(c => c.status === 'OPEN');
+    open.forEach(c => {
+      const st = syncCountLines_(c);
+      if (impact) { impact.toFound = st.toFound; impact.toExtra = st.toExtra; }
+      const exp = table_('Items').rows.filter(i => inStore_(i) && (c.scope === 'ALL' || i.category === c.scope)).length;
+      update_('CountSessions', c._row, { expected: exp });
+    });
+    return { import_id: id, added: d.added.length, changed: d.changed.length, missing: d.missing.length, back: d.back.length,
+      issuedButInSap: d.issuedButInSap.length, openCount: impact };
+  });
+}
+
+// ===================== ผู้ใช้ =====================
+function listUsers_(user) {
+  need_(user, [ROLE.APPROVER]);
+  const r = reg_();
+  return table_('Users').rows.map(u => {
+    const o = stripRow_(u), f = regFind_(r, u.emp_id);
+    o.email = f ? getEmail_(r, f) : (u.email || '');
+    return o;
+  });
+}
+function setUser_(user, p) {
+  need_(user, [ROLE.APPROVER]);
+  if ([ROLE.APPROVER, ROLE.ISSUER, ROLE.REQUESTER].indexOf(p.role) < 0) throw new Error('บทบาทไม่ถูกต้อง');
+  return withLock_(() => {
+    const r = findRow_('Users', 'emp_id', p.emp_id);
+    if (!r) throw new Error('ไม่พบผู้ใช้');
+    if (p.emp_id === user.id && p.role !== ROLE.APPROVER) throw new Error('ลดสิทธิ์ตัวเองไม่ได้');
+    update_('Users', r._row, { role: p.role, active: p.active === false ? 'FALSE' : 'TRUE', updated_at: now_(), note: 'แก้โดย ' + user.name });
+    return true;
+  });
+}
+
+// ===================== รายงาน =====================
+// ===================== ใบสั่งจ่าย (คำร้องจาก ผบส.) v2026-11-30.10 =====================
+/* ดึงคำร้องที่ "สถานะการดำเนินงานของแผนกมิเตอร์" ยังว่าง จากชีตรับส่งคำร้อง ผบส. → ใบสั่งสถานะ รอจ่ายของ
+ * เพิ่มพัสดุ (จอง) → บันทึกจ่ายของ (ตัดออกจากคงคลัง + เก็บที่ชีต IssuedItems) → ยกเลิกการจ่าย (คืนคงคลัง กลับเป็น รอจ่ายของ) */
+const ORDER_ST = { WAITING: 'WAITING', ISSUED: 'ISSUED', CANCELLED: 'CANCELLED' };
+const ORDER_HEADER = ['order_no', 'source', 'source_key', 'received_date', 'ca_no', 'customer_name', 'phone', 'address', 'petition_type', 'amount',
+  'source_note', 'status', 'created_at', 'created_by', 'issued_at', 'issued_by', 'cancelled_at', 'cancelled_by', 'note',
+  'source_tab', 'source_row', 'dispatch', 'dispatched_at', 'dispatched_by', 'petition_status'];
+const ORDER_LINE_HEADER = ['order_no', 'line_id', 'serial', 'material_code', 'description', 'category', 'qty', 'status', 'added_at', 'added_by', 'note'];
+const ISSUED_HEADER = ['issue_id', 'order_no', 'ca_no', 'customer_name', 'petition_type', 'serial', 'material_code', 'category', 'description', 'qty',
+  'brand', 'mfr_serial', 'batch', 'stock_type', 'user_status', 'asset_no', 'storage_loc', 'sap_status', 'item_source',
+  'status', 'issued_at', 'issued_by', 'cancelled_at', 'cancelled_by'];
+const PETITION_SHEET_DEFAULT = '1L4ivaVVPJhzBIOKtj0dD0zWc9QkMVuqsDFyEsfU1wLA';
+const TH_MONTHS = ['มกราคม', 'กุมภาพันธ์', 'มีนาคม', 'เมษายน', 'พฤษภาคม', 'มิถุนายน', 'กรกฎาคม', 'สิงหาคม', 'กันยายน', 'ตุลาคม', 'พฤศจิกายน', 'ธันวาคม'];
+function ensureOrderSheets_() {
+  ensureSheet_('Orders', ORDER_HEADER);
+  ensureHeaders_('Orders', ORDER_HEADER.concat(CR_COLS));
+  ensureSheet_('OrderLines', ORDER_LINE_HEADER);
+  ensureSheet_('IssuedItems', ISSUED_HEADER);
+}
+const txId_ = () => 'TX-' + Utilities.getUuid().slice(0, 8);
+function order_(no) {
+  ensureOrderSheets_();
+  const o = findRow_('Orders', 'order_no', no);
+  if (!o) throw new Error('ไม่พบใบสั่ง ' + no);
+  return o;
+}
+function newOrderNo_() {
+  const prefix = 'ORD-' + today_() + '-';
+  const n = table_('Orders').rows.filter(r => String(r.order_no).indexOf(prefix) === 0).length + 1;
+  return prefix + ('00' + n).slice(-3);
+}
+
+/* ===== รอบเวลาอัปเดตคำร้อง ผบส. (เวลาไทย) ===== */
+const PETITION_SLOTS = ['08:00', '11:00', '15:45', '16:30'];
+function slotDate_(dayStr, hm) { return new Date(dayStr + 'T' + hm + ':00+07:00'); }
+function lastPetitionSlot_(now) {
+  now = now || new Date();
+  const day = Utilities.formatDate(now, TZ, 'yyyy-MM-dd');
+  const today = PETITION_SLOTS.map(t => slotDate_(day, t)).filter(d => d <= now);
+  if (today.length) return today[today.length - 1];
+  const y = Utilities.formatDate(new Date(now.getTime() - 86400000), TZ, 'yyyy-MM-dd');
+  return slotDate_(y, PETITION_SLOTS[PETITION_SLOTS.length - 1]);
+}
+function nextPetitionSlot_(now) {
+  now = now || new Date();
+  const day = Utilities.formatDate(now, TZ, 'yyyy-MM-dd');
+  const nx = PETITION_SLOTS.map(t => slotDate_(day, t)).find(d => d > now)
+    || slotDate_(Utilities.formatDate(new Date(now.getTime() + 86400000), TZ, 'yyyy-MM-dd'), PETITION_SLOTS[0]);
+  return Utilities.formatDate(nx, TZ, 'yyyy-MM-dd HH:mm:ss');
+}
+/** ถึงรอบอัปเดตแล้วหรือยัง (อัปเดตล่าสุดก่อนรอบเวลาล่าสุด) */
+function petitionDue_() {
+  const last = +(PropertiesService.getScriptProperties().getProperty('ORD_SYNC_AT') || 0);
+  return last < lastPetitionSlot_().getTime();
+}
+/** ตัวตั้งเวลา (ไม่บังคับ): รันจาก trigger ให้ดึงคำร้องเบื้องหลัง ผู้ใช้เปิดหน้าแล้วไม่ต้องรอ */
+function petitionSyncJob() {
+  if (!petitionDue_()) return;
+  ordersSync_({ id: 'SYSTEM', name: 'ระบบอัตโนมัติ', role: ROLE.APPROVER }, {});
+}
+/** รันครั้งเดียวจากหน้า Apps Script: สร้างตัวตั้งเวลาดึงคำร้องตามรอบ 08:00 11:00 15:45 16:30 */
+function installPetitionTriggers() {
+  ScriptApp.getProjectTriggers().filter(t => t.getHandlerFunction() === 'petitionSyncJob').forEach(t => ScriptApp.deleteTrigger(t));
+  PETITION_SLOTS.forEach(hm => {
+    const h = +hm.slice(0, 2), m = +hm.slice(3);
+    ScriptApp.newTrigger('petitionSyncJob').timeBased().atHour(h).nearMinute(m).everyDays(1).inTimezone(TZ).create();
+  });
+  console.log('ตั้งเวลาดึงคำร้อง ผบส. แล้ว: ' + PETITION_SLOTS.join(', ') + ' (Google อาจคลาดเคลื่อน ±15 นาที)');
+}
+/** อ่านคำร้องที่รอดำเนินการจากชีต ผบส. (แท็บเดือนปัจจุบัน + ย้อนหลัง) */
+function readPetitions_() {
+  const cfg = config_();
+  const ss = SpreadsheetApp.openById(String(cfg.PETITION_SHEET_ID || PETITION_SHEET_DEFAULT).trim());
+  const months = Math.max(1, Math.min(12, +(cfg.PETITION_MONTHS || 2)));
+  const out = [], now = new Date();
+  for (let k = 0; k < months; k++) {
+    const d = new Date(now.getFullYear(), now.getMonth() - k, 1);
+    const tab = TH_MONTHS[d.getMonth()] + ' ' + (d.getFullYear() + 543);
+    const sh = ss.getSheetByName(tab);
+    if (!sh || sh.getLastRow() < 2) continue;
+    const v = sh.getRange(1, 1, sh.getLastRow(), Math.min(sh.getLastColumn(), 12)).getDisplayValues();
+    const h = v[0].map(x => String(x).trim());
+    const col = name => h.findIndex(x => x.indexOf(name) === 0);
+    const cDate = col('วดป'), cCa = col('หมายเลขผู้ใช้ไฟ'), cName = col('ชื่อผู้ใช้ไฟ'), cTel = col('เบอร์โทร'), cAddr = col('ที่อยู่'),
+      cType = col('ประเภทคำร้อง'), cAmt = col('จำนวนเงิน'), cSt = col('สถานะ');
+    if (cCa < 0 || cSt < 0) continue;
+    const cNote = cAmt >= 0 && cSt - cAmt === 2 ? cAmt + 1 : -1;   /* คอลัมน์ไม่มีหัว ระหว่างจำนวนเงินกับสถานะ = หมายเหตุ */
+    let prev = null;
+    for (let i = 1; i < v.length; i++) {
+      const r = v[i], g = c => c >= 0 ? String(r[c] || '').trim() : '';
+      const ca = g(cCa).replace(/\s+/g, '');
+      if (!ca) continue;
+      let rec = { tab: tab, row: i + 1, date: g(cDate), ca: ca, name: g(cName), phone: g(cTel), address: g(cAddr), type: g(cType), amount: g(cAmt), note: g(cNote), status: g(cSt) };
+      /* แถวต่อเนื่อง (หลายจุดของคำร้องเดียวกัน) ไม่มีชื่อ/ที่อยู่/ประเภท ใช้ข้อมูลแถวก่อนหน้า */
+      if (prev && !rec.name && !rec.address && !rec.type) ['name', 'phone', 'address', 'type'].forEach(f => { rec[f] = prev[f]; });
+      if (!rec.date && prev) rec.date = prev.date;
+      prev = rec;
+      if (rec.status) continue;                         /* แผนกมิเตอร์ดำเนินการแล้ว */
+      if (/ยกเลิ/.test(rec.type)) continue;            /* คำร้องยกเลิก (ถอดคืน) ไม่ต้องจ่ายของ */
+      rec.key = [tab, rec.date, ca, rec.type.replace(/\s+/g, '')].join('|');
+      out.push(rec);
+    }
+  }
+  return out;
+}
+/** สร้างใบสั่ง (รอจ่ายของ) จากคำร้องที่ยังไม่มีในระบบ */
+function ordersSync_(user, p) {
+  if (!petitionSyncOn_()) throw new Error('ปิดการดึงคำร้องจากชีต ผบส. แล้ว คำร้องใหม่ส่งผ่านเมนู "ส่งคำร้อง" (เปิดใหม่ได้ที่ชีต Config ของฐานข้อมูลพัสดุ PETITION_SYNC = TRUE)');
+  ensureOrderSheets_();
+  const pets = readPetitions_();
+  return withLock_(() => {
+    const have = {};
+    table_('Orders').rows.forEach(o => { if (o.source_key) have[o.source_key] = 1; });
+    const fresh = pets.filter(r => !have[r.key]);
+    const prefix = 'ORD-' + today_() + '-';
+    let n = table_('Orders').rows.filter(r => String(r.order_no).indexOf(prefix) === 0).length;
+    const ts = now_();
+    appendMany_('Orders', fresh.map(r => ({ order_no: prefix + ('00' + (++n)).slice(-3), source: 'ผบส.', source_key: r.key,
+      received_date: r.date, ca_no: r.ca, customer_name: r.name, phone: r.phone, address: r.address, petition_type: r.type,
+      amount: r.amount, source_note: r.note, status: ORDER_ST.WAITING, created_at: ts, created_by: 'ดึงจากคำร้อง ผบส. (' + user.name + ')',
+      source_tab: r.tab, source_row: r.row })));
+    CacheService.getScriptCache().put('ORD_SYNC', ts, 21600);
+    PropertiesService.getScriptProperties().setProperty('ORD_SYNC_AT', String(Date.now()));
+    PropertiesService.getScriptProperties().setProperty('ORD_SYNC_TS', ts);
+    return { added: fresh.length, pending: pets.length, synced_at: ts };
+  });
+}
+function listOrders_(user, p) {
+  ensureOrderSheets_();
+  /* ดึงคำร้องตามรอบเวลา (08:00 11:00 15:45 16:30) นอกนั้นแสดงจากข้อมูลที่เก็บไว้ */
+  let sync = null;
+  if (p.autoSync && petitionSyncOn_() && petitionDue_()) {
+    try { sync = ordersSync_(user, {}); } catch (e) { sync = { error: String(e.message || e) }; }
+  }
+  const lines = table_('OrderLines').rows.filter(l => l.status !== 'REMOVED' && l.status !== 'RETURNED');
+  const cnt = {};
+  lines.forEach(l => { cnt[l.order_no] = (cnt[l.order_no] || 0) + (+l.qty || 1); });
+  let rows = table_('Orders').rows;
+  if (p.status) rows = rows.filter(r => r.status === p.status);
+  return { syncOn: petitionSyncOn_(), canAck: canAck_(user), sync: sync, lastSync: PropertiesService.getScriptProperties().getProperty('ORD_SYNC_TS') || '', nextSync: nextPetitionSlot_(),
+    rows: rows.slice().reverse().slice(0, 500).map(r => Object.assign(stripRow_(r), { itemCount: cnt[r.order_no] || 0, crStatus: r.source === CR_SRC ? crStatusOf_(r) : '' })) };
+}
+function getOrder_(user, p) {
+  const o = order_(p.order_no);
+  const lines = table_('OrderLines').rows.filter(l => l.order_no === o.order_no && l.status !== 'REMOVED' && l.status !== 'RETURNED').map(stripRow_);
+  const history = table_('OrderLines').rows.filter(l => l.order_no === o.order_no && l.status === 'RETURNED').map(stripRow_);
+  return { order: Object.assign(stripRow_(o), { crStatus: o.source === CR_SRC ? crStatusOf_(o) : '' }), canAck: canAck_(user), lines: lines, returned: history };
+}
+function createOrderManual_(user, p) {
+  ensureOrderSheets_();
+  const ca = String(p.ca_no || '').trim(), name = clean_(p.customer_name);
+  if (!ca && !name) throw new Error('กรุณาระบุหมายเลขผู้ใช้ไฟ หรือชื่อผู้ใช้ไฟ อย่างน้อย 1 อย่าง');
+  return withLock_(() => {
+    const no = newOrderNo_();
+    append_('Orders', { order_no: no, source: 'MANUAL', source_key: '', received_date: p.received_date || Utilities.formatDate(new Date(), TZ, 'd/M/') + String(new Date().getFullYear() + 543).slice(-2),
+      ca_no: ca, customer_name: name, phone: clean_(p.phone), address: clean_(p.address), petition_type: clean_(p.petition_type),
+      amount: '', source_note: '', status: ORDER_ST.WAITING, created_at: now_(), created_by: user.name, note: clean_(p.note) });
+    return { order_no: no };
+  });
+}
+/** รายการพัสดุคงคลังแบบย่อ ใช้ทำคำแนะนำตอนพิมพ์เลขผลิตภัณฑ์ */
+function stockList_(user, p) {
+  return table_('Items').rows.filter(i => i.status === ITEM_STATUS.IN_STOCK)
+    .map(i => [i.serial, i.material_code, i.category, i.description, i.brand, i.mfr_serial, i.user_status, i.storage_loc]);
+}
+function orderAddItem_(user, p) {
+  return withLock_(() => {
+    const o = order_(p.order_no);
+    if (o.status !== ORDER_ST.WAITING) throw new Error('ใบสั่งนี้ไม่ได้อยู่ในสถานะรอจ่ายของ');
+    const lines = table_('OrderLines').rows.filter(l => l.order_no === o.order_no);
+    const lineId = 'L' + (lines.length + 1);
+    if (p.serial) {
+      const serial = normSerial_(p.serial);
+      const it = findRow_('Items', 'serial', serial);
+      if (!it) throw new Error('ไม่พบ ' + serial + ' ในทะเบียน IQ09 (กด "ลงทะเบียนอุปกรณ์ใหม่" ได้)');
+      if (it.status === ITEM_STATUS.RESERVED) throw new Error(serial + ' ถูกจองไว้ในใบสั่ง/ใบเบิก ' + it.reserved_req);
+      if (it.status === ITEM_STATUS.ISSUED) throw new Error(serial + ' จ่ายออกไปแล้ว');
+      if (it.status !== ITEM_STATUS.IN_STOCK) throw new Error(serial + ' ไม่อยู่ในสถานะคงคลัง (' + it.status + ')');
+      update_('Items', it._row, { status: ITEM_STATUS.RESERVED, reserved_req: o.order_no, updated_at: now_() });
+      append_('OrderLines', { order_no: o.order_no, line_id: lineId, serial: it.serial, material_code: it.material_code, description: it.description,
+        category: it.category, qty: 1, status: 'RESERVED', added_at: now_(), added_by: user.name, note: p.note || '' });
+      return { line_id: lineId, serial: it.serial, description: it.description };
+    }
+    /* พัสดุที่ไม่มีเลขผลิตภัณฑ์ (ไม่ตัดคงคลังรายชิ้น) */
+    const desc = clean_(p.description), qty = Number(p.qty);
+    if (!desc || !(qty > 0)) throw new Error('กรุณาระบุรายการและจำนวน');
+    append_('OrderLines', { order_no: o.order_no, line_id: lineId, serial: '', material_code: clean_(p.material_code), description: desc,
+      category: '', qty: qty, status: 'RESERVED', added_at: now_(), added_by: user.name, note: p.note || '' });
+    return { line_id: lineId, description: desc };
+  });
+}
+function orderRemoveLine_(user, p) {
+  return withLock_(() => {
+    const o = order_(p.order_no);
+    if (o.status !== ORDER_ST.WAITING) throw new Error('ลบรายการได้เฉพาะใบสั่งที่รอจ่ายของ');
+    const l = table_('OrderLines').rows.find(x => x.order_no === o.order_no && x.line_id === p.line_id && x.status === 'RESERVED');
+    if (!l) throw new Error('ไม่พบรายการ');
+    if (l.serial) releaseSerial_(l.serial, o.order_no);
+    update_('OrderLines', l._row, { status: 'REMOVED', note: (l.note ? l.note + ' | ' : '') + 'ลบโดย ' + user.name + ' ' + now_() });
+    return true;
+  });
+}
+function releaseSerial_(serial, orderNo) {
+  const it = findRow_('Items', 'serial', serial);
+  if (it && it.reserved_req === orderNo && (it.status === ITEM_STATUS.RESERVED || it.status === ITEM_STATUS.ISSUED))
+    update_('Items', it._row, { status: ITEM_STATUS.IN_STOCK, reserved_req: '', updated_at: now_() });
+}
+/** บันทึกจ่ายของสมบูรณ์: ตัดออกจากคงคลัง + เก็บที่ฐานข้อมูลรายการเบิกจ่าย (IssuedItems) */
+function orderComplete_(user, p) {
+  /* ต้องเลือกจ่ายงานก่อน แล้วจึงบันทึกจ่ายของ (ผู้ใช้กำหนด 2026-11-30) */
+  const to = p.to === 'SELF' ? 'SELF' : p.to === 'CONTRACTOR' ? 'CONTRACTOR' : '';
+  if (!to) throw new Error('กรุณาเลือกจ่ายงาน: ผมต. ดำเนินการเอง หรือ ผู้รับเหมาดำเนินการ');
+  return withLock_(() => {
+    const o = order_(p.order_no);
+    if (o.status !== ORDER_ST.WAITING) throw new Error('ใบสั่งนี้ไม่ได้อยู่ในสถานะรอจ่ายของ');
+    const lines = table_('OrderLines').rows.filter(l => l.order_no === o.order_no && l.status === 'RESERVED');
+    if (!lines.length) throw new Error('ยังไม่มีพัสดุในใบสั่ง');
+    const ts = now_(), issued = [], tx = [];
+    lines.forEach(l => {   /* ตรวจก่อนเขียนอะไร */
+      if (!l.serial) return;
+      const it = findRow_('Items', 'serial', l.serial);
+      if (!it || it.reserved_req !== o.order_no || it.status !== ITEM_STATUS.RESERVED) throw new Error(l.serial + ' ไม่ได้ถูกจองไว้กับใบสั่งนี้แล้ว กรุณาลบรายการแล้วเพิ่มใหม่');
+    });
+    /* เขียนสถานะลงชีต ผบส. ก่อน ถ้าเขียนไม่ได้จะไม่ตัดคงคลัง */
+    const value = dispatchValue_(to);
+    let cell = null, written = '';
+    if (o.source === 'ผบส.') {
+      cell = petitionCell_(o);
+      try { cell.sheet.getRange(cell.row, cell.col).setValue(value); }
+      catch (e) { throw new Error('เขียนสถานะลงชีต ผบส. ไม่ได้: ' + (e.message || e) + ' (ตรวจว่าเจ้าของสคริปต์มีสิทธิ์แก้ไขชีต และค่าอยู่ในตัวเลือกของคอลัมน์)'); }
+      written = cell.tab + ' แถว ' + cell.row;
+    }
+    try {
+    lines.forEach(l => {
+      let it = null;
+      if (l.serial) {
+        it = findRow_('Items', 'serial', l.serial);
+        if (!it || it.reserved_req !== o.order_no || it.status !== ITEM_STATUS.RESERVED) throw new Error(l.serial + ' ไม่ได้ถูกจองไว้กับใบสั่งนี้แล้ว กรุณาลบรายการแล้วเพิ่มใหม่');
+        update_('Items', it._row, { status: ITEM_STATUS.ISSUED, updated_at: ts });
+        tx.push({ tx_id: txId_(), timestamp: ts, type: 'ISSUE', serial: l.serial, material_code: l.material_code, ref_no: o.order_no,
+          user_id: user.id, user_name: user.name, input_method: 'order', note: ['CA ' + o.ca_no, o.customer_name, o.petition_type].filter(String).join(' ') });
+      }
+      issued.push({ issue_id: 'ISS-' + Utilities.getUuid().slice(0, 8), order_no: o.order_no, ca_no: o.ca_no, customer_name: o.customer_name,
+        petition_type: o.petition_type, serial: l.serial, material_code: l.material_code, category: l.category, description: l.description, qty: l.qty,
+        brand: it ? it.brand : '', mfr_serial: it ? it.mfr_serial : '', batch: it ? it.batch : '', stock_type: it ? it.stock_type : '',
+        user_status: it ? it.user_status : '', asset_no: it ? it.asset_no : '', storage_loc: it ? it.storage_loc : '', sap_status: it ? it.sap_status : '',
+        item_source: it ? (it.source || 'IQ09') : '', status: 'ISSUED', issued_at: ts, issued_by: user.name });
+      update_('OrderLines', l._row, { status: 'ISSUED' });
+    });
+    appendMany_('IssuedItems', issued);
+    appendMany_('Transactions', tx);
+    update_('Orders', o._row, { status: ORDER_ST.ISSUED, issued_at: ts, issued_by: user.name,
+      dispatch: to, dispatched_at: ts, dispatched_by: user.name, petition_status: o.source === 'ผบส.' ? value : '',
+      note: (o.note ? o.note + ' | ' : '') + 'จ่ายพัสดุแล้วเสร็จ + ' + DISPATCH[to].label + ' ' + ts + ' โดย ' + user.name + (written ? ' (อัปเดตชีต ผบส. ' + written + ')' : '') });
+    } catch (e) {   /* ตัดคงคลังไม่สำเร็จ: คืนค่าสถานะเดิมในชีต ผบส. */
+      if (cell) try { cell.sheet.getRange(cell.row, cell.col).setValue(cell.current); } catch (e2) {}
+      throw e;
+    }
+    try { notify_('ใบสั่ง ' + o.order_no + ' (' + (o.customer_name || o.ca_no) + ') จ่ายของแล้ว ' + issued.length + ' รายการ'); } catch (e) {}
+    return { issued: issued.length, written: written, value: value };
+  });
+}
+/** ยกเลิกการจ่าย: พัสดุกลับเข้าคงคลัง ใบสั่งกลับเป็น รอจ่ายของ */
+function orderCancelIssue_(user, p) {
+  need_(user, [ROLE.ISSUER, ROLE.APPROVER]);
+  return withLock_(() => {
+    const o = order_(p.order_no);
+    if (o.status !== ORDER_ST.ISSUED) throw new Error('ใบสั่งนี้ยังไม่ได้จ่ายของ');
+    const ts = now_(), tx = [];
+    table_('OrderLines').rows.filter(l => l.order_no === o.order_no && l.status === 'ISSUED').forEach(l => {
+      if (l.serial) {
+        releaseSerial_(l.serial, o.order_no);
+        tx.push({ tx_id: txId_(), timestamp: ts, type: 'RETURN', serial: l.serial, material_code: l.material_code, ref_no: o.order_no,
+          user_id: user.id, user_name: user.name, input_method: 'order', note: 'ยกเลิกการจ่าย ' + (p.reason || '') });
+      }
+      update_('OrderLines', l._row, { status: 'RETURNED', note: (l.note ? l.note + ' | ' : '') + 'คืนคลัง ' + ts + ' โดย ' + user.name });
+    });
+    table_('IssuedItems').rows.filter(r => r.order_no === o.order_no && r.status === 'ISSUED')
+      .forEach(r => update_('IssuedItems', r._row, { status: 'CANCELLED', cancelled_at: ts, cancelled_by: user.name }));
+    appendMany_('Transactions', tx);
+    const cleared = clearPetitionStatus_(o);
+    update_('Orders', o._row, { status: ORDER_ST.WAITING, issued_at: '', issued_by: '', dispatch: '', dispatched_at: '', dispatched_by: '', petition_status: '',
+      note: (o.note ? o.note + ' | ' : '') + 'ยกเลิกการจ่าย ' + ts + ' โดย ' + user.name + (p.reason ? ' (' + p.reason + ')' : '') + (cleared ? ' · ' + cleared : '') });
+    return { returned: tx.length, cleared: cleared };
+  });
+}
+/** ยกเลิกใบสั่ง: พัสดุที่จองไว้กลับคงคลัง ใบสั่งยังอยู่สถานะ รอจ่ายของ และเก็บประวัติการยกเลิกไว้ในหมายเหตุ */
+function orderCancel_(user, p) {
+  return withLock_(() => {
+    const o = order_(p.order_no);
+    if (o.status !== ORDER_ST.WAITING && o.status !== ORDER_ST.CANCELLED) throw new Error('ใบสั่งนี้จ่ายของแล้ว ให้กด ยกเลิกการจ่าย');
+    const back = [];
+    table_('OrderLines').rows.filter(l => l.order_no === o.order_no && l.status === 'RESERVED').forEach(l => {
+      if (l.serial) releaseSerial_(l.serial, o.order_no);
+      back.push(l.serial || (l.description + ' x' + l.qty));
+      update_('OrderLines', l._row, { status: 'REMOVED', note: (l.note ? l.note + ' | ' : '') + 'ยกเลิกใบสั่ง ' + now_() });
+    });
+    const memo = 'ยกเลิกใบสั่ง ' + now_() + ' โดย ' + user.name + (p.reason ? ' เหตุผล: ' + clean_(p.reason) : '') + (back.length ? ' (คืนพัสดุ: ' + back.join(', ') + ')' : '');
+    update_('Orders', o._row, { status: ORDER_ST.WAITING, cancelled_at: now_(), cancelled_by: user.name, note: (o.note ? o.note + ' | ' : '') + memo });
+    return { returned: back.length };
+  });
+}
+function orderReopen_(user, p) {
+  return withLock_(() => {
+    const o = order_(p.order_no);
+    if (o.status !== ORDER_ST.CANCELLED) throw new Error('ใบสั่งนี้ไม่ได้ถูกยกเลิก');
+    update_('Orders', o._row, { status: ORDER_ST.WAITING, cancelled_at: '', cancelled_by: '', note: (o.note ? o.note + ' | ' : '') + 'เปิดใหม่โดย ' + user.name });
+    return true;
+  });
+}
+/* ===== จ่ายงาน หลังจ่ายของ → เขียนสถานะลงชีต ผบส. (v2026-11-30.14) =====
+ * ค่าต้องตรงกับตัวเลือก (Data validation) ในคอลัมน์ "สถานะการดำเนินงานของแผนกมิเตอร์" */
+const DISPATCH = {
+  SELF: { label: 'จ่ายงานให้ ผมต. ดำเนินการเอง', cfg: 'PETITION_STATUS_SELF', def: 'จ่ายงานให้ ผมต.ดำเนินการเอง' },
+  CONTRACTOR: { label: 'จ่ายงานให้ผู้รับเหมาดำเนินการ', cfg: 'PETITION_STATUS_CONTRACTOR', def: 'จ่ายมิเตอร์ให้ผู้รับจ้างแล้ว' }
+};
+const dispatchValue_ = k => String(config_()[DISPATCH[k].cfg] || DISPATCH[k].def).trim();
+/** หาแถวของคำร้องในชีต ผบส. (แถวอาจเลื่อนเพราะมีการแทรก/ลบ จึงตรวจ CA + วันที่ทุกครั้ง) */
+function petitionCell_(o) {
+  const tab = o.source_tab || String(o.source_key || '').split('|')[0];
+  if (!tab) return null;
+  const ss = SpreadsheetApp.openById(String(config_().PETITION_SHEET_ID || PETITION_SHEET_DEFAULT).trim());
+  const sh = ss.getSheetByName(tab);
+  if (!sh) throw new Error('ไม่พบแท็บ ' + tab + ' ในชีตคำร้อง ผบส.');
+  const v = sh.getRange(1, 1, sh.getLastRow(), Math.min(sh.getLastColumn(), 12)).getDisplayValues();
+  const h = v[0].map(x => String(x).trim()), col = n => h.findIndex(x => x.indexOf(n) === 0);
+  const cCa = col('หมายเลขผู้ใช้ไฟ'), cDate = col('วดป'), cSt = col('สถานะ');
+  if (cCa < 0 || cSt < 0) throw new Error('ไม่พบคอลัมน์ หมายเลขผู้ใช้ไฟ / สถานะ ในแท็บ ' + tab);
+  const ca = String(o.ca_no).replace(/\s+/g, ''), date = String(o.received_date || '').trim();
+  const match = i => i >= 1 && i < v.length && String(v[i][cCa]).replace(/\s+/g, '') === ca && (!date || cDate < 0 || String(v[i][cDate]).trim() === date || !String(v[i][cDate]).trim());
+  let i = +o.source_row - 1;
+  if (!match(i)) {
+    const cand = []; for (let k = 1; k < v.length; k++) if (match(k)) cand.push(k);
+    if (!cand.length) throw new Error('ไม่พบคำร้อง CA ' + ca + ' วันที่ ' + date + ' ในแท็บ ' + tab);
+    i = cand.find(k => !String(v[k][cSt]).trim()) || cand[0];
+  }
+  return { sheet: sh, row: i + 1, col: cSt + 1, current: String(v[i][cSt]).trim(), tab: tab };
+}
+function orderDispatch_(user, p) {
+  need_(user, [ROLE.ISSUER, ROLE.APPROVER]);
+  const to = p.to === 'SELF' ? 'SELF' : p.to === 'CONTRACTOR' ? 'CONTRACTOR' : '';
+  if (!to) throw new Error('กรุณาเลือกการจ่ายงาน');
+  return withLock_(() => {
+    const o = order_(p.order_no);
+    if (o.status !== ORDER_ST.ISSUED) throw new Error('ต้องบันทึกจ่ายของก่อน จึงจะจ่ายงานได้');
+    const value = dispatchValue_(to), ts = now_();
+    let written = '';
+    if (o.source === 'ผบส.') {
+      const c = petitionCell_(o);
+      try { c.sheet.getRange(c.row, c.col).setValue(value); }
+      catch (e) { throw new Error('เขียนสถานะลงชีต ผบส. ไม่ได้: ' + (e.message || e) + ' (ตรวจว่าเจ้าของสคริปต์มีสิทธิ์แก้ไขชีต และค่าอยู่ในตัวเลือกของคอลัมน์)'); }
+      written = c.tab + ' แถว ' + c.row;
+    }
+    update_('Orders', o._row, { dispatch: to, dispatched_at: ts, dispatched_by: user.name, petition_status: value,
+      note: (o.note ? o.note + ' | ' : '') + DISPATCH[to].label + ' ' + ts + ' โดย ' + user.name + (written ? ' (อัปเดตชีต ผบส. ' + written + ')' : '') });
+    return { value: value, written: written };
+  });
+}
+/** ยกเลิกการจ่าย: ล้างสถานะที่ระบบเคยเขียนในชีต ผบส. (เฉพาะถ้ายังเป็นค่าที่ระบบเขียน) */
+function clearPetitionStatus_(o) {
+  if (o.source !== 'ผบส.' || !o.petition_status) return '';
+  try {
+    const c = petitionCell_(o);
+    if (c.current !== o.petition_status) return 'ไม่ได้ล้างสถานะในชีต ผบส. เพราะถูกแก้เป็น "' + c.current + '" แล้ว';
+    c.sheet.getRange(c.row, c.col).clearContent();
+    return 'ล้างสถานะในชีต ผบส. ' + c.tab + ' แถว ' + c.row;
+  } catch (e) { return 'ล้างสถานะในชีต ผบส. ไม่ได้: ' + (e.message || e); }
+}
+/** ลงทะเบียนอุปกรณ์ใหม่ (รูปแบบ IQ09) กรณีไม่มีในฐานข้อมูล IQ09 ของระบบ */
+function registerDevice_(user, p) {
+  need_(user, [ROLE.ISSUER, ROLE.APPROVER]);
+  const serial = normSerial_(p.serial), mat = String(p.material_code || '').trim();
+  if (!serial) throw new Error('กรุณาระบุเลขที่ผลิตภัณฑ์');
+  if (!mat) throw new Error('กรุณาระบุรหัสวัสดุ');
+  ensureHeaders_('Items', ['source', 'registered_by']);
+  return withLock_(() => {
+    if (findRow_('Items', 'serial', serial)) throw new Error(serial + ' มีในทะเบียนอยู่แล้ว');
+    const cats = table_('Categories').rows;
+    const m = findRow_('Materials', 'material_code', mat);
+    const desc = clean_(p.description) || (m ? m.description : '');
+    if (!desc) throw new Error('กรุณาระบุคำอธิบาย (รหัสวัสดุนี้ยังไม่มีในระบบ)');
+    const category = catOf_(mat, cats, desc);
+    const c = cats.find(x => x.code === category);
+    if (c && c.serial_regex && !new RegExp(c.serial_regex).test(serial) && !p.force) throw new Error('FORMAT:' + serial + ' ไม่ตรงรูปแบบ ' + (c.name_th || category) + ' (' + (c.hint_th || '') + ')');
+    const ts = now_(), rec = { serial: serial, material_code: mat, category: category, description: desc, status: ITEM_STATUS.IN_STOCK,
+      reserved_req: '', last_import_id: 'MANUAL', updated_at: ts, source: 'MANUAL', registered_by: user.name };
+    SAP_FIELDS.forEach(f => { if (rec[f] === undefined) rec[f] = clean_(p[f]); });
+    rec.description = desc; rec.material_code = mat;
+    append_('Items', rec);
+    if (!m) append_('Materials', { material_code: mat, description: desc, category: category, min_stock: '' });
+    append_('Transactions', { tx_id: txId_(), timestamp: ts, type: 'REGISTER', serial: serial, material_code: mat, ref_no: 'MANUAL',
+      user_id: user.id, user_name: user.name, input_method: 'type', note: 'ลงทะเบียนอุปกรณ์ใหม่ (ไม่มีใน IQ09)' });
+    return stripRow_(findRow_('Items', 'serial', serial));
+  });
+}
+
+function report_(user, p) {
+  const from = p.from || '0000', to = (p.to || '9999') + ' 99';
+  const tx = table_('Transactions').rows.filter(t => t.type === 'ISSUE' && t.timestamp >= from && t.timestamp <= to);
+  const items = {};
+  table_('Items').rows.forEach(i => { items[i.serial] = i; });
+  return tx.reverse().map(t => {
+    const o = stripRow_(t);
+    o.description = (items[t.serial] || {}).description || '';
+    return o;
+  });
+}
+
+// ===================== อีเมล + ลืมรหัสผ่าน (ใช้ร่วมกับ Dashboard ผมต.) =====================
+const OTP_MINUTES = 15;
+/* หัวคอลัมน์ชีต Register (ชุดเดียวกับ REG_COLS ในโค้ด Dashboard) */
+const REG_COLS = ['ชื่อ - สกุล', 'รหัสพนักงาน', 'Password', 'สังกัด',
+                  'Username', 'ประเภทบุคลากร', 'สิทธิ์การเข้าถึง', 'วันที่ลงทะเบียน', 'ลำดับที่ลงทะเบียน',
+                  'สถานะบัญชี', 'วันที่พิจารณา', 'รหัสอนุมัติ', 'อีเมล'];
+const regKey_ = s => String(s || '').replace(/\s/g, '').toLowerCase();
+/** อ่านชีต Register ของ Dashboard  addMissing=true จะเติมหัวคอลัมน์ที่ขาดให้ (ใช้ตอนลงทะเบียน) */
+function reg_(addMissing) {
+  const cfg = config_();
+  const sheet = SpreadsheetApp.openById(String(cfg.REGISTER_SHEET_ID || REGISTER_SHEET_DEFAULT).trim()).getSheetByName(cfg.REGISTER_TAB || 'Register');
+  if (!sheet) throw new Error('ไม่พบชีต Register ของ Dashboard ผมต.');
+  const h = sheet.getRange(1, 1, 1, Math.max(sheet.getLastColumn(), 1)).getValues()[0].map(String);
+  const c = {};
+  const want = REG_COLS.slice();
+  if (cfg.REGISTER_EMAIL_COL && want.indexOf(cfg.REGISTER_EMAIL_COL) < 0) want.push(cfg.REGISTER_EMAIL_COL);
+  want.forEach(w => {
+    let i = h.findIndex(x => x && regKey_(x) === regKey_(w));
+    if (i < 0 && addMissing) {
+      i = h.findIndex(x => !x); if (i < 0) i = h.length;
+      h[i] = w; sheet.getRange(1, i + 1).setValue(w).setFontWeight('bold');
+    }
+    c[w] = i;
+  });
+  const n = sheet.getLastRow() - 1;
+  const values = n > 0 ? sheet.getRange(2, 1, n, h.length).getValues().map(row => row.map(v => v == null ? '' : String(v))) : [];
+  return { sheet: sheet, h: h, c: c, values: values, emailCol: c[cfg.REGISTER_EMAIL_COL || 'อีเมล'] };
+}
+function regGet_(r, rec, col) { const i = r.c[col]; return i >= 0 ? String(rec[i] || '').trim() : ''; }
+/** หาบัญชีจาก Username หรือรหัสพนักงาน (ไม่สนตัวพิมพ์ เหมือน Dashboard) */
+function regFind_(r, username) {
+  const u = String(username || '').trim().toLowerCase();
+  if (!u) return null;
+  const i = r.values.findIndex(v => regGet_(r, v, 'Username').toLowerCase() === u || regGet_(r, v, 'รหัสพนักงาน').toLowerCase() === u);
+  if (i < 0) return null;
+  const rec = r.values[i];
+  return { row: i + 2, rec: rec, username: regGet_(r, rec, 'Username'),
+    empId: regGet_(r, rec, 'รหัสพนักงาน') || regGet_(r, rec, 'Username'), name: regGet_(r, rec, 'ชื่อ - สกุล') };
+}
+/** อีเมล: ใช้คอลัมน์ "อีเมล" ในชีต Register ถ้ามี (ใช้ร่วม 2 ระบบ) ไม่มีก็ใช้ชีต Users ของระบบพัสดุ */
+function getEmail_(r, f) {
+  if (r.emailCol >= 0) return String(f.rec[r.emailCol] || '').trim().toLowerCase();
+  ensureHeaders_('Users', ['email']);
+  const u = findRow_('Users', 'emp_id', f.empId);
+  return u ? String(u.email || '').trim() : '';
+}
+function setEmail_(r, f, email) {
+  if (r.emailCol >= 0) { r.sheet.getRange(f.row, r.emailCol + 1).setValue(email); return 'Register'; }
+  ensureHeaders_('Users', ['email']);
+  const u = findRow_('Users', 'emp_id', f.empId);
+  if (!u) throw new Error('ไม่พบผู้ใช้ในระบบพัสดุ');
+  update_('Users', u._row, { email: email, updated_at: now_() });
+  return 'Users';
+}
+function maskEmail_(e) { const p = String(e).split('@'); return p[0].slice(0, 2) + '***@' + (p[1] || ''); }
+function validEmail_(e) { return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(e || '')); }
+function newOtp_(key, data) {
+  const c = CacheService.getScriptCache();
+  if (c.get('T_' + key)) throw new Error('เพิ่งส่งรหัสไปแล้ว กรุณารอ 1 นาทีแล้วลองใหม่');
+  const otp = String(Math.floor(100000 + Math.random() * 900000));
+  c.put('O_' + key, JSON.stringify(Object.assign({ h: sha256Hex_(otp), tries: 0 }, data || {})), OTP_MINUTES * 60);
+  c.put('T_' + key, '1', 60);
+  return otp;
+}
+function checkOtp_(key, otp) {
+  const c = CacheService.getScriptCache();
+  const raw = c.get('O_' + key);
+  if (!raw) throw new Error('รหัสยืนยันหมดอายุหรือยังไม่ได้ขอ กรุณาขอรหัสใหม่');
+  const o = JSON.parse(raw);
+  if (o.tries >= 5) { c.remove('O_' + key); throw new Error('กรอกรหัสผิดเกิน 5 ครั้ง กรุณาขอรหัสใหม่'); }
+  if (sha256Hex_(String(otp || '').trim()) !== o.h) {
+    o.tries++; c.put('O_' + key, JSON.stringify(o), OTP_MINUTES * 60);
+    throw new Error('รหัสยืนยันไม่ถูกต้อง (เหลือ ' + (5 - o.tries) + ' ครั้ง)');
+  }
+  c.remove('O_' + key);
+  return o;
+}
+function sendOtpMail_(to, name, otp, purpose) {
+  const app = config_().APP_NAME || 'ระบบเบิกจ่ายพัสดุ ผมต.';
+  MailApp.sendEmail({
+    to: to, subject: 'รหัสยืนยัน ' + otp + ' : ' + purpose + ' (' + app + ')',
+    htmlBody: '<div style="font-family:sans-serif;font-size:15px">เรียน ' + name + '<br><br>รหัสยืนยันสำหรับ<b>' + purpose + '</b> คือ<br>' +
+      '<div style="font-size:30px;font-weight:bold;letter-spacing:6px;margin:12px 0">' + otp + '</div>' +
+      'รหัสนี้ใช้ได้ ' + OTP_MINUTES + ' นาที หากคุณไม่ได้ขอ กรุณาเพิกเฉยอีเมลนี้<br><br>' + app + ' · แผนกมิเตอร์ กฟจ.ลำปาง</div>'
+  });
+}
+function authLog_(username, action, email, result) {
+  ensureSheet_('AuthLog', ['timestamp', 'username', 'action', 'email', 'result']);
+  append_('AuthLog', { timestamp: now_(), username: username, action: action, email: email ? maskEmail_(email) : '', result: result });
+}
+/** ลืมรหัสผ่าน ขั้นที่ 1: ส่ง OTP ไปอีเมลที่ลงทะเบียน */
+function requestReset_(username) {
+  const r = reg_(), f = regFind_(r, username);
+  if (!f) throw new Error('ไม่พบชื่อผู้ใช้หรือรหัสพนักงานนี้');
+  const email = getEmail_(r, f);
+  if (!validEmail_(email)) { authLog_(username, 'RESET_REQUEST', '', 'NO_EMAIL'); throw new Error('บัญชีนี้ยังไม่ได้ลงทะเบียนอีเมล กรุณาติดต่อผู้อนุมัติให้เพิ่มอีเมลให้'); }
+  const otp = newOtp_('R_' + f.empId);
+  sendOtpMail_(email, f.name, otp, 'ตั้งรหัสผ่านใหม่');
+  authLog_(username, 'RESET_REQUEST', email, 'SENT');
+  return { sentTo: maskEmail_(email), minutes: OTP_MINUTES };
+}
+/** ลืมรหัสผ่าน ขั้นที่ 2: ตรวจ OTP แล้วบันทึกรหัสใหม่ลงชีต Register (ใช้ได้ทั้ง Dashboard และระบบพัสดุ) */
+function confirmReset_(username, otp, password) {
+  password = String(password || '');
+  if (password.length < 8 || !/[A-Za-z]/.test(password) || !/\d/.test(password)) throw new Error('รหัสผ่านต้องยาวอย่างน้อย 8 ตัว และมีทั้งตัวอักษรภาษาอังกฤษและตัวเลข (เหมือน Dashboard)');
+  return withLock_(() => {
+    const r = reg_(), f = regFind_(r, username);
+    if (!f) throw new Error('ไม่พบชื่อผู้ใช้');
+    checkOtp_('R_' + f.empId, otp);
+    const hash = makeHash_(password);
+    r.sheet.getRange(f.row, r.c['Password'] + 1).setNumberFormat('@').setValue(hash);
+    if (!verifyPassword_(password, hash)) throw new Error('บันทึกรหัสผ่านไม่สำเร็จ');
+    authLog_(username, 'RESET_DONE', getEmail_(r, f), 'OK');
+    return true;
+  });
+}
+/** ข้อมูลบัญชีของฉัน */
+function myAccount_(user) {
+  const r = reg_(), f = regFind_(r, user.username) || regFind_(r, user.id);
+  const email = f ? getEmail_(r, f) : '';
+  return { name: user.name, id: user.id, username: user.username, role: user.role, email: email, storage: r.emailCol >= 0 ? 'Register' : 'Users' };
+}
+/** ตั้ง/เปลี่ยนอีเมล: ส่ง OTP ไปอีเมลใหม่เพื่อยืนยันว่าเป็นเจ้าของจริง */
+function requestEmailVerify_(user, p) {
+  const email = String(p.email || '').trim().toLowerCase();
+  if (!validEmail_(email)) throw new Error('รูปแบบอีเมลไม่ถูกต้อง');
+  const otp = newOtp_('E_' + user.id, { email: email });
+  sendOtpMail_(email, user.name, otp, 'ยืนยันอีเมล');
+  authLog_(user.username, 'EMAIL_VERIFY_REQUEST', email, 'SENT');
+  return { sentTo: maskEmail_(email), minutes: OTP_MINUTES };
+}
+function confirmEmail_(user, p) {
+  return withLock_(() => {
+    const o = checkOtp_('E_' + user.id, p.otp);
+    const r = reg_(), f = regFind_(r, user.username) || regFind_(r, user.id);
+    if (!f) throw new Error('ไม่พบบัญชีในชีต Register');
+    const where = setEmail_(r, f, o.email);
+    authLog_(user.username, 'EMAIL_SET', o.email, 'OK');
+    return { email: o.email, storage: where };
+  });
+}
+/** ผู้อนุมัติเพิ่มอีเมลให้ผู้ใช้ที่ลืมรหัสผ่านและยังไม่มีอีเมล */
+function setUserEmail_(user, p) {
+  need_(user, [ROLE.APPROVER]);
+  const email = String(p.email || '').trim().toLowerCase();
+  if (email && !validEmail_(email)) throw new Error('รูปแบบอีเมลไม่ถูกต้อง');
+  return withLock_(() => {
+    const r = reg_(), f = regFind_(r, p.emp_id);
+    if (!f) throw new Error('ไม่พบผู้ใช้ในชีต Register');
+    setEmail_(r, f, email);
+    authLog_(f.empId, 'EMAIL_SET_BY_APPROVER', email, user.name);
+    return true;
+  });
+}
+
+// ===================== ลงทะเบียนผู้ใช้ใหม่ (กระบวนการเดียวกับ Dashboard ผมต.) =====================
+/* บันทึกลงชีต Register ของ Dashboard โดยตรง → บัญชีเดียวใช้ได้ทั้ง 2 ระบบ
+   สถานะเริ่มต้น "รออนุมัติ" + อีเมลปุ่ม อนุมัติ/ไม่อนุมัติ ถึงผู้ดูแล (ปุ่มใช้ได้จากอีเมลของระบบใดก็ได้
+   เพราะตรวจ "รหัสอนุมัติ" ในชีตเดียวกัน) หรือแก้คอลัมน์ "สถานะบัญชี" ในชีต Register เองก็ได้ */
+const AFFILS = ['ผจก.', 'รจก.', 'ผมต.', 'ผปบ.', 'ผบร.', 'ผบส.', 'ผกส.', 'ผสน.', 'ผคพ.', 'กบห.'];
+const FULL_ACCESS_AFFIL = ['ผมต.', 'ผจก.', 'รจก.'];
+const ST_PENDING = 'รออนุมัติ', ST_OK = 'อนุมัติแล้ว', ST_NO = 'ไม่อนุมัติ';
+function clean_(s) { return String(s || '').replace(/\s+/g, ' ').trim(); }
+function firstName_(full) {
+  return clean_(full).replace(/^(นางสาว|นาง|นาย|น\.ส\.|ว่าที่\s*ร\.ต\.|ดร\.|Mr\.?|Mrs\.?|Ms\.?|Miss)\s*/i, '').split(' ')[0];
+}
+function access_(affil) { return FULL_ACCESS_AFFIL.indexOf(affil) >= 0 ? 'ทุกหัวข้อ' : 'หัวข้อ 1 (ใบสั่ง) และหัวข้อ 4 (พัสดุคลังย่อย)'; }
+function stampTh_(d) {
+  return Utilities.formatDate(d, TZ, 'dd/MM/') + (+Utilities.formatDate(d, TZ, 'yyyy') + 543) + Utilities.formatDate(d, TZ, ' HH:mm:ss');
+}
+function esc_(v) { return String(v == null ? '' : v).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c])); }
+function register_(p) {
+  const name = clean_(p.name), type = p.type === 'ลูกจ้าง' ? 'ลูกจ้าง' : 'พนักงาน', affil = String(p.affil || '');
+  const empId = String(p.empId || '').replace(/[\s-]/g, ''), pw = String(p.password || '');
+  const email = String(p.email || '').trim().toLowerCase();
+  if (!validEmail_(email)) throw new Error('กรุณากรอกอีเมลให้ถูกต้อง (ใช้ตั้งรหัสผ่านใหม่เมื่อลืมรหัสผ่าน)');
+  if (name.split(' ').length < 2) throw new Error('กรุณากรอกชื่อและนามสกุล');
+  if (AFFILS.indexOf(affil) < 0) throw new Error('กรุณาเลือกสังกัดจากรายการ');
+  if (pw.length < 8 || !/[A-Za-z]/.test(pw) || !/\d/.test(pw)) throw new Error('รหัสผ่านต้องยาวอย่างน้อย 8 ตัว และมีทั้งตัวอักษรภาษาอังกฤษและตัวเลข');
+  if (type === 'พนักงาน' && !/^\d{4,10}$/.test(empId)) throw new Error('รหัสพนักงานต้องเป็นตัวเลข 4–10 หลัก');
+  return withLock_(() => {
+    const r = reg_(true);
+    const users = r.values.map(v => regGet_(r, v, 'Username').toLowerCase());
+    let username;
+    if (type === 'พนักงาน') {
+      if (users.indexOf(empId.toLowerCase()) >= 0 || r.values.some(v => regGet_(r, v, 'รหัสพนักงาน') === empId))
+        throw new Error('รหัสพนักงานนี้ลงทะเบียนแล้ว (ใช้ได้ทั้ง Dashboard และระบบพัสดุ) หากลืมรหัสผ่านให้กด "ลืมรหัสผ่าน?" ที่หน้าเข้าสู่ระบบ');
+      username = empId;
+    } else {
+      const base = affil.replace(/\./g, '') + '_' + firstName_(name);
+      const re = new RegExp('^' + base.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '(_\\d+)?$', 'i');
+      const n = users.filter(u => re.test(u)).length;
+      username = n === 0 ? base : base + '_' + String(n).padStart(2, '0');
+      while (users.indexOf(username.toLowerCase()) >= 0) username = base + '_' + String(+username.split('_').pop() + 1).padStart(2, '0');
+    }
+    const row = Array(r.h.length).fill('');
+    const put = (k, v) => { if (r.c[k] >= 0) row[r.c[k]] = String(v); };
+    put('ชื่อ - สกุล', name);
+    put('รหัสพนักงาน', type === 'พนักงาน' ? empId : '');
+    put('Password', makeHash_(pw));
+    put('สังกัด', affil);
+    put('Username', username);
+    put('ประเภทบุคลากร', type);
+    put('สิทธิ์การเข้าถึง', access_(affil));
+    put('วันที่ลงทะเบียน', stampTh_(new Date()));
+    put('ลำดับที่ลงทะเบียน', r.values.length + 1);
+    put('สถานะบัญชี', ST_PENDING);
+    put('รหัสอนุมัติ', Utilities.getUuid().replace(/-/g, ''));
+    put('อีเมล', email);
+    r.sheet.getRange(r.sheet.getLastRow() + 1, 1, 1, row.length).setNumberFormat('@').setValues([row]);
+    authLog_(username, 'REGISTER', email, 'PENDING');
+    try { notifyAdmin_(r, row); } catch (err) { console.error('ส่งอีเมลแจ้งผู้ดูแลไม่สำเร็จ: ' + err); }
+    return { username: username, type: type, pending: true };
+  });
+}
+function adminEmails_() { return String(config_().REGISTER_ADMIN_EMAIL || '').trim() || Session.getEffectiveUser().getEmail(); }
+function decideUrl_(u, tok, d) {
+  const base = String(config_().PUBLIC_URL || '').trim() || ScriptApp.getService().getUrl();
+  return base + '?decide=' + d + '&u=' + encodeURIComponent(u) + '&t=' + tok;
+}
+/** อีเมลขออนุมัติถึงผู้ดูแล (รูปแบบเดียวกับ Dashboard) */
+function notifyAdmin_(r, row) {
+  const v = k => r.c[k] >= 0 ? row[r.c[k]] : '', g = k => esc_(v(k));
+  const u = v('Username'), tok = v('รหัสอนุมัติ');
+  const btn = (href, bg, txt) => `<a href="${href}" style="display:inline-block;background:${bg};color:#fff;text-decoration:none;font-weight:bold;padding:12px 26px;border-radius:8px;margin:0 8px 8px 0">${txt}</a>`;
+  const tr = (k, val) => `<tr><td style="padding:6px 14px 6px 0;color:#62717e">${k}</td><td style="padding:6px 0"><b>${val}</b></td></tr>`;
+  const html = `<div style="font-family:Tahoma,sans-serif;font-size:15px;color:#1c2b39;max-width:560px">
+    <h2 style="color:#5b2c83;margin:0 0 6px">มีผู้ลงทะเบียนผ่านระบบเบิกจ่ายพัสดุ ผมต.</h2>
+    <p style="margin:0 0 12px;color:#62717e">บัญชีนี้ใช้ร่วมกับ Dashboard แผนกมิเตอร์ ผู้ใช้จะเข้าได้ทั้ง 2 ระบบหลังจากคุณกดอนุมัติ</p>
+    <table style="border-collapse:collapse;margin-bottom:16px">
+      ${tr('ชื่อ - สกุล', g('ชื่อ - สกุล'))}${tr('ประเภทบุคลากร', g('ประเภทบุคลากร'))}
+      ${v('รหัสพนักงาน') ? tr('รหัสพนักงาน', g('รหัสพนักงาน')) : ''}
+      ${tr('Username', g('Username'))}${tr('สังกัด', g('สังกัด'))}${tr('อีเมล', g('อีเมล'))}
+      ${tr('สิทธิ์ Dashboard', g('สิทธิ์การเข้าถึง'))}${tr('สิทธิ์ระบบพัสดุ', 'ผู้เบิก (เปลี่ยนได้ที่เมนู ผู้ใช้)')}${tr('ลงทะเบียนเมื่อ', g('วันที่ลงทะเบียน'))}
+    </table>
+    ${btn(decideUrl_(u, tok, 'approve'), '#2b8a3e', '✔ อนุมัติ')}${btn(decideUrl_(u, tok, 'reject'), '#c92a2a', '✕ ไม่อนุมัติ')}
+    <p style="font-size:13px;color:#62717e;margin-top:14px">หรือแก้คอลัมน์ "สถานะบัญชี" ในชีต Register ได้โดยตรง • อีเมลนี้ส่งอัตโนมัติจากระบบเบิกจ่ายพัสดุ ผมต. กฟจ.ลำปาง</p></div>`;
+  MailApp.sendEmail({
+    to: adminEmails_(),
+    subject: '[ระบบพัสดุ / Dashboard แผนกมิเตอร์] คำขอลงทะเบียน: ' + v('ชื่อ - สกุล') + ' (' + v('สังกัด') + ')',
+    htmlBody: html,
+    body: 'มีผู้ลงทะเบียน: ' + v('ชื่อ - สกุล') + ' / ' + u + '\nอนุมัติ: ' + decideUrl_(u, tok, 'approve') + '\nไม่อนุมัติ: ' + decideUrl_(u, tok, 'reject'),
+    name: 'ระบบเบิกจ่ายพัสดุ ผมต.'
+  });
+}
+/** รันเองจากหน้า Apps Script: ส่งอีเมลขออนุมัติซ้ำ สำหรับทุกบัญชีที่ยัง "รออนุมัติ" */
+function resendPending() {
+  const r = reg_();
+  const rows = r.values.filter(v => regGet_(r, v, 'สถานะบัญชี') === ST_PENDING);
+  rows.forEach(v => notifyAdmin_(r, v));
+  console.log('ส่งอีเมลขออนุมัติแล้ว ' + rows.length + ' รายการ ถึง ' + adminEmails_());
+}
+/** เปิดจากปุ่มในอีเมล: ?decide=approve|reject&u=<username>&t=<รหัสอนุมัติ> */
+function decidePage_(p) {
+  const page = (title, msg, color, extra) => HtmlService.createHtmlOutput(
+    `<div style="font-family:Tahoma,sans-serif;max-width:480px;margin:60px auto;padding:28px;border:1px solid #d6dde3;border-radius:12px;text-align:center">
+      <div style="font-size:42px;color:${color}">${title}</div><p style="font-size:17px;color:#1c2b39">${msg}</p>${extra || ''}</div>`)
+    .setTitle('อนุมัติผู้ใช้ ระบบพัสดุ / Dashboard แผนกมิเตอร์').addMetaTag('viewport', 'width=device-width, initial-scale=1');
+  const d = p.decide === 'approve' ? ST_OK : p.decide === 'reject' ? ST_NO : '';
+  if (!d) return page('⚠', 'ลิงก์ไม่ถูกต้อง', '#c92a2a');
+  return withLock_(() => {
+    const r = reg_();
+    const i = r.values.findIndex(v => regGet_(r, v, 'Username') === String(p.u));
+    if (i < 0) return page('⚠', 'ไม่พบผู้ใช้ ' + esc_(p.u), '#c92a2a');
+    const rec = r.values[i];
+    if (!p.t || regGet_(r, rec, 'รหัสอนุมัติ') !== String(p.t)) return page('⚠', 'ลิงก์อนุมัติไม่ถูกต้องหรือหมดอายุ', '#c92a2a');
+    const row = i + 2;
+    r.sheet.getRange(row, r.c['สถานะบัญชี'] + 1).setValue(d);
+    if (r.c['วันที่พิจารณา'] >= 0) r.sheet.getRange(row, r.c['วันที่พิจารณา'] + 1).setNumberFormat('@').setValue(stampTh_(new Date()));
+    authLog_(p.u, d === ST_OK ? 'APPROVE' : 'REJECT', '', 'EMAIL_LINK');
+    const who = esc_(regGet_(r, rec, 'ชื่อ - สกุล')) + ' (' + esc_(p.u) + ')';
+    const other = `<p style="font-size:13px;color:#62717e">กดผิด? <a target="_top" href="${decideUrl_(p.u, p.t, d === ST_OK ? 'reject' : 'approve')}">เปลี่ยนเป็น${d === ST_OK ? 'ไม่อนุมัติ' : 'อนุมัติ'}</a></p>`;
+    return d === ST_OK ? page('✔', 'อนุมัติ ' + who + ' เรียบร้อยแล้ว<br>ผู้ใช้เข้าได้ทั้ง Dashboard และระบบพัสดุทันที', '#2b8a3e', other)
+                       : page('✕', 'ไม่อนุมัติ ' + who + ' แล้ว<br>ผู้ใช้จะเข้าสู่ระบบไม่ได้', '#c92a2a', other);
+  });
+}
+
+// ===================== รูปตรวจนับ: โฟลเดอร์แยกประเภท + ชื่อไฟล์ =====================
+const PHOTO_HEADER = ['serial', 'category', 'count_id', 'taken_at', 'latitude', 'longitude', 'accuracy_m', 'file_name', 'file_id', 'file_url', 'folder', 'taken_by', 'location'];
+const CATEGORY_FOLDER = { METER: 'มิเตอร์', TR: 'หม้อแปลง', CT: 'ซีทีแรงต่ำ', CTHV: 'ซีทีแรงสูง', VT: 'วีที', MODEM: 'โมเด็ม', OTHER: 'อื่นๆ' };
+function ensureSheet_(name, header) {
+  if (MEMO_['ok_' + name]) return; MEMO_['ok_' + name] = 1;
+  const ck = CacheService.getScriptCache(), k = 'IOK_' + name;
+  if (ck.get(k)) return;
+  if (ss_().getSheetByName(name)) { ck.put(k, '1', 21600); return; }
+  const s = ss_().insertSheet(name);
+  s.getRange(1, 1, 1, header.length).setValues([header]).setFontWeight('bold');
+  s.setFrozenRows(1);
+  bump_(name);
+}
+function ensureHeaders_(name, cols) {
+  const h = headerOf_(name);
+  const add = cols.filter(c => h.indexOf(c) < 0);
+  if (add.length) { const s = sh_(name); s.getRange(1, h.length + 1, 1, add.length).setValues([add]).setFontWeight('bold'); bump_(name); }
+}
+/** ชื่อไฟล์: หมายเลขผลิตภัณฑ์-เดือน-ปี(พ.ศ.)-วันที่  เช่น TR42-006642-11-2569-28.jpg */
+function countPhotoName_(serial, takenAt) {
+  const d = String(takenAt).slice(0, 10).split('-'); // yyyy-MM-dd (ค.ศ.)
+  return serial + '-' + d[1] + '-' + (Number(d[0]) + 543) + '-' + d[2];
+}
+function saveCountPhoto_(dataUrl, serial, category, takenAt) {
+  const sub = CATEGORY_FOLDER[category] || CATEGORY_FOLDER.OTHER;
+  const c = CacheService.getScriptCache(), rootId = config_().COUNT_PHOTO_FOLDER_ID || '', fk = 'FD_' + rootId + '_' + sub;
+  let folder = null;
+  try { if (rootId && c.get(fk)) folder = DriveApp.getFolderById(c.get(fk)); } catch (e) { folder = null; }
+  if (!folder) {
+    const root = folder_('COUNT_PHOTO_FOLDER_ID', 'รูปตรวจนับพัสดุ');
+    const it = root.getFoldersByName(sub); folder = it.hasNext() ? it.next() : root.createFolder(sub);
+    c.put('FD_' + root.getId() + '_' + sub, folder.getId(), 21600);
+  }
+  /* ชื่อซ้ำวันเดียวกัน: ดูจากชีต ItemPhotos (แคช) แทนการค้นใน Drive */
+  ensureSheet_('ItemPhotos', PHOTO_HEADER);
+  const base = countPhotoName_(serial, takenAt), used = {};
+  table_('ItemPhotos').rows.forEach(r => { used[r.file_name] = 1; });
+  let name = base + '.jpg';
+  for (let n = 2; used[name]; n++) name = base + '_' + n + '.jpg';
+  const m = String(dataUrl).match(/^data:([^;]+);base64,(.*)$/);
+  if (!m) throw new Error('รูปไม่ถูกต้อง');
+  const file = folder.createFile(Utilities.newBlob(Utilities.base64Decode(m[2]), m[1], name));
+  const id = file.getId();
+  return { id: id, name: name, url: 'https://drive.google.com/file/d/' + id + '/view', folder: sub };
+}
+
+// ===================== ไฟล์/รูป =====================
+function folder_(key, name) {
+  const cfg = config_();
+  if (cfg[key]) { try { return DriveApp.getFolderById(cfg[key]); } catch (e) { /* สร้างใหม่ */ } }
+  const parent = DriveApp.getFileById(ss_().getId()).getParents();
+  const base = parent.hasNext() ? parent.next() : DriveApp.getRootFolder();
+  const f = base.createFolder(name);
+  setConfig_(key, f.getId());
+  return f;
+}
+/** dataUrl = "data:image/jpeg;base64,...." */
+function savePhoto_(dataUrl, name) { return 'https://drive.google.com/file/d/' + saveFile_(dataUrl, name + '.jpg', 'PHOTO_FOLDER_ID', 'รูปหลักฐาน') + '/view'; }
+function saveFile_(dataUrl, name, key, folderName) {
+  const m = String(dataUrl).match(/^data:([^;]+);base64,(.*)$/);
+  if (!m) throw new Error('ไฟล์ไม่ถูกต้อง');
+  const blob = Utilities.newBlob(Utilities.base64Decode(m[2]), m[1], name);
+  return folder_(key, folderName).createFile(blob).getId();
+}
+
+// ===================== แจ้งเตือน (พร้อมต่อ LINE ในอนาคต) =====================
+function notify_(message) {
+  const cfg = config_();
+  const channel = String(cfg.NOTIFY_CHANNEL || 'none').toLowerCase();
+  let status = 'LOGGED', sentAt = '';
+  try {
+    if (channel === 'line' && cfg.LINE_TOKEN && cfg.LINE_TARGET_ID) {
+      UrlFetchApp.fetch('https://api.line.me/v2/bot/message/push', {
+        method: 'post', contentType: 'application/json',
+        headers: { Authorization: 'Bearer ' + cfg.LINE_TOKEN },
+        payload: JSON.stringify({ to: cfg.LINE_TARGET_ID, messages: [{ type: 'text', text: message }] })
+      });
+      status = 'SENT'; sentAt = now_();
+    }
+  } catch (e) { status = 'FAILED: ' + e.message; }
+  append_('Notifications', { created_at: now_(), channel: channel, target: cfg.LINE_TARGET_ID || '', message: message, status: status, sent_at: sentAt });
+}
+
+/** รันครั้งเดียวหลังติดตั้ง เพื่อขอสิทธิ์และตรวจการเชื่อมต่อชีต Register */
+function setupCheck() {
+  ensureOrderSheets_();
+  try { installPetitionTriggers(); } catch (e) { console.log('ตั้งเวลาดึงคำร้องไม่ได้: ' + e); }
+  try { console.log('คำร้อง ผบส. ที่รอจ่ายของ: ' + readPetitions_().length + ' รายการ'); } catch (e) { console.log('อ่านชีตคำร้อง ผบส. ไม่ได้: ' + e); }
+  ensureCtSplit_();
+  const cfg = config_();
+  const reg = reg_(true);
+  console.log('Register rows: ' + reg.values.length + ' | ไม่มีสถานะ (ถือว่าอนุมัติแล้ว): ' + reg.values.filter(v => !regGet_(reg, v, 'สถานะบัญชี')).length +
+    ' | รออนุมัติ: ' + reg.values.filter(v => regGet_(reg, v, 'สถานะบัญชี') === ST_PENDING).length);
+  console.log('อีเมลขออนุมัติจะส่งถึง: ' + adminEmails_());
+  console.log('Items rows: ' + (sh_('Items').getLastRow() - 1));
+  folder_('PHOTO_FOLDER_ID', 'รูปหลักฐาน');
+  folder_('IMPORT_FOLDER_ID', 'ไฟล์ IQ09 ที่นำเข้า');
+  const root = folder_('COUNT_PHOTO_FOLDER_ID', 'รูปตรวจนับพัสดุ');
+  Object.keys(CATEGORY_FOLDER).forEach(k => { if (!root.getFoldersByName(CATEGORY_FOLDER[k]).hasNext()) root.createFolder(CATEGORY_FOLDER[k]); });
+  ensureSheet_('ItemPhotos', PHOTO_HEADER);
+  ensureHeaders_('CountLines', ['photo_url', 'latitude', 'longitude']);
+  console.log('อีเมลคงเหลือวันนี้: ' + MailApp.getRemainingDailyQuota());
+  ensureSheet_('AuthLog', ['timestamp', 'username', 'action', 'email', 'result']);
+  console.log('API_URL สำหรับ config.js (GitHub Pages): ' + ScriptApp.getService().getUrl());
+  console.log('FRONTEND_URL (หน้าเว็บ GitHub Pages): ' + (frontendUrl_() || '(ยังไม่ได้ตั้ง)'));
+  console.log('พร้อมใช้งาน');
+}
+
+// ===================== เชื่อมกับระบบมอบหมายงาน (ตั้งแต่ 2026-12-19.1) =====================
+/* ผู้ใช้จากระบบมอบหมายงาน (w) = { id, username, name, affil, pmt, approver }
+ *   pmt = เจ้าหน้าที่ ผมต. หรือผู้มีอำนาจอนุมัติของระบบมอบหมายงาน */
+let CTX_ = null;
+const EMBED_BLOCKED = ['logout', 'myAccount', 'requestEmailVerify', 'confirmEmail', 'setUserEmail'];   /* บัญชี/อีเมล จัดการที่ระบบมอบหมายงาน */
+/** ผู้ใช้ระบบพัสดุจากชีต Users เดิม: เจ้าหน้าที่ ผมต. ที่ยังไม่มีแถว = สร้างเป็นผู้เบิกให้อัตโนมัติ (เหมือนเข้าระบบพัสดุครั้งแรก)
+ *  สังกัดอื่นใช้ได้เฉพาะคนที่มีแถวใน Users อยู่แล้ว (ผู้อนุมัติระบบพัสดุเพิ่มได้ที่เมนู ผู้ใช้) */
+function invUserOf_(w, create) {
+  const local = findRow_('Users', 'emp_id', w.id);
+  if (local && String(local.active).toUpperCase() === 'FALSE') return null;
+  if (!local) {
+    if (!w.pmt) return null;
+    if (create) append_('Users', { emp_id: w.id, full_name: w.name, position: w.affil || '', role: ROLE.REQUESTER, active: 'TRUE',
+      note: 'สร้างอัตโนมัติเมื่อเข้าเมนูพัสดุครั้งแรก (ระบบมอบหมายงาน)', updated_at: now_() });
+  }
+  return { id: w.id, username: w.username, name: (local && local.full_name) || w.name,
+    position: (local && local.position) || w.affil || '', role: (local && local.role) || ROLE.REQUESTER };
+}
+/** จุดเรียกเดียวจากระบบมอบหมายงาน: action ของหน้าเว็บพัสดุเดิม (ส่งมาเป็น inv.<action>) */
+function run_(w, action, p) {
+  p = p || {};
+  CTX_ = w;
+  const user = invUserOf_(w, true);
+  if (!user) throw new Error('บัญชีนี้ยังไม่มีสิทธิ์ใช้ระบบเบิกจ่ายพัสดุ (หรือถูกปิดการใช้งาน) ติดต่อผู้อนุมัติระบบพัสดุ');
+  if (action === 'photoData') return photoData_(p);
+  try { ensureCtSplit_(); } catch (e) { console.error('แยก CT: ' + e); }
+  if (action === 'config') return Object.assign(publicConfig_(), { appUrl: woAppUrl_() });   /* ลิงก์เปิดนอกแอป = ระบบมอบหมายงาน */
+  if (EMBED_BLOCKED.indexOf(action) >= 0) throw new Error('จัดการบัญชีได้ที่ระบบมอบหมายงาน');
+  const fn = ACTIONS[action];
+  if (!fn) throw new Error('ไม่รู้จักคำสั่ง: ' + action);
+  return fn(user, p);
+}
+/** ดึงคำร้องจากชีต ผบส. ตามรอบเวลา: ปิดไว้ (ใบสั่งมาจากเมนูส่งคำร้องแหล่งเดียว) เปิดได้ด้วย Config PETITION_SYNC = TRUE */
+function petitionSyncOn_() { return String(config_().PETITION_SYNC || '').toUpperCase() === 'TRUE'; }
+function canAck_(user) { return !!(CTX_ && CTX_.pmt) || [ROLE.ISSUER, ROLE.APPROVER].indexOf(user && user.role) >= 0; }
+
+// ---------- คำร้องงานจ้างเหมาติดตั้ง/รื้อถอนมิเตอร์ = ใบสั่งในชีต Orders (source WEBAPP) ----------
+const CR_SRC = 'WEBAPP';
+const CR_COLS = ['req_seq', 'received_iso', 'req_type', 'req_type_other', 'group_id', 'created_by_id', 'created_affil', 'ack_at', 'ack_by', 'updated_at', 'updated_by'];
+const CR_LABEL = { SUBMITTED: 'รอ ผมต.รับทราบ', ACKNOWLEDGED: 'ผมต.รับทราบแล้ว รอจ่ายพัสดุ', DISPATCHED: 'จ่ายพัสดุแล้วเสร็จ', CANCELLED: 'ยกเลิก' };
+function crStatusOf_(o) {
+  if (o.status === ORDER_ST.CANCELLED) return 'CANCELLED';
+  if (o.status === ORDER_ST.ISSUED) return 'DISPATCHED';
+  return o.ack_at ? 'ACKNOWLEDGED' : 'SUBMITTED';
+}
+function crRows_() { ensureOrderSheets_(); return table_('Orders').rows.filter(o => o.source === CR_SRC); }
+function crFind_(no) {
+  ensureOrderSheets_();
+  const o = findRow_('Orders', 'order_no', String(no || '').trim());
+  if (!o || o.source !== CR_SRC) throw new Error('ไม่พบคำร้อง ' + no);
+  return o;
+}
+function crTypeTxt_(t, other) { return t === CR_OTHER ? CR_OTHER + (other ? ' (' + other + ')' : '') : t; }
+function crThDate_(iso) { const m = String(iso || '').match(/^(\d{4})-(\d{2})-(\d{2})/); return m ? (+m[3]) + '/' + (+m[2]) + '/' + (+m[1] + 543) : String(iso || ''); }
+function crCanSee_(w, o) { return w.pmt || o.created_by_id === w.id || (!!o.created_affil && affilKey_(o.created_affil) === affilKey_(w.affil)); }
+/** ผู้กรอกแก้ไขได้จนกว่า ผมต. รับทราบ / เจ้าหน้าที่ ผมต. และผู้อนุมัติแก้ไขได้ทุกสถานะ ยกเว้นยกเลิกแล้ว */
+function crCanEdit_(w, o) {
+  const st = crStatusOf_(o);
+  if (st === 'CANCELLED') return false;
+  return w.pmt || (st === 'SUBMITTED' && o.created_by_id === w.id);
+}
+function crCanCancel_(w, o) {
+  const st = crStatusOf_(o);
+  if (st === 'CANCELLED' || st === 'DISPATCHED') return false;
+  return w.pmt || (st === 'SUBMITTED' && o.created_by_id === w.id);
+}
+function crLog_(o, txt, name) { return (o && o.note ? o.note + ' | ' : '') + txt + ' ' + now_() + (name ? ' โดย ' + name : ''); }
+function crLines_(no) { return table_('OrderLines').rows.filter(l => l.order_no === no && l.status !== 'REMOVED' && l.status !== 'RETURNED'); }
+function crOut_(o) {
+  const st = crStatusOf_(o);
+  return { req_no: o.order_no, seq: o.req_seq, received_date: o.received_iso, ca: o.ca_no, cust_name: o.customer_name, phone: o.phone, address: o.address,
+    req_type: o.req_type, req_type_other: o.req_type_other, typeText: o.petition_type || crTypeTxt_(o.req_type, o.req_type_other), amount: o.amount,
+    note: o.source_note, group_id: o.group_id, status: st, statusLabel: CR_LABEL[st], created_at: o.created_at, created_by_id: o.created_by_id,
+    created_by_name: o.created_by, created_affil: o.created_affil, ack_at: o.ack_at, ack_by: o.ack_by, updated_at: o.updated_at, updated_by: o.updated_by,
+    issued_at: o.issued_at, issued_by: o.issued_by, dispatch: o.dispatch, dispatchLabel: o.dispatch && DISPATCH[o.dispatch] ? DISPATCH[o.dispatch].label : '',
+    cancelled_at: o.status === ORDER_ST.CANCELLED ? o.cancelled_at : '', cancelled_by: o.status === ORDER_ST.CANCELLED ? o.cancelled_by : '',
+    log: o.note };
+}
+/** คำร้องใหม่: c = ข้อมูลร่วม (ตรวจแล้ว), items = [{type, other, amount}] → ใบสั่ง 1 ใบต่อ 1 ประเภท ลำดับที่ต่อจากวันที่รับคำร้องเดียวกัน */
+function crCreate_(w, c, items) {
+  return withLock_(() => {
+    const rows = crRows_(), all = table_('Orders').rows, ts = now_();
+    let seq = rows.filter(o => o.received_iso === c.received_date).reduce((m, o) => Math.max(m, +o.req_seq || 0), 0) + 1;
+    const prefix = 'ORD-' + today_() + '-';
+    let n = all.reduce((m, o) => String(o.order_no).indexOf(prefix) === 0 ? Math.max(m, +String(o.order_no).slice(prefix.length) || 0) : m, 0);
+    const group = prefix + ('00' + (n + 1)).slice(-3);
+    const objs = items.map(i => ({
+      order_no: prefix + ('00' + (++n)).slice(-3), source: CR_SRC, source_key: '', received_date: crThDate_(c.received_date), received_iso: c.received_date,
+      ca_no: c.ca, customer_name: c.cust_name, phone: c.phone, address: c.address, petition_type: crTypeTxt_(i.type, i.other),
+      req_type: i.type, req_type_other: i.other, amount: i.amount, source_note: c.note, status: ORDER_ST.WAITING,
+      created_at: ts, created_by: w.name, created_by_id: w.id, created_affil: w.affil || '', req_seq: seq++, group_id: items.length > 1 ? group : '',
+      updated_at: ts, updated_by: w.name, note: 'ส่งคำร้องผ่านเว็บ ' + ts + ' โดย ' + w.name + (w.affil ? ' (' + w.affil + ')' : '')
+    }));
+    appendMany_('Orders', objs);
+    return { saved: objs.map(o => o.order_no), seqs: objs.map(o => o.req_seq) };
+  });
+}
+function crUpdate_(w, no, c, ty, amount) {
+  return withLock_(() => {
+    const o = crFind_(no);
+    if (!crCanEdit_(w, o)) throw new Error(crStatusOf_(o) === 'CANCELLED' ? 'คำร้องนี้ถูกยกเลิกแล้ว' : 'ผมต. รับทราบคำร้องนี้แล้ว แก้ไขได้เฉพาะผู้มีอำนาจอนุมัติและเจ้าหน้าที่ ผมต.');
+    const patch = { received_date: crThDate_(c.received_date), received_iso: c.received_date, ca_no: c.ca, customer_name: c.cust_name, phone: c.phone,
+      address: c.address, source_note: c.note, req_type: ty.type, req_type_other: ty.other, petition_type: crTypeTxt_(ty.type, ty.other), amount: amount,
+      updated_at: now_(), updated_by: w.name, note: crLog_(o, 'แก้ไขคำร้อง', w.name) };
+    if (c.received_date !== o.received_iso)
+      patch.req_seq = crRows_().filter(x => x.order_no !== o.order_no && x.received_iso === c.received_date).reduce((m, x) => Math.max(m, +x.req_seq || 0), 0) + 1;
+    update_('Orders', o._row, patch);
+    return { saved: [o.order_no] };
+  });
+}
+function crList_(w, p) {
+  p = p || {};
+  const q = String(p.q || '').trim().toLowerCase(), month = String(p.month || '');
+  let rows = crRows_().filter(o => crCanSee_(w, o));
+  if (p.view === 'mine') rows = rows.filter(o => o.created_by_id === w.id);
+  if (p.status) rows = rows.filter(o => String(p.status).split(',').indexOf(crStatusOf_(o)) >= 0);
+  if (month) rows = rows.filter(o => String(o.received_iso).slice(0, 7) === month);
+  if (q) rows = rows.filter(o => [o.order_no, o.ca_no, o.customer_name, o.phone, o.address, o.petition_type, o.source_note].join(' ').toLowerCase().indexOf(q) >= 0);
+  rows.sort((a, b) => String(b.received_iso).localeCompare(String(a.received_iso)) || (+b.req_seq || 0) - (+a.req_seq || 0));
+  const cnt = {};
+  table_('OrderLines').rows.forEach(l => { if (l.status !== 'REMOVED' && l.status !== 'RETURNED') cnt[l.order_no] = (cnt[l.order_no] || 0) + (+l.qty || 1); });
+  return { total: rows.length, rows: rows.slice(0, 500).map(o => Object.assign(crOut_(o), { canEdit: crCanEdit_(w, o), lines: cnt[o.order_no] || 0 })) };
+}
+function crGet_(w, p) {
+  const o = crFind_(p.req_no);
+  if (!crCanSee_(w, o)) throw new Error('ไม่มีสิทธิ์ดูคำร้องนี้');
+  const x = crOut_(o);
+  x.canEdit = crCanEdit_(w, o);
+  x.canCancel = crCanCancel_(w, o);
+  x.lines = crLines_(o.order_no).map(l => ({ serial: l.serial, material_code: l.material_code, description: l.description, category: l.category, qty: l.qty, status: l.status, added_by: l.added_by }));
+  x.siblings = o.group_id ? crRows_().filter(s => s.group_id === o.group_id && s.order_no !== o.order_no)
+    .map(s => ({ req_no: s.order_no, seq: s.req_seq, typeText: s.petition_type, status: crStatusOf_(s), statusLabel: CR_LABEL[crStatusOf_(s)] })) : [];
+  return x;
+}
+/** ยกเลิกคำร้อง: พัสดุที่จองไว้กลับเป็นคงคลัง ใบสั่งเปลี่ยนเป็น ยกเลิก */
+function crCancel_(w, p) {
+  return withLock_(() => {
+    const o = crFind_(p.req_no);
+    if (crStatusOf_(o) === 'DISPATCHED') throw new Error('คำร้องนี้จ่ายพัสดุแล้ว ต้องให้ผู้จ่ายของกด "ยกเลิกการจ่าย" ก่อน');
+    if (!crCanCancel_(w, o)) throw new Error('ยกเลิกคำร้องนี้ไม่ได้ (ผมต. รับทราบแล้ว ติดต่อเจ้าหน้าที่ ผมต.)');
+    const why = clean_(p.reason);
+    if (!why) throw new Error('กรุณาระบุเหตุผลที่ยกเลิก');
+    const back = [];
+    table_('OrderLines').rows.filter(l => l.order_no === o.order_no && l.status === 'RESERVED').forEach(l => {
+      if (l.serial) releaseSerial_(l.serial, o.order_no);
+      back.push(l.serial || (l.description + ' x' + l.qty));
+      update_('OrderLines', l._row, { status: 'REMOVED', note: (l.note ? l.note + ' | ' : '') + 'ยกเลิกคำร้อง ' + now_() });
+    });
+    update_('Orders', o._row, { status: ORDER_ST.CANCELLED, cancelled_at: now_(), cancelled_by: w.name, updated_at: now_(), updated_by: w.name,
+      note: crLog_(o, 'ยกเลิกคำร้อง เหตุผล: ' + why + (back.length ? ' (คืนพัสดุ: ' + back.join(', ') + ')' : ''), w.name) });
+    return { returned: back.length };
+  });
+}
+/** ผมต. กดรับทราบ (หลายใบพร้อมกันได้) หลังจากนี้ผู้กรอกแก้ไขเองไม่ได้ */
+function crAck_(w, p) {
+  if (!w || !w.pmt) throw new Error('เฉพาะเจ้าหน้าที่ ผมต. และผู้มีอำนาจอนุมัติ');
+  const nos = [].concat(p.req_nos || p.req_no || p.order_no || []);
+  if (!nos.length) throw new Error('กรุณาเลือกคำร้อง');
+  return withLock_(() => {
+    let n = 0;
+    nos.forEach(no => {
+      const o = crFind_(no);
+      if (crStatusOf_(o) !== 'SUBMITTED') return;
+      update_('Orders', o._row, { ack_at: now_(), ack_by: w.name, note: crLog_(o, 'ผมต. รับทราบคำร้อง', w.name) });
+      n++;
+    });
+    return { acknowledged: n };
+  });
+}
+function crAutoAck_(u, no) {
+  const o = findRow_('Orders', 'order_no', no);
+  if (!o || o.source !== CR_SRC || o.ack_at) return;
+  update_('Orders', o._row, { ack_at: now_(), ack_by: u.name, note: crLog_(o, 'ผมต. รับทราบคำร้อง (อัตโนมัติเมื่อเพิ่มพัสดุ/จ่ายของ)', u.name) });
+}
+function crCounts_() {
+  const rows = crRows_().map(crStatusOf_);
+  return { crToAck: rows.filter(s => s === 'SUBMITTED').length, crToDispatch: rows.filter(s => s === 'ACKNOWLEDGED').length };
+}
+
+return {
+  run: run_,
+  /** บทบาทในระบบพัสดุ (ไม่สร้างแถวใหม่) null = ไม่มีเมนูพัสดุ */
+  roleOf: w => { const u = invUserOf_(w, false); return u ? u.role : null; },
+  cr: { create: crCreate_, update: crUpdate_, list: crList_, get: crGet_, cancel: crCancel_, ack: crAck_, counts: crCounts_ },
+  onEdit: e => bump_(e.range.getSheet().getName()),
+  clearCache: clearCache,
+  setup: () => { ensureOrderSheets_(); ensureCtSplit_(); return { items: sh_('Items').getLastRow() - 1, users: table_('Users').rows.length }; }
+};
+}
