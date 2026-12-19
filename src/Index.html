@@ -145,7 +145,7 @@ window.addEventListener('error', function (e) {
     </div>
     <div id="authBody"></div>
     <div id="authErr" class="hidden mt-3 text-xs bg-red-50 text-red-800 rounded-lg p-2 break-words"></div>
-    <p class="text-[11px] text-zinc-400 text-center mt-4" id="verTxt">เวอร์ชัน 2026-12-19.8</p>
+    <p class="text-[11px] text-zinc-400 text-center mt-4" id="verTxt">เวอร์ชัน 2026-12-19.11</p>
   </div>
 </div>
 
@@ -176,7 +176,7 @@ window.addEventListener('error', function (e) {
 const START_PAGE = (function () {   /* GitHub Pages อ่านจาก ?page=register (Apps Script ดูท้ายไฟล์) */
   try { return new URLSearchParams(location.search).get('page') || ''; } catch (e) { return ''; }
 })();
-const APP_VERSION = '2026-12-19.8';
+const APP_VERSION = '2026-12-19.11';
 try { document.getElementById('verTxt').textContent = 'เวอร์ชัน ' + APP_VERSION; } catch (e) {}   // เลขบนหน้า login มาจากตัวแปรนี้เสมอ (กันลืมแก้ในสองที่)
 // Apps Script ตัดข้อความระหว่างเครื่องหมายคอมเมนต์ออกจากสคริปต์ จึงห้ามมีสแลชตามด้วยดอกจันในสตริง (เช่น image/ดอกจัน) ต้องต่อสตริงแบบนี้แทน
 const IMG_ACCEPT = 'image/' + '*';
@@ -645,10 +645,10 @@ const crMenu = () => { const c = S.boot.counts || {};
 /* งานจ้างเหมาบุคคลภายนอกฯ (2026-12-19.7): เมนู 3 ชั้น ช่องที่ 4 ของรายการ = ชื่อเมนูย่อยที่ครอบอยู่ */
 const ctMenu = () => S.boot.pmt && invRole() ? ['งานจ้างเหมาบุคคลภายนอกฯ', [['ctrate', '💰 กรอกข้อมูลค่าแรงจ้างเหมา', 0, 'จ้างดำเนินการติดตั้ง/รื้อถอนมิเตอร์']]] : null;
 /* ระบบเบิกจ่ายพัสดุ (ย้ายมาเป็นเมนูหนึ่ง ตั้งแต่ 2026-12-19.1): เมนูตามบทบาทในชีต Users ของระบบพัสดุ */
-const INV_PAGES = { invhome: 'home', invcount: 'count', invsearch: 'search', crdisp: 'orders', invimport: 'import', invreport: 'report', invusers: 'users' };
+const INV_PAGES = { invhome: 'home', invcount: 'count', invsearch: 'search', crdisp: 'orders', invimport: 'import', invreport: 'report', invusers: 'users', invbulk: 'bulk' };
 const invMenu = () => {
   if (!invRole()) return null;
-  const items = [['invhome', '🏠 ภาพรวมคลังพัสดุ'], ['invcount', '✅ ตรวจนับคลัง'], ['invsearch', '🔍 ค้นหาพัสดุ']];
+  const items = [['invhome', '🏠 ภาพรวมคลังพัสดุ'], ['invcount', '✅ ตรวจนับคลัง'], ['invsearch', '🔍 ค้นหาพัสดุ'], ['invbulk', '🧰 พัสดุชุดอุปกรณ์ (ไม่มีเลขผลิตภัณฑ์)']];
   if (invIssuer()) items.push(['invimport', '📥 นำเข้า IQ09']);
   if (invRole() === 'APPROVER') items.push(['invreport', '📊 รายงานการจ่ายพัสดุ'], ['invusers', '👥 ผู้ใช้ระบบพัสดุ']);
   return ['ระบบเบิกจ่ายพัสดุ', items];
@@ -2573,7 +2573,7 @@ function viewInv(page) {
   $('#view').innerHTML = `<iframe id="invFrame" class="inv-frame" title="ระบบเบิกจ่ายพัสดุ" allow="camera; geolocation; clipboard-write" src="${esc(invSrc(page))}"></iframe>`;
 }
 /* ข้อความจากหน้าระบบพัสดุ */
-const INV_VIEW_OF = { home: 'invhome', count: 'invcount', search: 'invsearch', item: 'invsearch', orders: 'crdisp', order: 'crdisp', import: 'invimport', report: 'invreport', users: 'invusers' };
+const INV_VIEW_OF = { home: 'invhome', count: 'invcount', search: 'invsearch', item: 'invsearch', orders: 'crdisp', order: 'crdisp', import: 'invimport', report: 'invreport', users: 'invusers', bulk: 'invbulk' };
 window.addEventListener('message', e => {
   const d = e.data || {};
   if (typeof d.inv !== 'string' || !S.user) return;
