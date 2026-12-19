@@ -30,6 +30,27 @@
   .nav-g.open > .nav-h .nav-car { transform: rotate(90deg); }
   .nav-items { display: none; padding-left: .5rem; margin-bottom: .3rem; }
   .nav-g.open > .nav-items { display: block; }
+  .nav-items .nav-h { font-size: .86rem; padding: .5rem .75rem; }
+  .ct-job { border-top: 1px solid #ece6f2; padding: .9rem 0 .3rem; }
+  .ct-row { padding: .6rem 0; }
+  .ct-row + .ct-row { border-top: 1px dashed #ece6f2; }
+  .ct-areas { display: grid; gap: .6rem 1.25rem; margin-top: .35rem; }
+  .ct-area { font-size: .78rem; font-weight: 600; color: #5d5266; margin-bottom: .15rem; }
+  .ct-cells { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .4rem; }
+  .ct-cell { border: 1px solid #e4dcec; border-radius: 10px; padding: .3rem; }
+  .ct-ph { font-size: .75rem; color: #5d5266; padding: 0 .2rem .15rem; }
+  .ct-cell .inp { padding: .35rem .45rem; border-radius: 7px; min-width: 0; }
+  .ct-cell .inp + .inp { margin-top: .25rem; }
+  .ct-cell.ct-empty { background: #f7f5f9; }
+  .ct-cell.ct-need { background: #fff3d1; border-color: #d99a00; }
+  .ct-key { display: inline-block; width: .9rem; height: .9rem; border-radius: 4px; background: #fff3d1; border: 1px solid #d99a00; vertical-align: -2px; }
+  .ct-chg { border-color: var(--p); box-shadow: 0 0 0 1px var(--p); }
+  .ct-bad { border-color: #c92a2a; box-shadow: 0 0 0 1px #c92a2a; }
+  .ct-meter { display: flex; height: 14px; border-radius: 7px; overflow: hidden; background: #ece6f2; }
+  .ct-meter i { background: var(--p); } .ct-meter i.p { background: #b79ad1; }
+  .ct-ord { display: flex; gap: .75rem; width: 100%; text-align: left; padding: .6rem .25rem; border-top: 1px solid #f0ebf5; font-size: .9rem; } .ct-ord:hover { background: #f6f2fa; }
+  .ct-bar { position: sticky; bottom: 0; display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; background: #fff; border: 1px solid #d4cddc; border-radius: 14px; padding: .6rem .8rem; box-shadow: 0 -4px 16px rgba(40,20,60,.08); z-index: 5; }
+  @media (min-width: 900px) { .ct-areas { grid-template-columns: 1fr 1fr; } }
   .side { width: 240px; flex-shrink: 0; background: #fff; border-right: 1px solid #ece6f2; position: sticky; top: 0; height: 100vh; overflow-y: auto; padding: .75rem .5rem; }
   #sideBg { display: none; }
   @media (max-width: 1023px) {
@@ -124,7 +145,7 @@ window.addEventListener('error', function (e) {
     </div>
     <div id="authBody"></div>
     <div id="authErr" class="hidden mt-3 text-xs bg-red-50 text-red-800 rounded-lg p-2 break-words"></div>
-    <p class="text-[11px] text-zinc-400 text-center mt-4" id="verTxt">เวอร์ชัน 2026-12-19.6</p>
+    <p class="text-[11px] text-zinc-400 text-center mt-4" id="verTxt">เวอร์ชัน 2026-12-19.7</p>
   </div>
 </div>
 
@@ -155,7 +176,7 @@ window.addEventListener('error', function (e) {
 const START_PAGE = (function () {   /* GitHub Pages อ่านจาก ?page=register (Apps Script ดูท้ายไฟล์) */
   try { return new URLSearchParams(location.search).get('page') || ''; } catch (e) { return ''; }
 })();
-const APP_VERSION = '2026-12-19.6';
+const APP_VERSION = '2026-12-19.7';
 try { document.getElementById('verTxt').textContent = 'เวอร์ชัน ' + APP_VERSION; } catch (e) {}   // เลขบนหน้า login มาจากตัวแปรนี้เสมอ (กันลืมแก้ในสองที่)
 // Apps Script ตัดข้อความระหว่างเครื่องหมายคอมเมนต์ออกจากสคริปต์ จึงห้ามมีสแลชตามด้วยดอกจันในสตริง (เช่น image/ดอกจัน) ต้องต่อสตริงแบบนี้แทน
 const IMG_ACCEPT = 'image/' + '*';
@@ -621,6 +642,8 @@ const invRole = () => S.boot.invRole || '';
 const invIssuer = () => invRole() === 'ISSUER' || invRole() === 'APPROVER';
 const crMenu = () => { const c = S.boot.counts || {};
   return ['คำร้องติดตั้งและการจ่ายงานติดตั้ง/รื้อถอนมิเตอร์', [['crnew', '📝 ส่งคำร้อง']].concat(invRole() && (S.boot.pmt || invIssuer()) ? [['crdisp', '📦 ผมต.จ่ายงาน', (c.crToAck || 0) + (c.crToDispatch || 0)]] : [])]; };
+/* งานจ้างเหมาบุคคลภายนอกฯ (2026-12-19.7): เมนู 3 ชั้น ช่องที่ 4 ของรายการ = ชื่อเมนูย่อยที่ครอบอยู่ */
+const ctMenu = () => S.boot.pmt && invRole() ? ['งานจ้างเหมาบุคคลภายนอกฯ', [['ctrate', '💰 กรอกข้อมูลค่าแรงจ้างเหมา', 0, 'จ้างดำเนินการติดตั้ง/รื้อถอนมิเตอร์']]] : null;
 /* ระบบเบิกจ่ายพัสดุ (ย้ายมาเป็นเมนูหนึ่ง ตั้งแต่ 2026-12-19.1): เมนูตามบทบาทในชีต Users ของระบบพัสดุ */
 const INV_PAGES = { invhome: 'home', invcount: 'count', invsearch: 'search', crdisp: 'orders', invimport: 'import', invreport: 'report', invusers: 'users' };
 const invMenu = () => {
@@ -633,12 +656,13 @@ const invMenu = () => {
 const MENU = () => MENU_().filter(Boolean);
 /* ลำดับเมนูหลัก (prad กำหนด 18/12/2569): ข้อมูลผู้บริหาร → คำร้องติดตั้ง/จ่ายงาน → ใบงานของฉัน → งานหม้อแปลง → ระบบเบิกจ่ายพัสดุ → ข้อมูลพนักงานและยานพาหนะ → การกำหนดสิทธิ์ผู้ใช้ */
 const MENU_ = () => {
-  if (acc() === 'TR') return [crMenu(), ['งานหม้อแปลง', [['tr', '⚡ บันทึกผลการวัดโหลดหม้อแปลง'], ['trdash', '📈 Dashboard โหลดหม้อแปลง (kW/kWh)']]], invMenu()];
+  if (acc() === 'TR') return [crMenu(), ctMenu(), ['งานหม้อแปลง', [['tr', '⚡ บันทึกผลการวัดโหลดหม้อแปลง'], ['trdash', '📈 Dashboard โหลดหม้อแปลง (kW/kWh)']]], invMenu()];
   if (acc() === 'DASH') return [['ข้อมูลผู้บริหาร', [['trdash', '📈 Dashboard โหลดหม้อแปลง (kW/kWh)']]], crMenu(), invMenu()];
   const c = S.boot.counts || {}, ap = isAp();
   return [
     ['ข้อมูลผู้บริหาร', [['calendar', '📅 ปฏิทินงาน']].concat(ap ? [['stats', '📊 Dashboard'], ['trdash', '📈 Dashboard โหลดหม้อแปลง (kW/kWh)'], ['all', '🗃️ ใบงานทั้งหมด']] : [])],
     crMenu(),
+    ctMenu(),
     ['ใบงานของฉัน', [['new', '➕ เปิดใบสั่งงาน'], ['mine', '📋 ใบงานของฉัน', c.myOpen]].concat(ap ? [['approve', '✅ อนุมัติใบงาน', (c.toApprove || 0) + (c.toReview || 0)]] : [])],
     ['งานหม้อแปลง', [['tr', '⚡ บันทึกผลการวัดโหลดหม้อแปลง']]],
     invMenu(),
@@ -648,13 +672,18 @@ const MENU_ = () => {
 };
 /* เมนูหลักแบบพับได้: เมนูย่อยซ่อนไว้ จนกว่าผู้ใช้กดเมนูหลัก (กลุ่มของหน้าที่เปิดอยู่แสดงให้เอง) */
 S.navOpen = {};
+function navItems(h, items) {
+  const link = ([k, t, n]) => `<a data-v="${k}" class="${S.view === k ? 'on' : ''}">${t}${n ? `<span class="badge">${n}</span>` : ''}</a>`, subs = [...new Set(items.map(i => i[3]).filter(Boolean))];
+  return items.filter(i => !i[3]).map(link).join('') + subs.map(sb => { const key = h + '/' + sb;
+    return `<div class="nav-g ${S.navOpen[key] ? 'open' : ''}"><button type="button" class="nav-h" data-g="${esc(key)}"><span class="nav-t">${sb}</span><span class="nav-car">›</span></button><div class="nav-items">${items.filter(i => i[3] === sb).map(link).join('')}</div></div>`; }).join('');
+}
 function renderNav() {
   const groups = MENU(), curG = (groups.find(g => g[1].some(i => i[0] === S.view)) || [])[0];
-  if (S.navView !== S.view) { S.navView = S.view; if (curG) S.navOpen[curG] = true; }
+  if (S.navView !== S.view) { S.navView = S.view; if (curG) { S.navOpen[curG] = true; const it = groups.find(g => g[0] === curG)[1].find(i => i[0] === S.view); if (it[3]) S.navOpen[curG + '/' + it[3]] = true; } }
   $('#nav').innerHTML = groups.map(([h, items]) => {
     const open = !!S.navOpen[h], sum = items.reduce((t, i) => t + (+i[2] || 0), 0);
     return `<div class="nav-g ${open ? 'open' : ''}"><button type="button" class="nav-h" data-g="${esc(h)}"><span class="nav-t">${h}</span>${!open && sum ? `<span class="badge">${sum}</span>` : ''}<span class="nav-car">›</span></button>
-      <div class="nav-items">${items.map(([k, t, n]) => `<a data-v="${k}" class="${S.view === k ? 'on' : ''}">${t}${n ? `<span class="badge">${n}</span>` : ''}</a>`).join('')}</div></div>`;
+      <div class="nav-items">${navItems(h, items)}</div></div>`;
   }).join('');
   $$('#nav a').forEach(a => a.onclick = () => { toggleSide(false); go(a.dataset.v); });
   $$('#nav .nav-h').forEach(b => b.onclick = () => { S.navOpen[b.dataset.g] = !S.navOpen[b.dataset.g]; renderNav(); });
@@ -664,11 +693,12 @@ function toggleSide(open) {
   sd.classList.toggle('open', on); $('#sideBg').classList.toggle('open', on);
 }
 function go(v, arg) {
+  if (!ctLeave()) return;
   const ok = acc() === 'ALL' ? null : [].concat(...MENU().map(g => g[1].map(i => i[0])));   // ผู้ใช้ TR/DASH เปิดได้เฉพาะเมนูที่เห็น
   if (!v || (ok && ok.indexOf(v) < 0) || (INV_PAGES[v] && !invRole())) v = homeView();
   S.view = v; renderNav();
   if (INV_PAGES[v]) return viewInv(arg || (v === 'crdisp' && (S.boot.counts || {}).crToAck ? 'orders/SUBMITTED' : INV_PAGES[v]));   // ผมต.จ่ายงาน: มีคำร้องรอรับทราบ = เปิดแท็บนั้นก่อน
-  const V = { calendar: viewCalendar, new: () => viewOrderForm(arg), mine: () => viewList('mine'), approve: viewApprove, all: () => viewList('all'), stats: viewStats, users: viewUsers, master: viewMaster, tr: () => viewTr(), trdash: () => viewTrDash(), crnew: () => viewCrNew() };
+  const V = { calendar: viewCalendar, new: () => viewOrderForm(arg), mine: () => viewList('mine'), approve: viewApprove, all: () => viewList('all'), stats: viewStats, users: viewUsers, master: viewMaster, tr: () => viewTr(), trdash: () => viewTrDash(), crnew: () => viewCrNew(), ctrate: () => viewCtRates() };
   (V[v] || viewCalendar)();
   window.scrollTo(0, 0);
 }
@@ -2558,6 +2588,124 @@ window.addEventListener('message', e => {
     if (v === 'crdisp') refreshCounts();
   }
 });
+
+/* ===================== งานจ้างเหมาบุคคลภายนอกฯ → กรอกข้อมูลค่าแรงจ้างเหมา (2026-12-19.7) ===================== */
+const CT = { d: null, dirty: false, q: '', only: false };
+const CT_SLOT = [['n1', '1 เฟส'], ['n3', '3 เฟส'], ['ne', '3 เฟส E'], ['s1', '1 เฟส'], ['s3', '3 เฟส'], ['se', '3 เฟส E']];
+const ctNum = v => { const s = String(v == null ? '' : v).replace(/[,\s฿]/g, ''); return s === '' ? '' : (/^\d+(\.\d+)?$/.test(s) ? Math.round((+s + Number.EPSILON) * 100) / 100 : NaN); };
+const ctFmt = v => v === '' || v == null || isNaN(v) ? (v === '' || v == null ? '' : String(v)) : Number(v).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+function ctLeave() {
+  if (S.view !== 'ctrate' || !CT.dirty) return true;
+  if (!confirm('ยังไม่ได้บันทึกข้อมูลค่าแรงจ้างเหมาที่แก้ไข ต้องการออกจากหน้านี้หรือไม่?')) return false;
+  CT.dirty = false; return true;
+}
+window.addEventListener('beforeunload', e => { if (S.view === 'ctrate' && CT.dirty) { e.preventDefault(); e.returnValue = ''; } });
+async function viewCtRates() {
+  $('#view').innerHTML = '<div class="text-zinc-400">กำลังโหลด…</div>';
+  try { const d = await call('inv.laborGet', {}); if (S.view === 'ctrate') ctRender(d); }
+  catch (e) { $('#view').innerHTML = `<div class="card p-4 text-red-700">${esc(e.message)}</div>`; }
+}
+function ctRender(d) {
+  CT.d = d; CT.dirty = false;
+  const b = d.budget, jobs = [];
+  d.rates.forEach(r => { let j = jobs.find(x => x.no === r.job_no); if (!j) jobs.push(j = { no: r.job_no, job: r.job, rows: [] }); j.rows.push(r); });
+  const cell = (r, k, t) => `<div class="ct-cell" data-row="${esc(r.row_id)}" data-k="${k}"><div class="ct-ph">${t}</div>
+      <input class="inp ct-in font-mono" data-f="${k}_code" aria-label="Activity type ${t}" placeholder="รหัส" maxlength="12" autocomplete="off" autocapitalize="characters" value="${esc(r[k + '_code'])}">
+      <input class="inp ct-in text-right" data-f="${k}_price" aria-label="ราคากลาง ${t}" placeholder="ราคา" inputmode="decimal" autocomplete="off" value="${esc(ctFmt(r[k + '_price']))}"></div>`;
+  $('#view').innerHTML = `<div class="space-y-4 max-w-6xl mx-auto" id="ctRoot">
+  <div class="card p-4">
+    <div class="text-xs text-zinc-500">งานจ้างเหมาบุคคลภายนอกฯ › จ้างดำเนินการติดตั้ง/รื้อถอนมิเตอร์</div>
+    <h2 class="font-bold text-lg">กรอกข้อมูลค่าแรงจ้างเหมา ปี ${esc(d.year)}</h2>
+    <h3 class="font-semibold mt-3 mb-1">วงเงินจ้างเหมา (บาท)</h3>
+    <div class="grid sm:grid-cols-3 gap-3">
+      <div><label class="lb" for="ctEx">วงเงิน (ไม่รวมภาษีมูลค่าเพิ่ม)</label><input id="ctEx" class="inp text-right" inputmode="decimal" autocomplete="off" value="${esc(ctFmt(b.budget_ex))}"></div>
+      <div><label class="lb" for="ctVat">ภาษีมูลค่าเพิ่ม</label><input id="ctVat" class="inp text-right" inputmode="decimal" autocomplete="off" value="${esc(ctFmt(b.vat))}"></div>
+      <div><label class="lb" for="ctInc">วงเงินค่าจ้างรวม (รวมภาษีมูลค่าเพิ่ม)</label><input id="ctInc" class="inp text-right font-semibold" inputmode="decimal" autocomplete="off" value="${esc(ctFmt(b.budget_inc))}"></div>
+    </div>
+    <p class="text-xs text-zinc-500 mt-1" id="ctBmsg">กรอกช่องแรกหรือช่องสุดท้าย ระบบคำนวณภาษี 7% ให้ แก้ช่องภาษีเองได้${b.updated_at ? ' · บันทึกล่าสุด ' + esc(thDT(b.updated_at)) + ' โดย ' + esc(b.updated_by) : ''}</p>
+    <div id="ctUse"></div>
+  </div>
+  <div class="card p-4">
+    <div class="flex flex-wrap items-center gap-2 mb-2"><h3 class="font-semibold flex-1">ลักษณะงาน Activity type และราคากลาง</h3>
+      <label class="text-sm flex items-center gap-2 cursor-pointer"><input type="checkbox" id="ctOnly" ${CT.only ? 'checked' : ''}> <span>แสดงเฉพาะที่รอกรอก <b id="ctMiss"></b></span></label></div>
+    <input id="ctQ" class="inp mb-1" placeholder="ค้นหา ลักษณะงาน / Activity type" value="${esc(CT.q)}">
+    <p class="text-xs text-zinc-500 mb-2">แก้ไขได้ทุกช่อง · <span class="ct-key"></span> มีรหัสหรือราคาเพียงอย่างเดียว รอกรอกให้ครบ · ช่องว่างทั้งคู่ = เอกสารไม่มีข้อมูล กรอกเพิ่มได้ถ้ามีงานนั้น</p>
+    ${jobs.map(j => `<section class="ct-job" data-job="${esc(j.no)}"><h4 class="font-semibold">${esc(j.no)}. ${esc(j.job)}</h4>
+      ${j.rows.map(r => `<div class="ct-row" data-id="${esc(r.row_id)}"><div class="text-sm font-medium">${esc(r.sub || j.job)}</div>${r.note ? `<div class="text-xs text-zinc-500">${esc(r.note)}</div>` : ''}
+        <div class="ct-areas">${[['พื้นที่ปกติ', 0], ['พื้นที่พิเศษ', 3]].map(([a, i]) => `<div><div class="ct-area">${a}</div><div class="ct-cells">${CT_SLOT.slice(i, i + 3).map(s => cell(r, s[0], s[1])).join('')}</div></div>`).join('')}</div></div>`).join('')}</section>`).join('')}
+    <div id="ctNone" class="hidden text-sm text-zinc-400 py-4">ไม่พบรายการ</div>
+  </div>
+  <div class="card p-4"><h3 class="font-semibold mb-2">ใบสั่งที่จ่ายงานให้ผู้รับเหมา</h3><div id="ctOrders"></div></div>
+  <div class="ct-bar"><span class="text-sm flex-1 basis-full sm:basis-0" id="ctState"></span><button class="btn btn-o" id="ctReset" disabled>ยกเลิกการแก้ไข</button><button class="btn btn-p" id="ctSave" disabled>💾 บันทึกข้อมูล</button></div>
+  </div>`;
+  const root = $('#ctRoot'), old = {}; d.rates.forEach(r => { old[r.row_id] = r; });
+  /* วงเงิน */
+  const ex = $('#ctEx'), vat = $('#ctVat'), inc = $('#ctInc'), r2 = n => Math.round((n + Number.EPSILON) * 100) / 100;
+  const set = (el, v) => { el.value = v === '' ? '' : ctFmt(v); };
+  ex.oninput = () => { const n = ctNum(ex.value); if (n === '') { set(vat, ''); set(inc, ''); } else if (!isNaN(n)) { const v = r2(n * 0.07); set(vat, v); set(inc, r2(n + v)); } state(); };
+  vat.oninput = () => { const n = ctNum(ex.value), v = ctNum(vat.value); if (n !== '' && v !== '' && !isNaN(n) && !isNaN(v)) set(inc, r2(n + v)); state(); };
+  inc.oninput = () => { const n = ctNum(inc.value); if (n === '') { set(vat, ''); set(ex, ''); } else if (!isNaN(n)) { const e = r2(n / 1.07); set(ex, e); set(vat, r2(n - e)); } state(); };
+  [ex, vat, inc].forEach(i => i.onblur = () => { const n = ctNum(i.value); if (n !== '' && !isNaN(n)) i.value = ctFmt(n); });
+  /* รวบรวมสิ่งที่แก้ */
+  const changes = () => {
+    const m = {};
+    root.querySelectorAll('.ct-in').forEach(i => {
+      const id = i.closest('.ct-cell').dataset.row, f = i.dataset.f, price = /_price$/.test(f), o = old[id][f];
+      const v = price ? ctNum(i.value) : i.value.replace(/\s+/g, '').toUpperCase(), bad = price && typeof v === 'number' && isNaN(v);
+      i.classList.toggle('ct-bad', bad);
+      const diff = bad || String(v) !== String(price ? ctNum(o) : o);
+      i.classList.toggle('ct-chg', diff && !bad);
+      if (diff) { m[id] = m[id] || { row_id: id, updated_at: old[id].updated_at }; m[id][f] = bad ? i.value : String(v); }
+    });
+    const bv = { budget_ex: ctNum(ex.value), vat: ctNum(vat.value), budget_inc: ctNum(inc.value) };
+    const bd = Object.keys(bv).some(k => String(bv[k]) !== String(ctNum(b[k])));
+    return { rows: Object.keys(m).map(k => m[k]), budget: bd ? Object.assign({ updated_at: b.updated_at }, { budget_ex: String(ex.value), vat: String(vat.value), budget_inc: String(inc.value) }) : null };
+  };
+  const marks = () => {
+    let miss = 0; const q = $('#ctQ').value.trim().toLowerCase(); CT.q = $('#ctQ').value; CT.only = $('#ctOnly').checked;
+    let any = false;
+    root.querySelectorAll('.ct-job').forEach(sec => {
+      let show = false; const jt = sec.querySelector('h4').textContent.toLowerCase();
+      sec.querySelectorAll('.ct-row').forEach(row => {
+        let m = 0;
+        row.querySelectorAll('.ct-cell').forEach(c => { const [a, p] = [...c.querySelectorAll('input')].map(i => i.value.trim()), need = !!a !== !!p; c.classList.toggle('ct-need', need); c.classList.toggle('ct-empty', !a && !p); if (need) m++; });
+        miss += m;
+        const txt = jt + ' ' + row.textContent.toLowerCase() + ' ' + [...row.querySelectorAll('[data-f$=_code]')].map(i => i.value.toLowerCase()).join(' ');
+        const on = (!CT.only || m > 0 || row.contains(document.activeElement)) && q.split(/\s+/).every(w => txt.includes(w));
+        row.classList.toggle('hidden', !on); show = show || on;
+      });
+      sec.classList.toggle('hidden', !show); any = any || show;
+    });
+    $('#ctNone').classList.toggle('hidden', any); $('#ctMiss').textContent = `(${miss} ช่อง)`;
+  };
+  const state = () => {
+    const c = changes(), n = c.rows.length + (c.budget ? 1 : 0); CT.dirty = n > 0; marks();
+    $('#ctState').textContent = n ? `แก้ไขแล้วยังไม่บันทึก: ${[c.rows.length ? c.rows.length + ' ลักษณะงาน' : '', c.budget ? 'วงเงิน' : ''].filter(Boolean).join(' และ ')}` : 'ข้อมูลตรงกับที่บันทึกไว้';
+    $('#ctSave').disabled = $('#ctReset').disabled = !n;
+    return c;
+  };
+  root.querySelectorAll('.ct-in').forEach(i => { i.oninput = state; i.onblur = () => { if (/_price$/.test(i.dataset.f)) { const n = ctNum(i.value); if (n !== '' && !isNaN(n)) i.value = ctFmt(n); } else i.value = i.value.replace(/\s+/g, '').toUpperCase(); }; });
+  $('#ctQ').oninput = marks; $('#ctOnly').onchange = marks;
+  $('#ctReset').onclick = () => { if (confirm('ยกเลิกการแก้ไขทั้งหมดที่ยังไม่บันทึก?')) ctRender(CT.d); };
+  $('#ctSave').onclick = async () => {
+    const c = state(); if (root.querySelector('.ct-bad')) { const x = root.querySelector('.ct-bad'); x.closest('.ct-row').classList.remove('hidden'); x.closest('.ct-job').classList.remove('hidden'); x.focus(); return toast('ราคากลางต้องเป็นตัวเลข', 'err'); }
+    $('#ctSave').disabled = true;
+    const y = window.scrollY;
+    try { const r = await call('inv.laborSave', { year: d.year, rows: c.rows, budget: c.budget }); if (S.view !== 'ctrate') return; ctRender(r); window.scrollTo(0, y); toast('บันทึกข้อมูลแล้ว'); }
+    catch (e) { toast(e.message, 'err'); $('#ctSave').disabled = false; }
+  };
+  /* การใช้วงเงิน */
+  const u = d.usage, has = b.budget_ex !== '', remain = has ? r2(+b.budget_ex - u.done) : '', after = has ? r2(remain - u.pending) : '', pct = v => has && +b.budget_ex > 0 ? Math.max(0, Math.min(100, v / +b.budget_ex * 100)) : 0;
+  const box = (t, v, s, cls) => `<div class="border rounded-xl p-3"><div class="text-xs text-zinc-500">${t}</div><div class="font-bold text-lg ${cls || ''}">${v === '' ? '-' : ctFmt(v)}</div><div class="text-xs text-zinc-500">${s}</div></div>`;
+  $('#ctUse').innerHTML = `<h3 class="font-semibold mt-4 mb-1">การใช้วงเงิน (ไม่รวมภาษีมูลค่าเพิ่ม)</h3>
+    ${has ? `<div class="ct-meter" role="img" aria-label="หักแล้ว ${pct(u.done).toFixed(1)}% รอผลงาน ${pct(u.pending).toFixed(1)}%"><i style="width:${pct(u.done)}%"></i><i class="p" style="width:${Math.min(pct(u.pending), 100 - pct(u.done))}%"></i></div>` : '<p class="text-sm text-amber-700 mb-2">กรอกวงเงินแล้วบันทึก เพื่อดูยอดคงเหลือ</p>'}
+    <div class="grid sm:grid-cols-2 lg:grid-cols-4 gap-2 mt-2">${box('หักแล้ว', u.done, u.doneN + ' ใบสั่งที่ผู้รับจ้างส่งผลงาน')}${box('คงเหลือ', remain, 'วงเงิน − หักแล้ว', remain !== '' && remain < 0 ? 'text-red-700' : 'text-green-700')}${box('มอบหมายแล้ว รอผลงาน', u.pending, u.pendingN + ' ใบสั่ง' + (u.unpriced ? ' · ' + u.unpriced + ' รายการยังไม่มีราคา' : ''))}${box('คงเหลือหลังงานที่มอบหมายเสร็จ', after, 'คงเหลือ − รอผลงาน', after !== '' && after < 0 ? 'text-red-700' : '')}</div>
+    ${u.noLabor ? `<p class="text-xs text-amber-700 mt-2">มี ${u.noLabor} ใบสั่งที่จ่ายให้ผู้รับเหมาแล้วแต่ยังไม่ได้ระบุลักษณะงาน จึงยังไม่อยู่ในยอดนี้</p>` : ''}${u.otherYear ? `<p class="text-xs text-amber-700 mt-2">มี ${u.otherYear} ใบสั่งที่งานแล้วเสร็จนอกปี ${esc(d.year)} ไม่ได้หักจากวงเงินนี้</p>` : ''}`;
+  $('#ctOrders').innerHTML = u.orders.length ? u.orders.map(o => `<button type="button" class="ct-ord" data-o="${esc(o.order_no)}"><span class="flex-1 min-w-0"><b>${esc(o.customer_name || o.ca_no || '-')}</b><span class="block text-xs text-zinc-500">${esc(o.order_no)} · ${esc(o.work || 'ยังไม่ได้ระบุลักษณะงาน')}</span></span>
+      <span class="text-right"><b>${ctFmt(o.amount)}</b><span class="block text-xs ${o.done ? (o.inYear ? 'text-green-700' : 'text-zinc-500') : 'text-amber-700'}">${o.done ? (o.inYear ? 'หักแล้ว ' : 'นอกปีสัญญา ') + thDateS(o.done_date) : 'รอผลงาน' + (o.unpriced ? ' · ยังไม่มีราคา' : '')}</span></span></button>`).join('') : '<div class="text-sm text-zinc-400">ยังไม่มีใบสั่งที่จ่ายงานให้ผู้รับเหมา</div>';
+  $$('#ctOrders [data-o]').forEach(x => x.onclick = () => go('crdisp', 'order/' + x.dataset.o));
+  state();
+}
 
 /* ===================== เริ่มต้น ===================== */
 if (S.token) startApp(true); else showAuth(START_PAGE === 'register' ? 'register' : 'login');

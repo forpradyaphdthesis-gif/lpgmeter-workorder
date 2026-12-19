@@ -1381,6 +1381,72 @@ async function registerDeviceForm(serial, onDone) {
     if (onDone) onDone(r);
   };
 }
+/* ===== ลักษณะงาน (ค่าแรงจ้างเหมา) ในหน้าใบสั่ง (2026-12-19.7) ===== */
+const Labor = { opts: null, at: 0, async get() { if (!this.opts || Date.now() - this.at > 60000) { this.opts = await call('laborOptions', {}, { silent: true, quiet: true }); this.at = Date.now(); } return this.opts; } };
+const baht = v => v === '' || v == null ? '<span class="text-amber-700">ยังไม่มีราคา</span>' : Number(v).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const todayIso = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Bangkok', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
+const isoTh = s => { const m = String(s || '').match(/^(\d{4})-(\d{2})-(\d{2})/); return m ? `${+m[3]}/${+m[2]}/${+m[1] + 543}` : ''; };
+const lbNorm = s => String(s).toLowerCase().replace(/(\d)\s*เฟส/g, '$1เฟส');   /* "1 เฟส" = คำเดียว ไม่ให้เลข 1 ไปตรงกับรหัสอื่น */
+function laborCard(d) {
+  const o = d.order, L = d.labor || { lines: [] }, done = !!o.ct_done_at, out = o.status === 'ISSUED' && o.dispatch === 'CONTRACTOR';
+  const self = o.status === 'ISSUED' && o.dispatch === 'SELF';
+  if (o.status === 'CANCELLED' || (self && !has('ISSUER', 'APPROVER'))) return '';
+  const edit = d.canLabor && !done;
+  if (!edit && !L.lines.length) return '';
+  return `<div class="card p-4 mt-4" id="lbCard"><h3 class="font-semibold">ลักษณะงาน (ค่าแรงจ้างเหมา)</h3>
+    <div class="text-xs text-zinc-500 mb-2">${done ? 'บันทึกผลงานแล้ว รหัสและราคาถูกล็อก' : self ? 'ใบนี้ ผมต. ดำเนินการเอง ไม่คิดค่าแรงจ้างเหมา ระบุเฉพาะเมื่อจะเปลี่ยนเป็นผู้รับเหมา' : 'ต้องระบุก่อนจ่ายงานให้ผู้รับเหมา ใช้คำนวณค่าแรงหักจากวงเงินจ้างเหมา · ถ้า ผมต. ดำเนินการเอง ไม่ต้องระบุ'}</div>
+    ${L.lines.map(l => `<div class="flex justify-between gap-3 py-2 border-b border-zinc-100 text-sm" data-lb="${esc(l.id)}"><div class="min-w-0"><b class="font-mono text-violet-700">${esc(l.code || 'ไม่มีรหัส')}</b> ${esc(l.area)} · ${esc(l.phase)}
+        <div class="text-xs text-zinc-500">${esc(l.no)}. ${esc(l.job)}${l.sub ? ' · ' + esc(l.sub) : ''}</div></div>
+        <div class="text-right whitespace-nowrap">${baht(l.price)} × ${esc(done ? l.done_qty : l.qty)}${l.amount === '' ? '' : `<div class="font-semibold">${baht(l.amount)}</div>`}${edit ? `<button class="text-red-600 text-xs py-1" data-lrm="${esc(l.id)}">ลบ</button>` : ''}</div></div>`).join('') || '<div class="text-sm text-zinc-400">ยังไม่ได้ระบุลักษณะงาน</div>'}
+    ${L.lines.length ? `<div class="flex justify-between py-2 font-semibold"><span>รวมค่าแรง (ไม่รวมภาษีมูลค่าเพิ่ม)</span><span id="lbTotal">${baht(L.total)}</span></div>${L.unpriced ? `<div class="text-xs text-amber-700">${L.unpriced} รายการยังไม่มีราคา กรอกได้ที่เมนู "กรอกข้อมูลค่าแรงจ้างเหมา"</div>` : ''}` : ''}
+    ${edit ? `<div class="mt-3"><label class="text-sm font-semibold" for="lbQ">เพิ่มลักษณะงาน</label>
+      <div class="flex gap-2 mt-1"><div class="relative flex-1"><input id="lbQ" class="inp" role="combobox" aria-expanded="false" aria-controls="lbSg" autocomplete="off" placeholder="กดเพื่อเลือก หรือพิมพ์ค้นหา เช่น MI11, ย้าย เมนชายคา 3 เฟส">
+        <div id="lbSg" role="listbox" class="hidden absolute left-0 right-0 top-full mt-1 bg-white border border-zinc-200 rounded-lg shadow-lg z-20 max-h-80 overflow-auto text-sm"></div></div>
+        <input id="lbN" class="inp !w-20" type="number" min="1" max="999" value="1" aria-label="จำนวนงาน"><button class="btn btn-p" id="lbAdd" disabled>เพิ่ม</button></div></div>` : ''}
+    ${out && !done && d.canLabor ? `<div class="mt-4 pt-3 border-t" id="lbDoneBox"><h3 class="font-semibold">บันทึกผลงานที่ผู้รับจ้างส่งกลับ</h3><div class="text-xs text-zinc-500 mb-2">ตรวจจำนวนที่ทำจริง แล้วบันทึกเพื่อหักค่าแรงจากวงเงินจ้างเหมา ปี ${esc(L.year)}</div>
+      ${L.lines.map(l => `<label class="flex items-center justify-between gap-2 text-sm mb-2"><span>${esc(l.code || 'ไม่มีรหัส')} ${esc(l.sub || l.job)} · ${esc(l.area)} ${esc(l.phase)}</span><input class="inp !w-20" type="number" min="0" max="999" value="${esc(l.qty)}" data-dq="${esc(l.id)}"></label>`).join('')}
+      <div class="grid md:grid-cols-2 gap-2"><label class="text-sm">วันที่งานแล้วเสร็จ<input id="lbDate" type="date" class="inp mt-1" max="${todayIso()}" value="${todayIso()}"></label><label class="text-sm">หมายเหตุ<input id="lbNote" class="inp mt-1" autocomplete="off"></label></div>
+      <button class="btn btn-p w-full mt-3" id="lbDone" ${L.lines.length ? '' : 'disabled'}>✔ บันทึกผลงานและหักวงเงิน</button></div>` : ''}
+    ${done ? `<div class="rounded-lg bg-green-50 text-green-800 text-sm p-3 mt-2">✔ งานแล้วเสร็จ ${esc(isoTh(o.ct_done_date))} · บันทึกโดย ${esc(o.ct_done_by)}${o.ct_note ? ' · ' + esc(o.ct_note) : ''}</div>${d.canLabor ? '<button class="btn btn-o !border-red-600 !text-red-600 mt-2" id="lbUndo">↩ ยกเลิกผลงานผู้รับจ้าง (คืนวงเงิน)</button>' : ''}` : ''}
+  </div>`;
+}
+function laborBind(no, d, reload) {
+  const inp = $('#lbQ'), sg = $('#lbSg'), btn = $('#lbAdd');
+  document.querySelectorAll('[data-lrm]').forEach(b => b.onclick = async () => { if (!confirm('ลบลักษณะงานนี้?')) return; await call('orderLaborRemove', { order_no: no, id: b.dataset.lrm }); reload(); });
+  if ($('#lbDone')) $('#lbDone').onclick = async () => {
+    const lines = [...document.querySelectorAll('[data-dq]')].map(i => ({ id: i.dataset.dq, qty: i.value }));
+    if (!confirm('บันทึกผลงานผู้รับจ้าง และหักค่าแรงจากวงเงินจ้างเหมา?')) return;
+    const r = await call('laborDone', { order_no: no, done_date: $('#lbDate').value, note: $('#lbNote').value, lines: lines });
+    toast(r.deducted ? `หักค่าแรง ${baht(r.total)} บาท` + (r.remain === '' ? '' : ` · วงเงินคงเหลือ ${baht(r.remain)} บาท`) : `บันทึกแล้ว แต่งานแล้วเสร็จนอกปี ${r.year} จึงไม่หักวงเงิน`, r.remain !== '' && r.remain < 0 ? 'err' : undefined); reload();
+  };
+  if ($('#lbUndo')) $('#lbUndo').onclick = async () => { const why = prompt('ยกเลิกผลงานผู้รับจ้าง และคืนค่าแรงเข้าวงเงิน\nระบุเหตุผล'); if (why === null) return; await call('laborUndo', { order_no: no, reason: why }); toast('ยกเลิกผลงานแล้ว'); reload(); };
+  if (!inp) return;
+  let pick = null, list = [], cur = -1;
+  const close = () => { sg.classList.add('hidden'); inp.setAttribute('aria-expanded', 'false'); cur = -1; };
+  const choose = r => { pick = r; inp.value = `${r.code || 'ไม่มีรหัส'} · ${r.sub || r.job} · ${r.area} ${r.phase}`; btn.disabled = false; close(); btn.focus(); };
+  const show = async () => {
+    let all; try { all = await Labor.get(); } catch (e) { return toast(e.message, 'err'); }
+    if (document.activeElement !== inp) return;
+    const w = pick ? [] : lbNorm(inp.value.trim()).split(/\s+/).filter(Boolean);
+    list = all.filter(r => { const t = lbNorm(`${r.code} ${r.no}. ${r.job} ${r.sub} ${r.area} ${r.phase}`); return w.every(x => t.includes(x)); });
+    let g = '';
+    sg.innerHTML = list.map((r, i) => `${g !== r.no ? (g = r.no, `<div class="px-3 pt-2 pb-1 text-xs font-semibold text-zinc-500 bg-zinc-50">${esc(r.no)}. ${esc(r.job)}</div>`) : ''}<div role="option" data-i="${i}" class="px-3 py-2 cursor-pointer hover:bg-violet-50 flex justify-between gap-3"><span><b class="font-mono text-violet-700">${esc(r.code || 'ไม่มีรหัส')}</b> ${esc(r.sub)}<span class="block text-xs text-zinc-500">${esc(r.area)} · ${esc(r.phase)}</span></span><span class="whitespace-nowrap">${baht(r.price)}</span></div>`).join('') || '<div class="p-3 text-zinc-500">ไม่พบลักษณะงานที่ตรงกับคำค้น</div>';
+    sg.classList.remove('hidden'); inp.setAttribute('aria-expanded', 'true'); cur = -1;
+    sg.querySelectorAll('[data-i]').forEach(x => x.onmousedown = e => { e.preventDefault(); choose(list[+x.dataset.i]); });
+  };
+  inp.onfocus = () => { if (pick) inp.select(); show(); };
+  inp.oninput = () => { pick = null; btn.disabled = true; show(); };
+  inp.onblur = () => setTimeout(close, 120);
+  inp.onkeydown = e => {
+    const it = sg.querySelectorAll('[data-i]');
+    if (e.key === 'Escape') return close();
+    if (e.key === 'Enter') { e.preventDefault(); if (cur >= 0) choose(list[cur]); else if (list.length === 1) choose(list[0]); return; }
+    if ((e.key !== 'ArrowDown' && e.key !== 'ArrowUp') || !it.length) return;
+    e.preventDefault(); if (cur >= 0) it[cur].classList.remove('bg-violet-100');
+    cur = (cur + (e.key === 'ArrowDown' ? 1 : -1) + it.length) % it.length; it[cur].classList.add('bg-violet-100'); it[cur].scrollIntoView({ block: 'nearest' });
+  };
+  btn.onclick = async () => { if (!pick) return; btn.disabled = true; try { await call('orderLaborAdd', { order_no: no, rate_id: pick.id, qty: $('#lbN').value }); } catch (e) { btn.disabled = false; return; } reload(); };
+}
 PAGES.order = async function (no, pre) {
   if (!pre) V(H('ใบสั่ง ' + esc(no)) + '<div class="text-zinc-400">กำลังโหลด…</div>');
   const [d] = pre ? [pre] : await Promise.all([call('getOrder', { order_no: no }, { silent: true }), Stock.get().catch(() => null)]);
@@ -1411,19 +1477,22 @@ PAGES.order = async function (no, pre) {
           <div class="flex gap-2 mt-2"><input id="oFreeD" class="inp flex-1" placeholder="รายการ เช่น สายไฟ, ซีล"><input id="oFreeQ" class="inp w-20" type="number" min="1" value="1"><button class="btn btn-o" id="oFreeAdd">เพิ่ม</button></div></details>
       </div>` : ''}
     </div></div>
+    ${laborCard(d)}
     ${o.status === 'ISSUED' ? `<div class="card p-4 mt-4 border-2 ${o.dispatch ? 'border-green-300' : 'border-amber-300'}"><h3 class="font-semibold mb-1">จ่ายงาน ${o.dispatch ? '' : '(ยังไม่ได้เลือก)'}</h3>
       ${o.dispatch ? `<div class="text-sm mb-2">✔ ${o.dispatch === 'SELF' ? 'จ่ายงานให้ ผมต. ดำเนินการเอง' : 'จ่ายงานให้ผู้รับเหมาดำเนินการ'} · ${esc(thDateTime(o.dispatched_at))} โดย ${esc(o.dispatched_by)}${o.source === 'ผบส.' ? `<div class="text-xs text-zinc-500">สถานะในชีต ผบส.: ${esc(o.petition_status)}</div>` : ''}</div>`
         : `<div class="text-sm text-zinc-600 mb-2">${o.source === 'ผบส.' ? 'เลือกแล้วระบบจะอัปเดตคอลัมน์ "สถานะการดำเนินงานของแผนกมิเตอร์" ในชีต ผบส. ให้อัตโนมัติ' : 'ใบสั่งนี้สร้างเอง จะบันทึกในใบสั่งเท่านั้น'}</div>`}
-      ${has('ISSUER', 'APPROVER') ? `<div class="grid md:grid-cols-2 gap-2"><button class="btn ${o.dispatch === 'SELF' ? 'btn-p' : 'btn-o'}" data-disp="SELF">🛠 จ่ายงานให้ ผมต. ดำเนินการเอง</button><button class="btn ${o.dispatch === 'CONTRACTOR' ? 'btn-p' : 'btn-o'}" data-disp="CONTRACTOR">👷 จ่ายงานให้ผู้รับเหมาดำเนินการ</button></div>` : ''}</div>` : ''}
+      ${has('ISSUER', 'APPROVER') && !o.ct_done_at ? `<div class="grid md:grid-cols-2 gap-2"><button class="btn ${o.dispatch === 'SELF' ? 'btn-p' : 'btn-o'}" data-disp="SELF">🛠 จ่ายงานให้ ผมต. ดำเนินการเอง</button><button class="btn ${o.dispatch === 'CONTRACTOR' ? 'btn-p' : 'btn-o'}" data-disp="CONTRACTOR">👷 จ่ายงานให้ผู้รับเหมาดำเนินการ</button></div>` : ''}</div>` : ''}
     <div class="flex flex-wrap gap-2 mt-4">
       ${waiting ? `<div class="w-full card p-4 border-2 border-violet-200"><h3 class="font-semibold">เลือกจ่ายงาน เพื่อบันทึกจ่ายของ</h3>
         <div class="text-xs text-zinc-500 mb-2">เลือกแล้วระบบจะตัดพัสดุออกจากคงคลัง เปลี่ยนสถานะเป็น "ดำเนินการจ่ายพัสดุแล้วเสร็จ"${o.source === 'ผบส.' ? ' และอัปเดตสถานะในชีต ผบส.' : ''}</div>
         <div class="grid md:grid-cols-2 gap-2"><button class="btn btn-p" data-done="SELF" ${d.lines.length ? '' : 'disabled'}>🛠 จ่ายงานให้ ผมต. ดำเนินการเอง</button><button class="btn btn-p" data-done="CONTRACTOR" ${d.lines.length ? '' : 'disabled'}>👷 จ่ายงานให้ผู้รับเหมาดำเนินการ</button></div>
         ${d.lines.length ? '' : '<div class="text-xs text-amber-700 mt-1">เพิ่มพัสดุก่อน</div>'}</div><button class="btn btn-o !border-red-600 !text-red-600" id="oCancel" ${d.lines.length ? '' : 'disabled'}>ยกเลิกใบสั่ง (คืนพัสดุ)</button>` : ''}
-      ${o.status === 'ISSUED' && has('ISSUER', 'APPROVER') ? '<button class="btn btn-o !border-red-600 !text-red-600" id="oUndo">↩ ยกเลิกการจ่าย (คืนคงคลัง)</button>' : ''}
+      ${o.status === 'ISSUED' && has('ISSUER', 'APPROVER') && !o.ct_done_at ? '<button class="btn btn-o !border-red-600 !text-red-600" id="oUndo">↩ ยกเลิกการจ่าย (คืนคงคลัง)</button>' : ''}
       ${o.status === 'CANCELLED' ? '<button class="btn btn-o" id="oReopen">กลับเป็นรอจ่ายของ</button>' : ''}
       <a class="btn btn-o" href="#orders">กลับ</a></div>`);
   const reload = () => PAGES.order(no);
+  laborBind(no, d, reload);
+  const noLabor = to => { if (to !== 'CONTRACTOR' || (d.labor && d.labor.lines.length)) return false; toast('กรุณาระบุลักษณะงาน (ค่าแรงจ้างเหมา) ก่อนจ่ายงานให้ผู้รับเหมา', 'err'); if ($('#lbQ')) { $('#lbCard').scrollIntoView({ block: 'center' }); $('#lbQ').focus(); } return true; };
   if ($('#oMform')) $('#oMform').onclick = () => toParent({ inv: 'meterForm', wo: $('#oMform').dataset.wo, pea: $('#oMform').dataset.pea });
   if ($('#oAck')) $('#oAck').onclick = async () => { await call('crAck', { order_no: no }); toast('รับทราบคำร้องแล้ว'); toParent({ inv: 'counts' }); reload(); };
   document.querySelectorAll('[data-rm]').forEach(b => b.onclick = async () => {
@@ -1431,6 +1500,7 @@ PAGES.order = async function (no, pre) {
     await call('orderRemoveLine', { order_no: no, line_id: b.dataset.rm }); Stock.rows = null; reload();
   });
   document.querySelectorAll('[data-done]').forEach(b => b.onclick = async () => {
+    if (noLabor(b.dataset.done)) return;
     const lbl = b.dataset.done === 'SELF' ? 'จ่ายงานให้ ผมต. ดำเนินการเอง' : 'จ่ายงานให้ผู้รับเหมาดำเนินการ';
     if (!confirm(`${lbl}\nและบันทึกจ่ายของ ${d.lines.length} รายการ?\nพัสดุจะถูกตัดออกจากคงคลัง${o.source === 'ผบส.' ? ' และอัปเดตสถานะในชีต ผบส.' : ''}`)) return;
     const r = await call('orderComplete', { order_no: no, to: b.dataset.done });
@@ -1447,6 +1517,7 @@ PAGES.order = async function (no, pre) {
   document.querySelectorAll('[data-disp]').forEach(b => b.onclick = async () => {
     const lbl = b.dataset.disp === 'SELF' ? 'จ่ายงานให้ ผมต. ดำเนินการเอง' : 'จ่ายงานให้ผู้รับเหมาดำเนินการ';
     if (o.dispatch === b.dataset.disp) return toast('เลือก ' + lbl + ' ไว้แล้ว');
+    if (noLabor(b.dataset.disp)) return;
     if (!confirm(lbl + '?' + (o.source === 'ผบส.' ? '\nระบบจะอัปเดตสถานะในชีตคำร้อง ผบส. ด้วย' : ''))) return;
     const r = await call('orderDispatch', { order_no: no, to: b.dataset.disp });
     toast((r.written ? 'บันทึกแล้ว อัปเดตชีต ผบส. ' + r.written : 'บันทึกแล้ว') + (r.wo && r.wo.text ? ' · ' + r.wo.text : '')); toParent({ inv: 'counts' }); reload();
