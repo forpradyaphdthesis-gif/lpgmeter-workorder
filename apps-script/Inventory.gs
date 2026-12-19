@@ -110,6 +110,13 @@ const ACTIONS = {
   orderReopen: orderReopen_,
   registerDevice: registerDevice_,
   orderDispatch: orderDispatch_,
+  laborGet: laborGet_,
+  laborSave: laborSave_,
+  laborOptions: laborOptions_,
+  orderLaborAdd: orderLaborAdd_,
+  orderLaborRemove: orderLaborRemove_,
+  laborDone: laborDone_,
+  laborUndo: laborUndo_,
   previewImport: previewImport_,
   commitImport: commitImport_,
   listUsers: listUsers_,
@@ -162,7 +169,7 @@ function cachePutBig_(key, obj) {
 }
 /** แก้ชีตด้วยมือใน Google Sheet = ล้างแคชของชีตนั้น (simple trigger ทำงานเอง ไม่ต้องตั้งค่า) */
 function onEdit(e) { try { bump_(e.range.getSheet().getName()); } catch (err) {} }
-function clearCache() { ['Config', 'Categories', 'StatusCodes', 'Materials', 'Users', 'Items', 'Requests', 'RequestLines', 'Transactions', 'CountSessions', 'CountLines', 'ItemPhotos', 'Orders', 'OrderLines', 'IssuedItems'].forEach(bump_); console.log('ล้างแคชแล้ว'); }
+function clearCache() { ['Config', 'Categories', 'StatusCodes', 'Materials', 'Users', 'Items', 'Requests', 'RequestLines', 'Transactions', 'CountSessions', 'CountLines', 'ItemPhotos', 'Orders', 'OrderLines', 'IssuedItems', 'LaborRates', 'LaborBudget', 'OrderLabor'].forEach(bump_); console.log('ล้างแคชแล้ว'); }
 function rawValues_(name) {
   if (MEMO_[name]) return MEMO_[name];
   const ver = tver_(name), key = 'IT_' + name + '_' + ver;
@@ -1370,7 +1377,7 @@ function getOrder_(user, p) {
   const o = order_(p.order_no);
   const lines = table_('OrderLines').rows.filter(l => l.order_no === o.order_no && l.status !== 'REMOVED' && l.status !== 'RETURNED').map(stripRow_);
   const history = table_('OrderLines').rows.filter(l => l.order_no === o.order_no && l.status === 'RETURNED').map(stripRow_);
-  return { order: Object.assign(stripRow_(o), { crStatus: o.source === CR_SRC ? crStatusOf_(o) : '' }), canAck: canAck_(user), lines: lines, returned: history };
+  return { order: Object.assign(stripRow_(o), { crStatus: o.source === CR_SRC ? crStatusOf_(o) : '' }), canAck: canAck_(user), lines: lines, returned: history, canLabor: !!(CTX_ && CTX_.pmt), labor: laborOut_(o.order_no) };
 }
 function createOrderManual_(user, p) {
   ensureOrderSheets_();
@@ -1441,6 +1448,7 @@ function orderComplete_(user, p) {
     if (o.status !== ORDER_ST.WAITING) throw new Error('ใบสั่งนี้ไม่ได้อยู่ในสถานะรอจ่ายของ');
     const lines = table_('OrderLines').rows.filter(l => l.order_no === o.order_no && l.status === 'RESERVED');
     if (!lines.length) throw new Error('ยังไม่มีพัสดุในใบสั่ง');
+    if (to === 'CONTRACTOR') needLaborLines_(o.order_no);
     const ts = now_(), issued = [], tx = [];
     lines.forEach(l => {   /* ตรวจก่อนเขียนอะไร */
       if (!l.serial) return;
@@ -1492,6 +1500,7 @@ function orderCancelIssue_(user, p) {
   return withLock_(() => {
     const o = order_(p.order_no);
     if (o.status !== ORDER_ST.ISSUED) throw new Error('ใบสั่งนี้ยังไม่ได้จ่ายของ');
+    laborNotDone_(o);
     const ts = now_(), tx = [];
     table_('OrderLines').rows.filter(l => l.order_no === o.order_no && l.status === 'ISSUED').forEach(l => {
       if (l.serial) {
@@ -1569,6 +1578,8 @@ function orderDispatch_(user, p) {
   return withLock_(() => {
     const o = order_(p.order_no);
     if (o.status !== ORDER_ST.ISSUED) throw new Error('ต้องบันทึกจ่ายของก่อน จึงจะจ่ายงานได้');
+    laborNotDone_(o);
+    if (to === 'CONTRACTOR') needLaborLines_(o.order_no);
     const value = dispatchValue_(to), ts = now_();
     let written = '';
     if (o.source === 'ผบส.') {
@@ -2251,6 +2262,265 @@ function crCounts_() {
   return { crToAck: rows.filter(s => s === 'SUBMITTED').length, crToDispatch: rows.filter(s => s === 'ACKNOWLEDGED').length };
 }
 
+// ===================== ค่าแรงจ้างเหมาติดตั้ง/รื้อถอนมิเตอร์ (ตั้งแต่ 2026-12-19.7) =====================
+/* ราคากลาง + Activity type + วงเงิน เก็บแยกตามปีสัญญา (Config CT_YEAR ในไฟล์พัสดุ ค่าเริ่มต้น 2570)
+ *   LaborRates  1 แถว = 1 ลักษณะงาน (6 ช่อง: พื้นที่ปกติ/พิเศษ x 1 เฟส/3 เฟส/3 เฟส E) ช่องว่าง = ยังไม่มีข้อมูล
+ *   LaborBudget 1 แถว = 1 ปี
+ *   OrderLabor  ลักษณะงานที่เลือกในใบสั่ง (หน้า ผมต.จ่ายงาน)
+ * ราคาในใบสั่งอิงตารางค่าแรงล่าสุดจนกว่าจะบันทึกผลงานผู้รับจ้าง ณ ตอนนั้นจึงล็อกรหัสและราคา แล้วหักจากวงเงิน */
+const LABOR_JOBS = {"1": "ติดตั้งมิเตอร์ โดยใช้อุปกรณ์ลงทุนใหม่ทั้งหมด", "2": "ติดตั้งมิเตอร์ เครื่องที่ 2,3,4 โดยใช้อุปกรณ์เพิ่มเติมจากอุปกรณ์ลงทุนเดิม", "3": "ย้ายจุดติดตั้ง โดยใช้อุปกรณ์ลงทุนใหม่ทั้งหมด", "4": "ย้ายจุดติดตั้ง เครื่องที่ 2,3,4 โดยใช้อุปกรณ์เพิ่มเติมจากอุปกรณ์ลงทุนเดิม", "5": "สับเปลี่ยนมิเตอร์ โดยใช้อุปกรณ์ลงทุนเดิม", "6": "รื้อถอน - เลิกใช้ไฟ", "7": "งานปลดสาย/ต่อสาย และตัดกลับมิเตอร์/ต่อกลับมิเตอร์ อุปกรณ์ลงทุนเดิม", "8": "เชื่อมสาย/ปลดสาย กรณีเหมาจ่ายไม่ติดตั้งมิเตอร์ และกรณีสลับเฟส", "9": "งานสับเปลี่ยนอุปกรณ์ประกอบมิเตอร์ (กรณีจำเป็นเร่งด่วน/ไม่มีแผนงานรองรับ)", "10": "งานเพิ่มขนาด หรือลดขนาดที่จำเป็นต้องเปลี่ยนขนาดสาย", "11": "งานมิเตอร์และอุปกรณ์ประกอบชำรุดจำเป็นต้องรื้อถอนและติดตั้งใหม่ทั้งหมด", "12": "ติดตั้งกราวด์ ต่อจุดมิเตอร์ (มิเตอร์ 3 เฟส)", "13": "ค่าแรงในการรื้อถอนตู้มิเตอร์ 3 เฟส"};
+const LABOR_SEED = [
+  ["1-1", 1, "บนเสา", ["MI1101", "MI3101", "MIE103", "MI1201", "MI3201", "MIE123"], [211, 326, 269, 316, 489, 403], ""],
+  ["1-2", 1, "เมนชายคา", ["MI1105", "MI3103", "", "MI1205", "MI3203", ""], [125, 197, "", 187, 295, ""], ""],
+  ["1-3", 1, "อาคารชุด (คอนโดมิเนียม)", ["", "", "", "", "", ""], [67, 82, "", "", "", ""], "มีราคากลางพื้นที่ปกติ แต่ไม่มี Activity type รอกรอกรหัส และราคา/รหัสพื้นที่พิเศษ"],
+  ["2-1", 2, "บนเสา", ["MI1102", "", "", "MI1202", "", ""], [159, "", "", 238, "", ""], ""],
+  ["2-2", 2, "เมนชายคา / ตู้มิเตอร์ UG", ["MI1106", "", "", "MI1206", "", ""], [84, 116, "", 126, 174, ""], "3 เฟส: มีราคากลาง แต่ไฟล์ Activity type ไม่มีรหัส รอกรอกรหัส"],
+  ["2-3", 2, "อาคารชุด", ["MI1109", "MI3105", "", "MI1209", "MI3205", ""], ["", "", "", "", "", ""], "มีรหัส แต่ไฟล์ราคากลางไม่มีราคาของรายการนี้ รอกรอกราคา"],
+  ["3-1", 3, "บนเสา", ["MI1110", "MI3106", "MIE303", "MI1210", "MI3206", "MIE333"], [263, 413, 326, 394, 619, 489], ""],
+  ["3-2", 3, "เมนชายคา", ["MI1111", "MI3107", "", "MI1211", "MI3207", ""], [151, 244, "", 226, 366, ""], ""],
+  ["4-1", 4, "บนเสา", ["MI1115", "", "", "MI1215", "", ""], [171, "", "", 256, "", ""], ""],
+  ["4-2", 4, "เมนชายคา / ตู้มิเตอร์ UG", ["MI1113", "", "", "MI1213", "", ""], [89, "", "", 133, "", ""], ""],
+  ["5-1", 5, "บนเสา+เมนชายคา+อาคารชุด", ["MI1116", "MI3111", "", "MI1216", "MI3211", ""], [107, 154, "", 160, 231, ""], ""],
+  ["6-1", 6, "บนเสา+เมนชายคา+อาคารชุด", ["MI1124", "MI3119", "", "MI1224", "MI3219", ""], [107, 154, "", 160, 231, ""], ""],
+  ["7-1", 7, "ปลดสาย", ["MD1101", "MD3101", "", "MD1201", "MD3201", ""], [56, 87, "", 84, 130, ""], "งานแผนกบัญชี"],
+  ["7-2", 7, "ต่อสาย", ["MD1102", "MD3102", "", "MD1202", "MD3202", ""], [56, 87, "", 84, 130, ""], "งานแผนกบัญชี"],
+  ["7-3", 7, "ต่อกลับมิเตอร์", ["MD1104", "MD3104", "", "MD1204", "MD3204", ""], [56, 87, "", 84, 130, ""], "งานแผนกบัญชี"],
+  ["7-4", 7, "ติดกลับมิเตอร์", ["MD1105", "MD3105", "", "MD1205", "MD3205", ""], [56, 87, "", 84, 130, ""], "งานแผนกบัญชี"],
+  ["7-5", 7, "ต่อกลับ มิเตอร์ตัดฝาก", ["MI1126", "MI3121", "", "MI1226", "MI3221", ""], [56, 87, "", 84, 130, ""], "งานแผนกมิเตอร์"],
+  ["8-1", 8, "เชื่อมสาย", ["MM1141", "", "", "MM1241", "", ""], ["", "", "", "", "", ""], "ไฟล์ราคากลางให้ราคาเดียวสำหรับ เชื่อมสาย/ปลดสาย 125 / 187 รอยืนยันว่าคิดแยกหรือรวม"],
+  ["8-2", 8, "ปลดสาย", ["MM1142", "", "", "MM1242", "", ""], ["", "", "", "", "", ""], "ไฟล์ราคากลางให้ราคาเดียวสำหรับ เชื่อมสาย/ปลดสาย 125 / 187 รอยืนยันว่าคิดแยกหรือรวม"],
+  ["9-1", 9, "สายเมนเข้ามิเตอร์ - บนเสา", ["MM1103", "MM3103", "", "MM1203", "MM3203", ""], [59, 73, "", 88, 109, ""], ""],
+  ["9-2", 9, "สายเมนเข้ามิเตอร์ - เมนชายคา", ["MM1106", "MM3106", "", "MM1206", "MM3206", ""], [49, 57, "", 73, 85, ""], ""],
+  ["9-3", 9, "ไม้แป้นรองสาย - บนเสา", ["MM1124", "MM3124", "", "MM1224", "MM3224", ""], ["", "", "", "", "", ""], "ไฟล์ราคากลางไม่ได้ระบุชื่อรายการนี้โดยตรง รอกรอกราคา (ราคาข้อ 9 บนเสา: 59, 73 / 88, 109)"],
+  ["9-4", 9, "ไม้แป้นรองมิเตอร์ - บนเสา", ["MM1127", "MM3127", "", "MM1227", "MM3227", ""], [59, 73, "", 88, 109, ""], ""],
+  ["9-5", 9, "ไม้แป้นรองมิเตอร์ - บนเสา (ไม้แป้น M4 ขนาด 120*20*2)", ["MM1130", "", "", "MM1230", "", ""], ["", "", "", "", "", ""], "ไฟล์ราคากลางไม่ได้ระบุชื่อรายการนี้โดยตรง รอกรอกราคา (ราคาข้อ 9 บนเสา: 59 / 88)"],
+  ["9-6", 9, "ไม้แป้นรองมิเตอร์ - เมนชายคา", ["MM1133", "MM3130", "", "MM1233", "MM3230", ""], [49, 57, "", 73, 85, ""], ""],
+  ["9-7", 9, "ตู้มิเตอร์ - บนเสา", ["", "MM3139", "", "", "MM3239", ""], ["", 73, "", "", 109, ""], ""],
+  ["9-8", 9, "ตู้มิเตอร์ - เมนชายคา", ["", "MM3141", "", "", "", ""], ["", 57, "", "", 85, ""], "พื้นที่พิเศษ 3 เฟส: ต้นฉบับพิมพ์ MM3242 (ไม่เรียงตามรหัสอื่น) รอตรวจกับ SAP แล้วกรอก"],
+  ["10-1", 10, "บนเสา", ["MI1119", "MI3114", "", "MI1219", "MI3214", ""], [280, 442, "", 420, 663, ""], ""],
+  ["10-2", 10, "เมนชายคา", ["MI1120", "MI3115", "", "MI1220", "MI3215", ""], [194, 312, "", 291, 468, ""], ""],
+  ["11-1", 11, "บนเสา", ["MM1138", "MM3135", "", "MM1238", "MM3235", ""], [280, 442, "", 420, 663, ""], ""],
+  ["11-2", 11, "เมนชายคา", ["MM1140", "MM3136", "", "MM1240", "MM3236", ""], [194, 312, "", 291, 468, ""], ""],
+  ["12-1", 12, "", ["", "MM3143", "", "", "", ""], ["", 100, "", "", 100, ""], "พื้นที่พิเศษ 3 เฟส: ต้นฉบับพิมพ์ MM3241 (ไม่เรียงตามรหัสอื่น) รอตรวจกับ SAP แล้วกรอก"],
+  ["13-1", 13, "", ["", "MIE233", "", "", "MIE233", ""], ["", 25, "", "", 25, ""], "รหัสเดียวกันทั้งสองพื้นที่"]
+];
+const LABOR_SLOTS = ['n1', 'n3', 'ne', 's1', 's3', 'se'];
+const LABOR_AREA = { n: 'พื้นที่ปกติ', s: 'พื้นที่พิเศษ' }, LABOR_PHASE = { 1: '1 เฟส', 3: '3 เฟส', e: '3 เฟส E' };
+const LABOR_RATE_HEADER = ['year', 'row_id', 'job_no', 'job', 'sub'].concat(...LABOR_SLOTS.map(s => [s + '_code', s + '_price'])).concat(['note', 'updated_at', 'updated_by']);
+const LABOR_BUDGET_HEADER = ['year', 'budget_ex', 'vat', 'budget_inc', 'updated_at', 'updated_by'];
+const ORDER_LABOR_HEADER = ['id', 'order_no', 'rate_id', 'job', 'sub', 'area', 'phase', 'qty', 'status', 'added_at', 'added_by',
+  'done_qty', 'act_code', 'price', 'amount', 'year', 'done_date', 'done_at', 'done_by', 'note'];
+const LABOR_ORDER_COLS = ['ct_done_date', 'ct_done_at', 'ct_done_by', 'ct_note'];
+const r2_ = n => Math.round((+n + Number.EPSILON) * 100) / 100;
+function laborYear_() { const y = String(config_().CT_YEAR || '').trim(); return /^25\d\d$/.test(y) ? y : '2570'; }
+function needLabor_() { if (!CTX_ || !CTX_.pmt) throw new Error('เฉพาะเจ้าหน้าที่ ผมต. และผู้มีอำนาจอนุมัติ'); }
+function laborMoney_(v, label) {
+  const s = String(v == null ? '' : v).replace(/[,\s฿]/g, '');
+  if (s === '') return '';
+  if (!/^\d+(\.\d+)?$/.test(s)) throw new Error(label + ' ไม่ถูกต้อง (กรอกเป็นตัวเลข ไม่ติดลบ)');
+  return String(r2_(s));
+}
+/** เตรียมชีต และใส่ข้อมูลตั้งต้นของปีสัญญา (ปีใหม่ = คัดลอกจากปีล่าสุดที่มี ไม่คัดลอกวงเงิน) */
+function laborReady_() {
+  ensureSheet_('LaborRates', LABOR_RATE_HEADER); ensureSheet_('LaborBudget', LABOR_BUDGET_HEADER); ensureSheet_('OrderLabor', ORDER_LABOR_HEADER);
+  const y = laborYear_();
+  if (table_('LaborRates').rows.some(r => r.year === y)) return y;
+  withLock_(() => {
+    bump_('LaborRates');
+    const all = table_('LaborRates').rows;
+    if (all.some(r => r.year === y)) return;
+    const last = all.map(r => r.year).sort().pop(), ts = now_();
+    appendMany_('LaborRates', last ? all.filter(r => r.year === last).map(r => Object.assign(stripRow_(r), { year: y, updated_at: ts, updated_by: 'คัดลอกจากปี ' + last }))
+      : LABOR_SEED.map(s => {
+        const o = { year: y, row_id: s[0], job_no: s[1], job: LABOR_JOBS[s[1]], sub: s[2], note: s[5], updated_at: ts, updated_by: 'ข้อมูลตั้งต้น' };
+        LABOR_SLOTS.forEach((k, i) => { o[k + '_code'] = s[3][i]; o[k + '_price'] = s[4][i]; });
+        return o;
+      }));
+  });
+  return y;
+}
+/** ตารางค่าแรงเป็นรายการเดี่ยว { id: 'row_id.slot' → {...} } */
+function laborMap_(y) {
+  const m = {};
+  table_('LaborRates').rows.filter(r => r.year === y).forEach(r => LABOR_SLOTS.forEach(k => {
+    const code = r[k + '_code'], price = r[k + '_price'];
+    m[r.row_id + '.' + k] = { id: r.row_id + '.' + k, no: r.job_no, job: r.job, sub: r.sub, area: LABOR_AREA[k[0]], phase: LABOR_PHASE[k[1]], code: code, price: price };
+  }));
+  return m;
+}
+/** ลักษณะงานของใบสั่ง พร้อมราคา (ที่บันทึกผลงานแล้ว = ราคาที่ล็อกไว้) */
+function laborLineOut_(l, map) {
+  const r = map[l.rate_id] || {}, done = l.status === 'DONE', price = done ? l.price : (r.price || ''), qty = done ? +l.done_qty : +l.qty;
+  return { id: l.id, order_no: l.order_no, rate_id: l.rate_id, no: l.rate_id.split('-')[0], job: l.job, sub: l.sub, area: l.area, phase: l.phase, qty: +l.qty, done_qty: done ? +l.done_qty : '',
+    status: l.status, code: done ? l.act_code : (r.code || ''), price: price, amount: price === '' ? '' : r2_(qty * +price), added_by: l.added_by };
+}
+function orderLabor_(no) {
+  const y = laborReady_(), map = laborMap_(y);
+  return table_('OrderLabor').rows.filter(l => l.order_no === no && l.status !== 'REMOVED').map(l => laborLineOut_(l, map));
+}
+function laborOut_(no) {
+  const lines = orderLabor_(no);
+  return { lines: lines, total: r2_(lines.reduce((t, l) => t + (+l.amount || 0), 0)), unpriced: lines.filter(l => l.price === '').length, year: laborYear_() };
+}
+/** ต้องระบุลักษณะงานก่อนจ่ายให้ผู้รับเหมา เพราะใช้คำนวณค่าแรง */
+function needLaborLines_(no) {
+  laborReady_();
+  if (!table_('OrderLabor').rows.some(l => l.order_no === no && l.status !== 'REMOVED')) throw new Error('กรุณาระบุลักษณะงาน (ค่าแรงจ้างเหมา) อย่างน้อย 1 รายการ ก่อนจ่ายงานให้ผู้รับเหมา');
+}
+function laborNotDone_(o) { if (o.ct_done_at) throw new Error('ใบสั่งนี้บันทึกผลงานผู้รับจ้างและหักวงเงินแล้ว ต้องยกเลิกผลงานผู้รับจ้างก่อน'); }
+function laborUsage_(y) {
+  ensureOrderSheets_(); ensureHeaders_('Orders', LABOR_ORDER_COLS);
+  const map = laborMap_(y), by = {}, orders = {};
+  table_('Orders').rows.forEach(o => { if (o.status === ORDER_ST.ISSUED && o.dispatch === 'CONTRACTOR') orders[o.order_no] = o; });
+  table_('OrderLabor').rows.forEach(l => { if (l.status !== 'REMOVED' && orders[l.order_no]) (by[l.order_no] = by[l.order_no] || []).push(laborLineOut_(l, map)); });
+  const u = { done: 0, pending: 0, doneN: 0, pendingN: 0, unpriced: 0, otherYear: 0, noLabor: 0, orders: [] };
+  Object.keys(orders).forEach(no => {
+    const o = orders[no], ls = by[no] || [], amt = r2_(ls.reduce((t, l) => t + (+l.amount || 0), 0)), done = !!o.ct_done_at;
+    const inYear = !done || String(+String(o.ct_done_date).slice(0, 4) + 543) === y, miss = ls.filter(l => l.price === '').length;
+    if (!ls.length) u.noLabor++;
+    if (done) { if (inYear) { u.done += amt; u.doneN++; } else u.otherYear++; } else { u.pending += amt; u.pendingN++; u.unpriced += miss; }
+    u.orders.push({ order_no: no, customer_name: o.customer_name, ca_no: o.ca_no, issued_at: o.issued_at, done: done, done_date: o.ct_done_date || '', inYear: inYear, amount: amt, unpriced: miss,
+      work: ls.map(l => (l.code || 'ไม่มีรหัส') + ' x' + (done ? l.done_qty : l.qty)).join(', ') });
+  });
+  u.done = r2_(u.done); u.pending = r2_(u.pending);
+  u.orders = u.orders.sort((a, b) => (a.done - b.done) || String(b.done_date || b.issued_at).localeCompare(String(a.done_date || a.issued_at))).slice(0, 300);
+  return u;
+}
+function laborBudget_(y) { const b = table_('LaborBudget').rows.find(r => r.year === y); return b ? stripRow_(b) : { year: y, budget_ex: '', vat: '', budget_inc: '', updated_at: '', updated_by: '' }; }
+function laborGet_(user, p) {
+  needLabor_();
+  const y = laborReady_();
+  return { year: y, slots: LABOR_SLOTS, rates: table_('LaborRates').rows.filter(r => r.year === y).map(stripRow_), budget: laborBudget_(y), usage: laborUsage_(y) };
+}
+/** บันทึกเฉพาะแถวที่แก้ · แต่ละแถวส่ง updated_at ที่เห็นตอนเปิดหน้า ถ้ามีคนอื่นแก้ไปแล้วจะไม่ทับ */
+function laborSave_(user, p) {
+  needLabor_();
+  const rows = p.rows || [], b = p.budget;
+  const y = laborReady_();
+  if (p.year && p.year !== y) throw new Error('ปีสัญญาเปลี่ยนเป็น ' + y + ' แล้ว กรุณาโหลดหน้าใหม่');
+  return withLock_(() => {
+    const ts = now_() + '.' + Utilities.getUuid().slice(0, 4), cur = {};
+    table_('LaborRates').rows.filter(r => r.year === y).forEach(r => { cur[r.row_id] = r; });
+    /* ตรวจทั้งหมดก่อนเขียน */
+    const todo = rows.map(x => {
+      const r = cur[x.row_id], patch = {};
+      if (!r) throw new Error('ไม่พบลักษณะงาน ' + x.row_id);
+      const label = 'ข้อ ' + r.job_no + (r.sub ? ' ' + r.sub : '');
+      if (String(r.updated_at) !== String(x.updated_at || '')) throw new Error(label + ' ถูกแก้ไขโดย ' + r.updated_by + ' ระหว่างที่เปิดหน้านี้ กรุณาโหลดข้อมูลใหม่แล้วแก้อีกครั้ง');
+      LABOR_SLOTS.forEach(k => {
+        if (x[k + '_code'] !== undefined) {
+          const c = String(x[k + '_code']).replace(/\s+/g, '').toUpperCase();
+          if (c && !/^[A-Z0-9]{3,12}$/.test(c)) throw new Error(label + ': Activity type "' + c + '" ไม่ถูกต้อง (ใช้ได้เฉพาะ A-Z และตัวเลข)');
+          patch[k + '_code'] = c;
+        }
+        if (x[k + '_price'] !== undefined) patch[k + '_price'] = laborMoney_(x[k + '_price'], label + ': ราคากลาง');
+      });
+      cur[x.row_id] = Object.assign({}, r, patch);
+      return { row: r._row, patch: Object.assign(patch, { updated_at: ts, updated_by: user.name }) };
+    });
+    /* รหัสซ้ำข้ามลักษณะงาน = น่าจะกรอกผิด (รหัสเดียวกันในแถวเดียวกันได้ เช่น MIE233 ใช้ทั้งสองพื้นที่) */
+    const seen = {};
+    Object.keys(cur).forEach(id => LABOR_SLOTS.forEach(k => {
+      const c = cur[id][k + '_code']; if (!c) return;
+      if (seen[c] && seen[c] !== id) throw new Error('Activity type ' + c + ' ซ้ำกัน 2 ลักษณะงาน (ข้อ ' + cur[seen[c]].job_no + ' ' + cur[seen[c]].sub + ' และข้อ ' + cur[id].job_no + ' ' + cur[id].sub + ')');
+      seen[c] = id;
+    }));
+    let bp = null, br = null;
+    if (b) {
+      br = table_('LaborBudget').rows.find(r => r.year === y);
+      if (String(br ? br.updated_at : '') !== String(b.updated_at || '')) throw new Error('วงเงินถูกแก้ไขโดย ' + (br ? br.updated_by : '') + ' ระหว่างที่เปิดหน้านี้ กรุณาโหลดข้อมูลใหม่');
+      bp = { budget_ex: laborMoney_(b.budget_ex, 'วงเงินไม่รวมภาษีมูลค่าเพิ่ม'), vat: laborMoney_(b.vat, 'ภาษีมูลค่าเพิ่ม'), budget_inc: laborMoney_(b.budget_inc, 'วงเงินค่าจ้างรวม') };
+      const n = [bp.budget_ex, bp.vat, bp.budget_inc].filter(v => v !== '').length;
+      if (n && n < 3) throw new Error('กรุณากรอกวงเงินให้ครบทั้ง 3 ช่อง (ไม่มีภาษีให้ใส่ 0)');
+      if (n && Math.abs(r2_(+bp.budget_ex + +bp.vat) - +bp.budget_inc) > 0.001) throw new Error('วงเงินไม่รวมภาษี + ภาษีมูลค่าเพิ่ม ไม่เท่ากับวงเงินค่าจ้างรวม');
+    }
+    todo.forEach(t => update_('LaborRates', t.row, t.patch));
+    if (bp) { Object.assign(bp, { updated_at: ts, updated_by: user.name }); if (br) update_('LaborBudget', br._row, bp); else append_('LaborBudget', Object.assign({ year: y }, bp)); }
+    return Object.assign(laborGet_(user, {}), { saved: todo.length, budgetSaved: !!bp });
+  });
+}
+/** รายการให้เลือกในหน้าใบสั่ง: ช่องที่มีรหัสหรือราคาอย่างน้อย 1 อย่าง */
+function laborOptions_(user, p) {
+  needLabor_();
+  const m = laborMap_(laborReady_());
+  return Object.keys(m).map(k => m[k]).filter(r => r.code || r.price !== '');
+}
+function laborOrder_(no) {
+  ensureOrderSheets_(); ensureHeaders_('Orders', LABOR_ORDER_COLS);
+  const o = order_(no); laborNotDone_(o);
+  if (o.status === ORDER_ST.CANCELLED) throw new Error('ใบสั่งนี้ถูกยกเลิกแล้ว');
+  return o;
+}
+function laborQty_(v) { const n = Number(v); if (!(n > 0) || n > 999 || Math.round(n) !== n) throw new Error('จำนวนงานต้องเป็นจำนวนเต็ม 1-999'); return n; }
+function orderLaborAdd_(user, p) {
+  needLabor_();
+  const y = laborReady_();
+  return withLock_(() => {
+    const o = laborOrder_(p.order_no), r = laborMap_(y)[p.rate_id], qty = laborQty_(p.qty === undefined ? 1 : p.qty);
+    if (!r || (!r.code && r.price === '')) throw new Error('ไม่พบลักษณะงานที่เลือก');
+    const ex = table_('OrderLabor').rows.find(l => l.order_no === o.order_no && l.rate_id === r.id && l.status === 'ACTIVE');
+    if (ex) update_('OrderLabor', ex._row, { qty: laborQty_(+ex.qty + qty) });
+    else append_('OrderLabor', { id: 'LB-' + Utilities.getUuid().slice(0, 8), order_no: o.order_no, rate_id: r.id, job: r.job, sub: r.sub, area: r.area, phase: r.phase,
+      qty: qty, status: 'ACTIVE', added_at: now_(), added_by: user.name });
+    return laborOut_(o.order_no);
+  });
+}
+function laborLine_(no, id) {
+  const l = table_('OrderLabor').rows.find(x => x.id === id && x.order_no === no && x.status === 'ACTIVE');
+  if (!l) throw new Error('ไม่พบลักษณะงานนี้ในใบสั่ง');
+  return l;
+}
+function orderLaborRemove_(user, p) {
+  needLabor_(); laborReady_();
+  return withLock_(() => {
+    const o = laborOrder_(p.order_no), l = laborLine_(o.order_no, p.id);
+    const left = table_('OrderLabor').rows.filter(x => x.order_no === o.order_no && x.status === 'ACTIVE').length;
+    if (o.status === ORDER_ST.ISSUED && o.dispatch === 'CONTRACTOR' && left <= 1) throw new Error('จ่ายงานให้ผู้รับเหมาแล้ว ต้องมีลักษณะงานอย่างน้อย 1 รายการ (เพิ่มรายการที่ถูกต้องก่อน แล้วจึงลบ)');
+    update_('OrderLabor', l._row, { status: 'REMOVED', note: 'ลบโดย ' + user.name + ' ' + now_() });
+    return laborOut_(o.order_no);
+  });
+}
+/** ผู้รับจ้างส่งงานคืน: ยืนยันจำนวนที่ทำจริง ล็อกรหัส/ราคา แล้วหักจากวงเงินของปีที่งานแล้วเสร็จ */
+function laborDone_(user, p) {
+  needLabor_();
+  const y = laborReady_(), date = String(p.done_date || '');
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) throw new Error('กรุณาเลือกวันที่งานแล้วเสร็จ');
+  if (date > Utilities.formatDate(new Date(), TZ, 'yyyy-MM-dd')) throw new Error('วันที่งานแล้วเสร็จต้องไม่เกินวันนี้');
+  return withLock_(() => {
+    const o = laborOrder_(p.order_no);
+    if (o.status !== ORDER_ST.ISSUED || o.dispatch !== 'CONTRACTOR') throw new Error('ใบสั่งนี้ยังไม่ได้จ่ายงานให้ผู้รับเหมา');
+    const map = laborMap_(y), want = {}, ts = now_();
+    (p.lines || []).forEach(x => { want[x.id] = x.qty; });
+    const rows = table_('OrderLabor').rows.filter(l => l.order_no === o.order_no && l.status === 'ACTIVE');
+    if (!rows.length) throw new Error('กรุณาระบุลักษณะงานก่อนบันทึกผลงานผู้รับจ้าง');
+    const todo = rows.map(l => {
+      const r = map[l.rate_id] || {}, raw = want[l.id] === undefined ? l.qty : want[l.id], q = Number(raw);
+      if (String(raw).trim() === '' || !(q >= 0) || q > 999 || Math.round(q) !== q) throw new Error('จำนวนที่ทำจริงต้องเป็นจำนวนเต็ม 0-999');
+      if (q && (r.price === undefined || r.price === '')) throw new Error('ข้อ ' + l.rate_id.split('-')[0] + ' ' + l.sub + ' (' + l.area + ' ' + l.phase + ') ยังไม่มีราคากลาง กรุณากรอกที่เมนู "กรอกข้อมูลค่าแรงจ้างเหมา" ก่อน');
+      return { l: l, q: q, code: r.code || '', price: q ? r.price : (r.price || 0), amount: q ? r2_(q * +r.price) : 0 };
+    });
+    if (!todo.some(t => t.q > 0)) throw new Error('ต้องมีงานที่ทำจริงอย่างน้อย 1 รายการ');
+    const total = r2_(todo.reduce((t, x) => t + x.amount, 0)), by = String(+date.slice(0, 4) + 543);
+    todo.forEach(t => update_('OrderLabor', t.l._row, { status: 'DONE', done_qty: t.q, act_code: t.code, price: t.price, amount: t.amount, year: by, done_date: date, done_at: ts, done_by: user.name }));
+    update_('Orders', o._row, { ct_done_date: date, ct_done_at: ts, ct_done_by: user.name, ct_note: clean_(p.note), note: crLog_(o, 'บันทึกผลงานผู้รับจ้าง ค่าแรง ' + total.toFixed(2) + ' บาท', user.name) });
+    const b = laborBudget_(y), u = laborUsage_(y);
+    return { total: total, deducted: by === y, year: y, remain: b.budget_ex === '' ? '' : r2_(+b.budget_ex - u.done) };
+  });
+}
+function laborUndo_(user, p) {
+  needLabor_(); laborReady_();
+  return withLock_(() => {
+    ensureHeaders_('Orders', LABOR_ORDER_COLS);
+    const o = order_(p.order_no), why = clean_(p.reason);
+    if (!o.ct_done_at) throw new Error('ใบสั่งนี้ยังไม่ได้บันทึกผลงานผู้รับจ้าง');
+    if (!why) throw new Error('กรุณาระบุเหตุผล');
+    table_('OrderLabor').rows.filter(l => l.order_no === o.order_no && l.status === 'DONE').forEach(l =>
+      update_('OrderLabor', l._row, { status: 'ACTIVE', done_qty: '', act_code: '', price: '', amount: '', year: '', done_date: '', done_at: '', done_by: '' }));
+    update_('Orders', o._row, { ct_done_date: '', ct_done_at: '', ct_done_by: '', ct_note: '', note: crLog_(o, 'ยกเลิกผลงานผู้รับจ้าง (คืนวงเงิน) เหตุผล: ' + why, user.name) });
+    return true;
+  });
+}
+
 return {
   run: run_,
   /** บทบาทในระบบพัสดุ (ไม่สร้างแถวใหม่) null = ไม่มีเมนูพัสดุ */
@@ -2259,6 +2529,6 @@ return {
   wo: { damaged: woDamaged_ },
   onEdit: e => bump_(e.range.getSheet().getName()),
   clearCache: clearCache,
-  setup: () => { ensureOrderSheets_(); ensureCtSplit_(); return { items: sh_('Items').getLastRow() - 1, users: table_('Users').rows.length }; }
+  setup: () => { ensureOrderSheets_(); ensureCtSplit_(); laborReady_(); return { items: sh_('Items').getLastRow() - 1, users: table_('Users').rows.length }; }
 };
 }

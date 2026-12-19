@@ -439,7 +439,7 @@ function onEdit(e) { try { bump_(e.range.getSheet().getName()); } catch (err) {}
 /* ===== เวอร์ชันข้อมูลรวม (2026-12-19.3): หน้าเว็บถามเป็นรอบ ๆ ว่ามีข้อมูลใหม่หรือไม่ (คำสั่ง sync)
  * อ่านแค่เลขเวอร์ชันจาก CacheService ครั้งเดียว ไม่เปิดชีต จึงเร็วมาก
  * เลขเปลี่ยนเมื่อมีการเขียน/แก้ชีตใดก็ตามของระบบงาน หรือชีตใบสั่ง/พัสดุของระบบเบิกจ่ายพัสดุ */
-const INV_VER_SHEETS = ['Orders', 'OrderLines', 'IssuedItems', 'Items', 'Users'];
+const INV_VER_SHEETS = ['Orders', 'OrderLines', 'IssuedItems', 'Items', 'Users', 'LaborRates', 'LaborBudget', 'OrderLabor'];
 function dataVer_() {
   try {
     const keys = Object.keys(SHEETS).filter(n => n !== 'AuthLog').map(n => 'TV_' + n).concat(INV_VER_SHEETS.map(n => 'ITV_' + n), INV_VER_SHEETS.map(n => 'ITW_' + n));
@@ -926,7 +926,7 @@ function confirmEmail_(user, p) {
 }
 
 // ===================== ข้อมูลเริ่มต้นของหน้าเว็บ =====================
-const APP_VERSION = '2026-12-19.6';
+const APP_VERSION = '2026-12-19.7';
 function bootstrap_(user) {
   const staff = table_('Staff').rows.filter(s => String(s.active).toUpperCase() !== 'FALSE').map(strip_);
   const vehicles = table_('Vehicles').rows.filter(v => String(v.active).toUpperCase() !== 'FALSE').map(strip_);
