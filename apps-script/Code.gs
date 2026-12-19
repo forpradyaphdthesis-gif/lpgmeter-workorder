@@ -147,7 +147,7 @@ const SHEETS = {
     'item_type', 'item_qty', 'approved_at', 'approved_by', 'result_detail', 'first_submitted_at', 'submitted_at',
     'rework_count', 'closed_at', 'closed_by', 'return_note', 'updated_at', 'edit_req',
     'ins_result', 'ins_note', 'ins_at', 'ins_by', 'ins_inspect', 'ins_cause', 'ins_file_id', 'ins_lat', 'ins_lng', 'ins_meas',
-    'cust_ca', 'cust_name', 'cust_addr', 'cust_pea', 'meter_type'],
+    'cust_ca', 'cust_name', 'cust_addr', 'cust_pea', 'meter_type', 'job_detail', 'note', 'cr_order_no'],
   OrderItems: ['wo_no', 'seq', 'item_type', 'pea_no', 'note', 'added_by', 'added_at',
     'result', 'result_note', 'done_at', 'done_by', 'file_id', 'latitude', 'longitude', 'inspect', 'cause', 'meas',
     'cust_ca', 'cust_name', 'cust_addr'],
@@ -236,7 +236,7 @@ function setup() {
 function doGet(e) {
   const q = (e && e.parameter) || {};
   if (q.decide) return decidePage_(q);
-  if (q.api === 'ping') return json_({ ok: true, data: { app: 'workorder-api', time: now_() } });
+  if (q.api === 'ping') { if (q.warm) regWarm_(); return json_({ ok: true, data: { app: 'workorder-api', time: now_() } }); }
   if (q.page === 'inv') return HtmlService.createHtmlOutputFromFile('Inv')     // หน้าระบบเบิกจ่ายพัสดุ (เปิดในกรอบของระบบมอบหมายงาน)
     .setTitle('ระบบเบิกจ่ายพัสดุ ผมต.').addMetaTag('viewport', 'width=device-width, initial-scale=1')
     .setXFrameOptionsMode(HtmlService.XFrameOptionsMode.ALLOWALL);
@@ -261,7 +261,10 @@ function api(token, action, payload) {
     const fn = ACTIONS[action];
     if (!fn) throw new Error('ไม่รู้จักคำสั่ง: ' + action);
     needAction_(user, action);
-    return ok_(fn(user, payload));
+    const ver = dataVer_();   // เวอร์ชันข้อมูลก่อนอ่าน: หน้าเว็บใช้ตัดสินว่าข้อมูลที่จำไว้ยังใหม่อยู่หรือไม่
+    const out = ok_(fn(user, payload));
+    out.ver = ver;
+    return out;
   } catch (e) {
     console.error(action, e && e.stack);
     return { ok: false, error: 'ERROR', message: String(e && e.message || e) };
@@ -292,6 +295,7 @@ function ok_(data) { return { ok: true, data: JSON.parse(JSON.stringify(data ===
 const PUBLIC_ACTIONS = {
   login: p => login_(p.username, p.password),
   register: p => register_(p),
+  warm: () => { regWarm_(); return { ok: true }; },
   registerOptions: () => ({ affils: AFFILS }),
   requestReset: p => requestReset_(p.username),
   confirmReset: p => confirmReset_(p.username, p.otp, p.password)
@@ -332,6 +336,7 @@ const ACTIONS = {
   photosData: photosData_,
   recordItem: recordItem_,
   counts: counts_,
+  sync: sync_,
   submitResult: submitResult_,
   closeOrder: closeOrder_,
   reworkOrder: reworkOrder_,
@@ -350,6 +355,7 @@ const ACTIONS = {
   crSave: crSave_,
   crCancel: crCancel_,
   crAck: crAck_,
+  crMeterForm: crMeterForm_,
   logout: (u, p) => { CacheService.getScriptCache().remove('WS_' + p.token); return true; }
 };
 
@@ -392,8 +398,10 @@ function ensureSheet_(name, header) {
 }
 /* ===== แคชตาราง: อ่านชีตครั้งเดียวแล้วเก็บใน CacheService ใช้ร่วมทุกคำขอ (ไม่ต้องเปิดไฟล์ชีตทุกครั้ง)
  * เขียนผ่าน append_/update_/deleteRow_ จะเปลี่ยนเวอร์ชันแคชของชีตนั้นทันที
- * ถ้าแก้ข้อมูลในชีตด้วยมือ ให้รันฟังก์ชัน clearCache (หรือรอแคชหมดอายุ 10 นาที) */
-const TABLE_TTL = 10 * 60, CHUNK = 30000;   // CacheService จำกัด 100KB ต่อค่า อักษรไทยใช้ 3 ไบต์ต่อตัว
+ * แก้ข้อมูลในชีตด้วยมือ: ตัว onEdit ด้านล่างเปลี่ยนเวอร์ชันให้เอง (หรือรันฟังก์ชัน clearCache)
+ * ตั้งแต่ 2026-12-19.3 เก็บแคชนานสุด 6 ชั่วโมง (เดิม 10 นาที) เพราะทุกการเขียนเปลี่ยนเวอร์ชันแคชอยู่แล้ว */
+/* สคริปต์ผูกกับชีต = onEdit ทำงานเมื่อแก้ชีตด้วยมือ จึงเก็บได้นาน 6 ชม. / โปรเจกต์เดี่ยว (DB_SHEET_ID) ไม่มี onEdit ใช้ 10 นาทีเหมือนเดิม */
+const TABLE_TTL = (() => { try { return SpreadsheetApp.getActive() ? 6 * 3600 : 10 * 60; } catch (e) { return 10 * 60; } })(), CHUNK = 30000;   // CacheService จำกัด 100KB ต่อค่า อักษรไทยใช้ 3 ไบต์ต่อตัว
 function cacheGetBig_(key) {
   const c = CacheService.getScriptCache(), n = +(c.get(key) || 0);
   if (!n) return null;
@@ -428,6 +436,24 @@ function bump_(name) {
 /** รันเองเมื่อแก้ข้อมูลในชีตด้วยมือ แล้วอยากให้หน้าเว็บเห็นทันที */
 function clearCache() { Object.keys(SHEETS).forEach(bump_); CacheService.getScriptCache().remove('PENDING_USERS'); console.log('ล้างแคชแล้ว'); }
 function onEdit(e) { try { bump_(e.range.getSheet().getName()); } catch (err) {} }
+/* ===== เวอร์ชันข้อมูลรวม (2026-12-19.3): หน้าเว็บถามเป็นรอบ ๆ ว่ามีข้อมูลใหม่หรือไม่ (คำสั่ง sync)
+ * อ่านแค่เลขเวอร์ชันจาก CacheService ครั้งเดียว ไม่เปิดชีต จึงเร็วมาก
+ * เลขเปลี่ยนเมื่อมีการเขียน/แก้ชีตใดก็ตามของระบบงาน หรือชีตใบสั่ง/พัสดุของระบบเบิกจ่ายพัสดุ */
+const INV_VER_SHEETS = ['Orders', 'OrderLines', 'IssuedItems', 'Items', 'Users'];
+function dataVer_() {
+  try {
+    const keys = Object.keys(SHEETS).filter(n => n !== 'AuthLog').map(n => 'TV_' + n).concat(INV_VER_SHEETS.map(n => 'ITV_' + n), INV_VER_SHEETS.map(n => 'ITW_' + n));
+    const got = CacheService.getScriptCache().getAll(keys);
+    const s = keys.map(k => got[k] || '').join('|');
+    let h = 0; for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) | 0;
+    return (h >>> 0).toString(36);
+  } catch (e) { return ''; }
+}
+/** หน้าเว็บเรียกทุก ~1 นาที: ส่งเวอร์ชันข้อมูล + ตัวเลขบนเมนู (นับใหม่เฉพาะเมื่อข้อมูลเปลี่ยน หรือขอ full) */
+function sync_(user, p) {
+  const ver = dataVer_();
+  return { ver: ver, changed: ver !== p.ver, counts: (ver !== p.ver || p.full) ? menuCounts_(user) : null };
+}
 function table_(name) {
   const v = values_(name), header = v[0] || [];
   const rows = [];
@@ -541,7 +567,7 @@ function accessOf_(u) {
   if (isApprover_(u) || workOrderUser_(u)) return ACCESS.ALL;
   return affilKey_(u.affil) === affilKey_(TR_AFFIL) ? ACCESS.TR : ACCESS.DASH;
 }
-const ACCESS_COMMON = ['bootstrap', 'counts', 'myAccount', 'requestEmailVerify', 'confirmEmail', 'logout', 'trDashboard'];
+const ACCESS_COMMON = ['bootstrap', 'counts', 'sync', 'myAccount', 'requestEmailVerify', 'confirmEmail', 'logout', 'trDashboard'];
 const ACCESS_TR = ACCESS_COMMON.concat(['listTransformers', 'saveTransformer', 'setTransformerLocation', 'removeTransformer', 'importTransformers',
   'uploadTrPhoto', 'saveTrLoad', 'listTrLoads', 'getTrLoad', 'removeTrLoad', 'photosData']);
 function needAction_(u, action) {
@@ -588,8 +614,55 @@ function reg_(addMissing) {
   });
   const n = sheet.getLastRow() - 1;
   const values = n > 0 ? sheet.getRange(2, 1, n, h.length).getValues().map(row => row.map(v => v == null ? '' : String(v))) : [];
-  return { sheet: sheet, h: h, c: c, values: values };
+  // ผู้ที่หยิบ .sheet ไปใช้ = กำลังจะเขียน Register: ล้างดัชนีเข้าสู่ระบบทันที
+  return { get sheet() { woRegBump_(); return sheet; }, h: h, c: c, values: values };
 }
+/* ===== ดัชนีบัญชีสำหรับเข้าสู่ระบบ (ตั้งแต่ 2026-12-19.4) =====
+ * เดิมทุกครั้งที่เข้าสู่ระบบต้องเปิดไฟล์ Register แล้วอ่านทุกแถว (ช้า และช้าลงเมื่อมีผู้ลงทะเบียนมากขึ้น)
+ * ตอนนี้อ่านทั้งชีตครั้งเดียว แล้วเก็บข้อมูลที่ใช้ตรวจรหัสผ่านของแต่ละคนแยกเป็นคีย์ละคนใน CacheService
+ * การเข้าสู่ระบบจึงอ่านแค่คีย์ของคนนั้น (เวลาคงที่ ไม่ขึ้นกับจำนวนผู้ใช้)
+ * ถ้าข้อมูลในดัชนีไม่ผ่าน (ไม่พบ/รหัสผิด/ยังไม่อนุมัติ) จะอ่านชีตจริงซ้ำอีกครั้งก่อนตอบ จึงไม่ติดข้อมูลเก่า
+ * เมื่อระบบนี้เขียน Register (ลงทะเบียน/อนุมัติ/เปลี่ยนรหัสผ่าน) ดัชนีจะถูกล้างทันที ส่วนการแก้จากระบบอื่นมีผลภายใน 1 ชม. */
+const REG_IDX_TTL = 3600;
+function woRegBump_() { try { CacheService.getScriptCache().put('RU_GEN', String(Date.now()), 21600); } catch (e) {} }
+function regGen_() { const c = CacheService.getScriptCache(); let g = c.get('RU_GEN'); if (!g) { g = String(Date.now()); c.put('RU_GEN', g, 21600); } return g; }
+function regRec_(r, rec, row) {
+  return { row: row, username: regGet_(r, rec, 'Username'), empId: regGet_(r, rec, 'รหัสพนักงาน') || regGet_(r, rec, 'Username'),
+    name: regGet_(r, rec, 'ชื่อ - สกุล'), affil: regGet_(r, rec, 'สังกัด'), pw: regGet_(r, rec, 'Password'), st: regGet_(r, rec, 'สถานะบัญชี') };
+}
+/** สร้างดัชนีใหม่จากชีต Register (คืน r ที่อ่านมาเพื่อใช้ต่อ) */
+function regIndexBuild_() {
+  const r = reg_(), g = regGen_(), c = CacheService.getScriptCache();
+  let batch = {}, n = 0;
+  const flush = () => { if (n) { try { c.putAll(batch, REG_IDX_TTL); } catch (e) { console.warn('reg idx: ' + e); } } batch = {}; n = 0; };
+  r.values.forEach((rec, i) => {
+    const x = JSON.stringify(regRec_(r, rec, i + 2));
+    [regGet_(r, rec, 'Username'), regGet_(r, rec, 'รหัสพนักงาน')].forEach(k => {
+      k = k.toLowerCase(); if (!k) return;
+      const key = 'RU_' + g + '_' + Utilities.base64EncodeWebSafe(k, Utilities.Charset.UTF_8).slice(0, 200);
+      if (batch[key]) return;
+      batch[key] = x; if (++n >= 400) flush();
+    });
+  });
+  flush();
+  try { c.put('RU_READY_' + g, '1', REG_IDX_TTL); } catch (e) {}
+  return r;
+}
+/** หาบัญชีจากดัชนี: {rec} = พบ, {none:true} = ดัชนีพร้อมแต่ไม่มีชื่อนี้, null = ยังไม่มีดัชนี */
+function regLookup_(username) {
+  const u = String(username || '').trim().toLowerCase();
+  if (!u) return { none: true };
+  const c = CacheService.getScriptCache(), g = regGen_();
+  const v = c.get('RU_' + g + '_' + Utilities.base64EncodeWebSafe(u, Utilities.Charset.UTF_8).slice(0, 200));
+  if (v) { try { return { rec: JSON.parse(v) }; } catch (e) {} }
+  return c.get('RU_READY_' + g) ? { none: true } : null;
+}
+/** เรียกตอนเปิดหน้าเข้าสู่ระบบ (ping): เตรียมดัชนีไว้ระหว่างที่ผู้ใช้พิมพ์รหัสผ่าน */
+function regWarm_() {
+  try { const c = CacheService.getScriptCache(); if (!c.get('RU_READY_' + regGen_())) regIndexBuild_(); } catch (e) { console.warn('regWarm: ' + e); }
+}
+/** สำหรับตั้งเวลา (ไม่บังคับ): ทุก 30 นาที เตรียมดัชนีบัญชีไว้เสมอ */
+function warmLoginIndex() { regWarm_(); }
 function regGet_(r, rec, col) { const i = r.c[col]; return i >= 0 ? String(rec[i] || '').trim() : ''; }
 function regFind_(r, username) {
   const u = String(username || '').trim().toLowerCase();
@@ -627,26 +700,34 @@ function login_(username, password) {
   const cache = CacheService.getScriptCache(), fk = 'WF_' + username.toLowerCase();
   const fails = +(cache.get(fk) || 0);
   if (fails >= MAX_FAIL) throw new Error('บัญชีถูกล็อกชั่วคราว 15 นาที เนื่องจากกรอกรหัสผ่านผิดหลายครั้ง');
-  const r = reg_(), f = regFind_(r, username);
-  if (!f || !verifyPassword_(password, regGet_(r, f.rec, 'Password'))) {
+  const good = f => f && verifyPassword_(password, f.pw) && f.st !== ST_PENDING && f.st !== ST_NO;
+  let hit = regLookup_(username), f = hit && hit.rec;
+  if (!good(f)) {   // ไม่มีในดัชนี / ไม่ผ่าน: อ่านชีตจริงอีกครั้ง (กันข้อมูลเก่า) แล้วสร้างดัชนีใหม่
+    const r = regIndexBuild_(), x = regFind_(r, username);
+    f = x ? regRec_(r, x.rec, x.row) : null;
+  }
+  if (!f || !verifyPassword_(password, f.pw)) {
     cache.put(fk, String(fails + 1), LOCK_SEC);
     authLog_(username, 'LOGIN', '', f ? 'BAD_PASSWORD' : 'NO_USER');
     throw new Error('ชื่อผู้ใช้หรือรหัสผ่านไม่ถูกต้อง' + (fails + 1 >= 3 ? ' (เหลือ ' + (MAX_FAIL - fails - 1) + ' ครั้งก่อนถูกล็อก)' : ''));
   }
   cache.remove(fk);
-  const st = regGet_(r, f.rec, 'สถานะบัญชี');   // ว่าง = บัญชีเดิมก่อนมีระบบอนุมัติ → ใช้ได้
+  const st = f.st;   // ว่าง = บัญชีเดิมก่อนมีระบบอนุมัติ → ใช้ได้
   if (st === ST_PENDING || st === ST_NO) {
     authLog_(username, 'LOGIN', '', 'STATUS_' + st);
     throw new Error(st === ST_PENDING ? 'บัญชีของคุณกำลังรอผู้มีสิทธิ์อนุมัติ กรุณาลองใหม่ภายหลัง' : 'บัญชีนี้ไม่ได้รับอนุมัติให้ใช้งาน กรุณาติดต่อผู้ดูแลระบบ');
   }
-  const user = { id: f.empId, username: f.username, name: f.name, affil: regGet_(r, f.rec, 'สังกัด') };
+  const user = { id: f.empId, username: f.username, name: f.name, affil: f.affil };
   user.role = roleOf_(user.id, user.username);
   const rr = table_('Roles').rows.find(x => x.emp_id === user.id);
   if (rr && !rr.username) { try { update_('Roles', rr._row, { username: user.username }); } catch (e) {} }
   const token = Utilities.getUuid() + Utilities.getUuid().slice(0, 8);
   CacheService.getScriptCache().put('WS_' + token, JSON.stringify(user), SESSION_HOURS * 3600);
   authLog_(f.username, 'LOGIN', '', 'OK');
-  return { token: token, user: userOut_(user) };
+  // ส่งข้อมูลหน้าแรกกลับไปพร้อมกันเลย (ไม่ต้องเรียก bootstrap อีกรอบ ประหยัดเวลา 1 รอบการเรียก)
+  let boot = null, ver = '';
+  try { user.token = token; ver = dataVer_(); boot = bootstrap_(user); } catch (e) { console.warn('login boot: ' + e); boot = null; }
+  return { token: token, user: userOut_(user), boot: boot, ver: ver };
 }
 function userOut_(u) {
   const s = staffOf_(u);
@@ -845,7 +926,7 @@ function confirmEmail_(user, p) {
 }
 
 // ===================== ข้อมูลเริ่มต้นของหน้าเว็บ =====================
-const APP_VERSION = '2026-12-19.1';
+const APP_VERSION = '2026-12-19.5';
 function bootstrap_(user) {
   const staff = table_('Staff').rows.filter(s => String(s.active).toUpperCase() !== 'FALSE').map(strip_);
   const vehicles = table_('Vehicles').rows.filter(v => String(v.active).toUpperCase() !== 'FALSE').map(strip_);
@@ -1183,7 +1264,9 @@ function saveOrder_(user, p) {
       workers: JSON.stringify(workers), vehicles: JSON.stringify(vehicles),
       sug_category: CATEGORIES.some(c => c.code === p.sug_category) ? p.sug_category : '',
       category_other: clean_(p.category_other),
-      item_type: itemType, item_qty: qty, status: ST.PENDING, updated_at: now_()
+      item_type: itemType, item_qty: qty, status: ST.PENDING, updated_at: now_(),
+      // 2026-12-19.4: รายละเอียดงานที่สั่ง (ใช้ร่วมกันทุกใบสั่งย่อย) + หมายเหตุ
+      job_detail: String(p.job_detail || '').trim().slice(0, 2000), note: String(p.note || '').trim().slice(0, 1000)
     };
     let wo;
     if (existing) {
@@ -1439,6 +1522,7 @@ function approveOrder_(user, p) {
     const o = findOrder_(p.wo_no);
     if (o.status !== ST.PENDING) throw new Error('ใบสั่งงานนี้ไม่ได้อยู่ในสถานะรออนุมัติ');
     if (!canApprove_(user, o)) throw new Error('คุณไม่ใช่ผู้อนุมัติของใบสั่งงานนี้');
+    if (!o.supervisor_id) throw new Error('ใบสั่งงานนี้ยังไม่ได้มอบหมายผู้ควบคุมงาน กรุณากด "แก้ไขใบสั่งงาน" เพื่อเลือกผู้ควบคุมงาน/ผู้ปฏิบัติงาน แล้วอนุมัติ');
     const other = clean_(p.category_other || o.category_other);
     if (cat.other && !other) throw new Error('งานอื่นๆ (4.12) ต้องมีรายละเอียดประเภทงาน');
     const due = dueFor_(o.start_at, p.priority, normDate_(p.due_date));
@@ -1540,7 +1624,7 @@ function recordItem_(user, p) {
     const name = o.wo_no + (byOrder ? '_METER' : '_PEA_' + String(p.pea_no).replace(/[^\w-]/g, '')) + '_' + now_().replace(/[-: ]/g, '').slice(0, 14) + '.jpg';
     fileId = woFolder_(o.wo_no).createFile(Utilities.newBlob(Utilities.base64Decode(m[2]), m[1], name)).getId();
   }
-  return withLock_(() => {
+  const saved = withLock_(() => {
     MEMO_ = {};
     if (byOrder) {
       const oo = findOrder_(o.wo_no), cur = orderIns_(oo);
@@ -1563,6 +1647,36 @@ function recordItem_(user, p) {
     update_('OrderItems', it._row, patch);
     return Object.assign(strip_(it), patch);
   });
+  // 2026-12-19.5 (กติกาของ prad): งานตรวจสอบมิเตอร์ที่ผลเป็น "ชำรุด" → สร้างใบสั่งเบิกอุปกรณ์ในระบบเบิกจ่ายพัสดุให้อัตโนมัติ
+  saved.invReq = damagedReq_(user, findOrder_(o.wo_no), saved, byOrder ? '' : String(p.pea_no));
+  return saved;
+}
+const DMG_TYPE = 'เปลี่ยนมิเตอร์ชำรุด';
+/** ผลชำรุด = มีใบสั่งเบิก (1 ใบต่อมิเตอร์ 1 เครื่อง อ้างอิง source_key DMG:<WO>:<PEA>) / เปลี่ยนผลเป็นอย่างอื่น = ยกเลิกใบสั่งเบิกที่ยังไม่มีพัสดุ
+ *  หน้าใบสั่งเบิกมีปุ่มเปิดแบบฟอร์มตรวจสอบมิเตอร์ของเครื่องนั้น (คำสั่ง crMeterForm) */
+function damagedReq_(user, o, rec, pea) {
+  try {
+    if (!isInspect_(o)) return null;
+    const it = pea ? table_('OrderItems').rows.find(i => i.wo_no === o.wo_no && i.pea_no === pea) || {} : {};
+    const on = rec.result === 'DONE' && rec.inspect === 'DAMAGED';
+    const ca = it.cust_ca || (pea && pea !== o.cust_pea && /,/.test(o.cust_ca || '') ? '' : o.cust_ca);
+    return inv_().wo.damaged(woCtx_(user), {
+      key: 'DMG:' + o.wo_no + ':' + (pea || ''), on: on, wo_no: o.wo_no, pea: pea || o.cust_pea || '', cause: rec.cause || '',
+      ca: ca || '', name: it.cust_name || (pea && /ราย \(ดูในใบสั่งย่อย\)/.test(o.cust_name) ? '' : o.cust_name) || '', addr: it.cust_addr || o.cust_addr || '',
+      note: ['จากผลตรวจสอบมิเตอร์ชำรุด ใบสั่งงาน ' + o.wo_no, 'PEA ' + (pea || o.cust_pea || '-'), rec.cause ? 'สาเหตุ ' + rec.cause : '', rec.result_note || ''].filter(Boolean).join(' · ')
+    });
+  } catch (e) {
+    console.error('ใบสั่งเบิกอัตโนมัติ: ' + (e && e.stack));
+    return { text: 'บันทึกผลแล้ว แต่สร้างใบสั่งเบิกอุปกรณ์อัตโนมัติไม่สำเร็จ: ' + (e.message || e) };
+  }
+}
+/** ข้อมูลสำหรับแบบฟอร์มตรวจสอบมิเตอร์ที่แนบในใบสั่งเบิก (เจ้าหน้าที่ ผมต. ทุกคนเปิดได้ แม้ไม่มีเมนูใบสั่งงาน) */
+function crMeterForm_(user, p) {
+  needPmt_(user);
+  const o = findOrder_(p.wo_no);
+  const x = orderOut_(o, null, true);
+  x.orderIns = orderIns_(o);
+  return x;
 }
 /** รูปถูกย่อและประทับ วันเวลา/พิกัด/ชื่อผู้ใช้ จากหน้าเว็บแล้ว (แบบเดียวกับระบบตรวจนับพัสดุ) */
 function uploadPhoto_(user, p) {
@@ -1691,6 +1805,53 @@ function inspectSummary_(o, done) {
 }
 /** งานคงค้าง: เปิดใบสั่งงานใหม่ (อนุมัติแล้ว ลำดับความสำคัญ/หมวด/ผู้ควบคุมงาน/ผู้ปฏิบัติงาน/รถ เดิม) เริ่มวันถัดไป 08.30
  *  ย้ายใบสั่งย่อยที่ยังไม่บันทึกผลและรูป WeSafe ของหมายเลขนั้นไปด้วย ผู้อนุมัติแก้ไขผู้ปฏิบัติงาน/รถในใบใหม่ได้ */
+/* ===== คำร้องที่ ผมต.จ่ายงานให้ ผมต. ดำเนินการเอง → ใบสั่งงาน 4.4 รออนุมัติ (2026-12-19.4, กติกาของ prad) =====
+ * เรียกจากระบบเบิกจ่ายพัสดุ (Inventory.gs) ตอนเลือก "จ่ายงานให้ ผมต. ดำเนินการเอง"
+ * ชื่องาน = ประเภทคำร้อง + ชื่อผู้ยื่นคำร้อง · CA จากคำร้อง · ข้อมูลผู้ใช้ไฟจากฐานข้อมูลผู้ใช้ไฟฟ้าถ้าพบ CA ไม่พบใช้ข้อมูลในคำร้อง
+ * เบอร์โทรผู้ยื่นคำร้องอยู่ที่หมายเหตุ · ไม่มีผู้ควบคุมงาน: ผู้อนุมัติกด "แก้ไขใบสั่งงาน" เพื่อมอบหมายแล้วอนุมัติ */
+function woFromRequest_(user, r) {
+  ensureCols_('Orders', SHEETS.Orders);
+  return withLock_(() => {
+    MEMO_ = {};
+    const live = table_('Orders').rows.find(x => (r.wo_no && x.wo_no === r.wo_no || x.cr_order_no === r.order_no) && x.status !== ST.CANCELLED);
+    if (live) return { wo_no: live.wo_no, existed: true };
+    const ca = clean_(r.ca_no).replace(/\s/g, '');
+    let c = null;
+    if (ca) { try { c = customers_().rows.find(x => custKey_(x[0]) === custKey_(ca)) || null; } catch (e) { console.warn('ค้นผู้ใช้ไฟจากคำร้อง: ' + e); } }
+    const type = clean_(r.req_type_other ? r.petition_type + ' ' + r.req_type_other : r.petition_type) || 'คำร้อง';
+    const name = clean_(r.customer_name);
+    const cust = c ? { cust_ca: c[0] || ca, cust_name: c[1] || '', cust_addr: c[2] || '', cust_pea: peaNo_(c[3]) }
+      : { cust_ca: ca, cust_name: name, cust_addr: clean_(r.address), cust_pea: '' };
+    const detail = ['ผู้ใช้ไฟ CA ' + (cust.cust_ca || '-'), cust.cust_name, cust.cust_addr, 'PEA No. ' + (cust.cust_pea || '-')].filter(Boolean).join(' · ');
+    const t = now_(), d = new Date(ms_(t)); d.setTime(d.getTime() + 86400000);
+    const day = Utilities.formatDate(d, TZ, 'yyyy-MM-dd'), wo = newWoNo_();
+    const phone = clean_(r.phone);
+    const rec = {};
+    SHEETS.Orders.forEach(k => { rec[k] = ''; });
+    Object.assign(rec, cust, {
+      wo_no: wo, status: ST.PENDING, created_at: t, created_by_id: user.id, created_by_name: user.name,
+      title: type + (name ? ' - ' + name : ''), detail: detail, start_at: day + ' 08:30', due_req: day,
+      workers: '[]', vehicles: '[]', sug_category: '4.4', item_type: 'NONE', rework_count: '0', updated_at: t,
+      note: phone ? 'เบอร์โทรผู้ยื่นคำร้อง ' + phone : '', cr_order_no: r.order_no
+    });
+    append_('Orders', rec);
+    event_(wo, 'CREATE', user, 'สร้างอัตโนมัติจากคำร้อง ' + r.order_no + ' (จ่ายงานให้ ผมต. ดำเนินการเอง) รอผู้อนุมัติมอบหมายงาน');
+    notifyOrder_(wo, 'มีใบสั่งงานรออนุมัติ (จากคำร้อง ' + r.order_no + ')', '*');
+    return { wo_no: wo, found: !!c };
+  });
+}
+/** เปลี่ยนเป็นผู้รับเหมา / ยกเลิกการจ่าย: ใบสั่งงานที่สร้างจากคำร้องและยังรออนุมัติ → ยกเลิก (อนุมัติแล้วคงไว้ แจ้งให้ผู้อนุมัติจัดการ) */
+function woDropRequest_(user, r, why) {
+  return withLock_(() => {
+    MEMO_ = {};
+    const o = table_('Orders').rows.find(x => (r.wo_no && x.wo_no === r.wo_no || x.cr_order_no === r.order_no) && x.status !== ST.CANCELLED);
+    if (!o) return null;
+    if ([ST.PENDING, ST.RETURNED].indexOf(o.status) < 0) return { wo_no: o.wo_no, kept: true };
+    update_('Orders', o._row, { status: ST.CANCELLED, updated_at: now_() });
+    event_(o.wo_no, 'CANCEL', user, 'ยกเลิกอัตโนมัติ: ' + why + ' (คำร้อง ' + r.order_no + ')');
+    return { wo_no: o.wo_no, cancelled: true };
+  });
+}
 function carryOver_(user, o, pend) {
   const wo = newWoNo_(), t = now_();
   const d = new Date(ms_(t)); d.setTime(d.getTime() + 86400000);
@@ -1969,7 +2130,7 @@ function customers_() {
   if (MEMO_.__cust) return MEMO_.__cust;
   const c = CacheService.getScriptCache();
   let sig = c.get('CUST_SIG'), f = null;
-  if (!sig) { f = custFile_(); sig = f.getId() + '_' + f.getLastUpdated().getTime(); c.put('CUST_SIG', sig, TABLE_TTL); }
+  if (!sig) { f = custFile_(); sig = f.getId() + '_' + f.getLastUpdated().getTime(); c.put('CUST_SIG', sig, 10 * 60); }
   let data = cacheGetBig_('CUST_' + CUST_VER + sig);
   if (!data) {
     f = f || custFile_();

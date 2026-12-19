@@ -100,7 +100,8 @@ const ACTIONS = {
   getOrder: getOrder_,
   createOrderManual: createOrderManual_,
   stockList: stockList_,
-  orderAddItem: (u, p) => withLock_(() => { const r = orderAddItem_(u, p); crAutoAck_(u, p.order_no); return r; }),
+  /* 2026-12-19.4: ส่งรายละเอียดใบสั่งล่าสุดกลับไปด้วย (หน้าเว็บไม่ต้องเรียก getOrder ซ้ำ) */
+  orderAddItem: (u, p) => withLock_(() => { const r = orderAddItem_(u, p); crAutoAck_(u, p.order_no); if (p.detail) r.detail = getOrder_(u, p); return r; }),
   orderRemoveLine: orderRemoveLine_,
   orderComplete: (u, p) => withLock_(() => { const r = orderComplete_(u, p); crAutoAck_(u, p.order_no); return r; }),
   crAck: (u, p) => crAck_(CTX_, p),
@@ -131,7 +132,7 @@ function sh_(name) {
 /* ===== แคชตาราง (เร่งความเร็ว v2026-11-30.6) =====
  * อ่านชีตครั้งแรกแล้วเก็บใน CacheService (ใช้ร่วมทุกคำขอ) + จำในคำขอเดียวกัน
  * เขียนผ่าน append_/appendMany_/update_ หรือแก้ชีตด้วยมือ (onEdit) จะล้างแคชของชีตนั้นทันที */
-const TABLE_TTL = 10 * 60, CHUNK = 30000;
+const TABLE_TTL = 60 * 60, CHUNK = 30000;   /* 2026-12-19.3: 1 ชม. (เดิม 10 นาที) การเขียนทุกครั้งและ installInventoryTriggers (onEdit) เปลี่ยนเวอร์ชันแคชให้อยู่แล้ว */
 const MEMO_ = {};
 function tver_(name) {
   const c = CacheService.getScriptCache(), k = 'ITV_' + name;
@@ -189,6 +190,7 @@ function patchRows_(name, start, rows) {
     const str = JSON.stringify(m);
     if (str.length > 30000) return bump_(name); /* ชุดแก้ใหญ่แล้ว อ่านชีตใหม่ทั้งหมดครั้งถัดไป */
     c.put(key, str, TABLE_TTL);
+    c.put('ITW_' + name, String(Date.now()) + Math.random().toString(36).slice(2, 6), TABLE_TTL);   /* ให้ dataVer_ ของระบบงานรู้ว่ามีแถวแก้ไข */
     if (MEMO_[name]) rows.forEach((r, i) => setRow_(MEMO_[name], start + i, r));
   } catch (e) { bump_(name); } finally { try { lock.releaseLock(); } catch (e) {} }
 }
@@ -1481,7 +1483,7 @@ function orderComplete_(user, p) {
       throw e;
     }
     try { notify_('ใบสั่ง ' + o.order_no + ' (' + (o.customer_name || o.ca_no) + ') จ่ายของแล้ว ' + issued.length + ' รายการ'); } catch (e) {}
-    return { issued: issued.length, written: written, value: value };
+    return { issued: issued.length, written: written, value: value, wo: woLink_(user, o, to) };
   });
 }
 /** ยกเลิกการจ่าย: พัสดุกลับเข้าคงคลัง ใบสั่งกลับเป็น รอจ่ายของ */
@@ -1505,7 +1507,7 @@ function orderCancelIssue_(user, p) {
     const cleared = clearPetitionStatus_(o);
     update_('Orders', o._row, { status: ORDER_ST.WAITING, issued_at: '', issued_by: '', dispatch: '', dispatched_at: '', dispatched_by: '', petition_status: '',
       note: (o.note ? o.note + ' | ' : '') + 'ยกเลิกการจ่าย ' + ts + ' โดย ' + user.name + (p.reason ? ' (' + p.reason + ')' : '') + (cleared ? ' · ' + cleared : '') });
-    return { returned: tx.length, cleared: cleared };
+    return { returned: tx.length, cleared: cleared, wo: woLink_(user, o, '') };
   });
 }
 /** ยกเลิกใบสั่ง: พัสดุที่จองไว้กลับคงคลัง ใบสั่งยังอยู่สถานะ รอจ่ายของ และเก็บประวัติการยกเลิกไว้ในหมายเหตุ */
@@ -1577,8 +1579,28 @@ function orderDispatch_(user, p) {
     }
     update_('Orders', o._row, { dispatch: to, dispatched_at: ts, dispatched_by: user.name, petition_status: value,
       note: (o.note ? o.note + ' | ' : '') + DISPATCH[to].label + ' ' + ts + ' โดย ' + user.name + (written ? ' (อัปเดตชีต ผบส. ' + written + ')' : '') });
-    return { value: value, written: written };
+    return { value: value, written: written, wo: woLink_(user, order_(p.order_no), to) };
   });
+}
+/** จ่ายงานให้ ผมต. ดำเนินการเอง = เปิดใบสั่งงาน 4.4 รออนุมัติในระบบมอบหมายงาน (2026-12-19.4)
+ *  เปลี่ยนเป็นผู้รับเหมา/ยกเลิกการจ่าย = ยกเลิกใบสั่งงานนั้นถ้ายังไม่อนุมัติ · คืน { wo_no, text } ให้หน้าเว็บแจ้งผู้ใช้ */
+function woLink_(user, o, to) {
+  if (typeof woFromRequest_ !== 'function') return null;   /* ใช้ระบบพัสดุแยกเดี่ยว: ไม่มีระบบมอบหมายงาน */
+  try {
+    ensureHeaders_('Orders', ['wo_no']);
+    const cur = findRow_('Orders', 'order_no', o.order_no) || o;
+    if (to === 'SELF') {
+      const r = woFromRequest_(user, cur);
+      if (r && r.wo_no !== cur.wo_no) update_('Orders', cur._row, { wo_no: r.wo_no });
+      return r ? { wo_no: r.wo_no, text: r.existed ? 'มีใบสั่งงาน ' + r.wo_no + ' อยู่แล้ว' : 'สร้างใบสั่งงาน ' + r.wo_no + ' (4.4) รอผู้อนุมัติมอบหมายงานแล้ว' } : null;
+    }
+    const r = woDropRequest_(user, cur, to === 'CONTRACTOR' ? 'เปลี่ยนเป็นจ่ายงานให้ผู้รับเหมา' : 'ยกเลิกการจ่ายพัสดุ');
+    if (!r) return null;
+    return { wo_no: r.wo_no, text: r.cancelled ? 'ยกเลิกใบสั่งงาน ' + r.wo_no + ' ที่รออนุมัติแล้ว' : 'ใบสั่งงาน ' + r.wo_no + ' อนุมัติไปแล้ว กรุณาแจ้งผู้อนุมัติให้ยกเลิก/แก้ไข' };
+  } catch (e) {
+    console.error('สร้าง/ยกเลิกใบสั่งงานจากคำร้อง: ' + (e && e.stack));
+    return { text: 'จ่ายงานแล้ว แต่สร้างใบสั่งงานในระบบมอบหมายงานไม่สำเร็จ: ' + (e.message || e) };
+  }
 }
 /** ยกเลิกการจ่าย: ล้างสถานะที่ระบบเคยเขียนในชีต ผบส. (เฉพาะถ้ายังเป็นค่าที่ระบบเขียน) */
 function clearPetitionStatus_(o) {
@@ -2189,6 +2211,38 @@ function crAutoAck_(u, no) {
   if (!o || o.source !== CR_SRC || o.ack_at) return;
   update_('Orders', o._row, { ack_at: now_(), ack_by: u.name, note: crLog_(o, 'ผมต. รับทราบคำร้อง (อัตโนมัติเมื่อเพิ่มพัสดุ/จ่ายของ)', u.name) });
 }
+/** ผลตรวจสอบมิเตอร์ชำรุดจากระบบมอบหมายงาน → ใบสั่งเบิกอุปกรณ์ (รับทราบอัตโนมัติ รอจ่ายของ) 2026-12-19.5 */
+function woDamaged_(w, d) {
+  return withLock_(() => {
+    ensureOrderSheets_(); ensureHeaders_('Orders', ['wo_no', 'wo_pea']);
+    const ex = table_('Orders').rows.find(o => o.source_key === d.key && o.status !== ORDER_ST.CANCELLED);
+    const ts = now_(), pt = 'เปลี่ยนมิเตอร์ชำรุด' + (d.cause ? ' (' + d.cause + ')' : '');
+    if (d.on) {
+      if (ex) {
+        if (ex.status === ORDER_ST.WAITING && ex.petition_type !== pt)
+          update_('Orders', ex._row, { petition_type: pt, source_note: d.note, updated_at: ts, updated_by: w.name, note: crLog_(ex, 'แก้ไขสาเหตุชำรุดตามผลตรวจสอบ', w.name) });
+        return { order_no: ex.order_no, text: 'ใบสั่งเบิกอุปกรณ์ ' + ex.order_no + ' (มีอยู่แล้ว)' };
+      }
+      const today = Utilities.formatDate(new Date(), TZ, 'yyyy-MM-dd'), all = table_('Orders').rows, prefix = 'ORD-' + today_() + '-';
+      const seq = crRows_().filter(o => o.received_iso === today).reduce((m, o) => Math.max(m, +o.req_seq || 0), 0) + 1;
+      const n = all.reduce((m, o) => String(o.order_no).indexOf(prefix) === 0 ? Math.max(m, +String(o.order_no).slice(prefix.length) || 0) : m, 0) + 1;
+      const no = prefix + ('00' + n).slice(-3);
+      append_('Orders', { order_no: no, source: CR_SRC, source_key: d.key, received_date: crThDate_(today), received_iso: today,
+        ca_no: String(d.ca || '').replace(/\s/g, ''), customer_name: d.name, phone: '', address: d.addr, petition_type: pt, req_type: CR_OTHER, req_type_other: 'เปลี่ยนมิเตอร์ชำรุด',
+        amount: '', source_note: d.note, status: ORDER_ST.WAITING, created_at: ts, created_by: w.name, created_by_id: w.id, created_affil: w.affil || '',
+        req_seq: seq, group_id: '', ack_at: ts, ack_by: 'อัตโนมัติ (ใบสั่งงาน ' + d.wo_no + ')', updated_at: ts, updated_by: w.name,
+        note: 'สร้างอัตโนมัติจากผลตรวจสอบมิเตอร์ชำรุด ใบสั่งงาน ' + d.wo_no + ' PEA ' + (d.pea || '-') + ' ' + ts + ' โดย ' + w.name, wo_no: d.wo_no, wo_pea: d.pea });
+      return { order_no: no, created: true, text: 'สร้างใบสั่งเบิกอุปกรณ์ ' + no + ' ให้อัตโนมัติแล้ว (แนบแบบฟอร์มตรวจสอบมิเตอร์)' };
+    }
+    if (!ex) return null;
+    if (ex.status === ORDER_ST.WAITING && !crLines_(ex.order_no).length) {
+      update_('Orders', ex._row, { status: ORDER_ST.CANCELLED, cancelled_at: ts, cancelled_by: w.name, updated_at: ts, updated_by: w.name,
+        note: crLog_(ex, 'ยกเลิกอัตโนมัติ: ผลตรวจสอบมิเตอร์เปลี่ยนเป็นไม่ชำรุด', w.name) });
+      return { order_no: ex.order_no, cancelled: true, text: 'ยกเลิกใบสั่งเบิกอุปกรณ์ ' + ex.order_no + ' แล้ว (ผลไม่ใช่ชำรุด)' };
+    }
+    return { order_no: ex.order_no, text: 'ใบสั่งเบิกอุปกรณ์ ' + ex.order_no + ' มีพัสดุจอง/จ่ายแล้ว กรุณาแจ้ง ผมต. ให้ยกเลิกเอง' };
+  });
+}
 function crCounts_() {
   const rows = crRows_().map(crStatusOf_);
   return { crToAck: rows.filter(s => s === 'SUBMITTED').length, crToDispatch: rows.filter(s => s === 'ACKNOWLEDGED').length };
@@ -2199,6 +2253,7 @@ return {
   /** บทบาทในระบบพัสดุ (ไม่สร้างแถวใหม่) null = ไม่มีเมนูพัสดุ */
   roleOf: w => { const u = invUserOf_(w, false); return u ? u.role : null; },
   cr: { create: crCreate_, update: crUpdate_, list: crList_, get: crGet_, cancel: crCancel_, ack: crAck_, counts: crCounts_ },
+  wo: { damaged: woDamaged_ },
   onEdit: e => bump_(e.range.getSheet().getName()),
   clearCache: clearCache,
   setup: () => { ensureOrderSheets_(); ensureCtSplit_(); return { items: sh_('Items').getLastRow() - 1, users: table_('Users').rows.length }; }
