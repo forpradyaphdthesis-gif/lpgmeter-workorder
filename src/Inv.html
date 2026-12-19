@@ -1455,7 +1455,7 @@ function laborBind(no, d, reload) {
 
 /* ===== ชุดอุปกรณ์ตามมาตรฐาน แยกตามขนาดเสา (2026-12-19.9) =====
  * เพิ่มมิเตอร์เข้าใบสั่งแล้ว ระบบแนะนำชุด เลือกเอารายการไว้/ออก/ลดจำนวนได้ ไม่เกินจำนวนตามแบบ */
-const KIT = { open: {} };
+const KIT = { open: {}, draft: {} };
 const kitUnit = u => u || 'ชิ้น';
 const kitNumTxt = n => n === '' || n == null ? '' : (+n).toLocaleString('th-TH', { maximumFractionDigits: 2 });
 const hm = s => String(s || '').slice(11, 16).replace(':', '.');
@@ -1463,51 +1463,55 @@ function kitStockTxt(s) {
   if (!s || s.on_hand === '') return '<span class="text-zinc-400">ยังไม่ได้ตั้งยอด</span>';
   return `คงเหลือ ~${kitNumTxt(s.est)}` + (s.pending ? ` <span class="text-zinc-400">(รอตัด ${kitNumTxt(s.pending)})</span>` : '');
 }
+function kitPolesHtml(no, k) {
+  const cur = k.current, pick = KIT.open[no] || '';
+  return `<div class="flex flex-wrap gap-2" role="group" aria-label="เลือกขนาดเสา">${k.kits.map(x => `<button class="btn ${pick === x.kit_id ? 'btn-p' : 'btn-o'}" data-kit="${esc(x.kit_id)}" aria-pressed="${pick === x.kit_id}">🪵 เสา ${esc(x.pole)}${cur && cur.kit_id === x.kit_id ? ' ✔' : ''}</button>`).join('')}</div>
+    ${k.phaseMatch ? '' : '<div class="text-xs text-amber-700 mt-1">ยังไม่มีชุดสำหรับมิเตอร์ชนิดนี้ (แสดงทุกชุดที่มี) เพิ่มชุดใหม่ได้ในชีต KitSets</div>'}
+    ${cur ? `<div class="rounded-lg bg-green-50 text-green-800 text-sm p-2 mt-2">✔ ใช้ชุด${esc((k.kits.find(x => x.kit_id === cur.kit_id) || { kit_name: cur.kit_id }).kit_name)} แล้ว${pick ? '' : ' · กดปุ่มขนาดเสาเพื่อแก้ไข'}</div>` : ''}`;
+}
 function kitCardHtml(no, k) {
-  const cur = k.current, mt = k.meters;
-  const pick = KIT.open[no] || '';
-  const head = `<h3 class="font-semibold">ชุดอุปกรณ์ตามมาตรฐาน (เลือกตามขนาดเสา)</h3>
-    <div class="text-xs text-zinc-500 mb-2">มิเตอร์ในใบสั่ง ${mt.meters || mt.n} เครื่อง${mt.amp ? ` · ขนาด ${mt.amp} A` : ''} · จำนวนสูงสุดตามแบบบัญชีวัสดุ กฟภ. · ตัดยอดคงคลังเมื่อเลือกจ่ายงานแล้ว โดยรวมตัดเป็นรอบทุก 2 ชม. (08.00–20.00 น.) และ 07.50 น. · รอบถัดไป ${esc(hm(k.nextPost))} น.</div>
-    ${k.phaseMatch ? '' : '<div class="text-xs text-amber-700 mb-2">ยังไม่มีชุดสำหรับมิเตอร์ชนิดนี้ (แสดงทุกชุดที่มี) เพิ่มชุดใหม่ได้ในชีต KitSets</div>'}`;
-  const curTxt = cur ? (k.kits.find(x => x.kit_id === cur.kit_id) || { kit_name: cur.kit_id }).kit_name : '';
-  const btns = `<div class="flex flex-wrap gap-2" role="group" aria-label="เลือกขนาดเสา">${k.kits.map(x => `<button class="btn ${pick === x.kit_id ? 'btn-p' : 'btn-o'}" data-kit="${esc(x.kit_id)}" aria-pressed="${pick === x.kit_id}">🪵 เสา ${esc(x.pole)}${cur && cur.kit_id === x.kit_id ? ' ✔' : ''}</button>`).join('')}</div>`;
-  let body = '';
+  const cur = k.current, mt = k.meters, pick = KIT.open[no] || '';
   const kit = k.kits.find(x => x.kit_id === pick);
-  if (kit) {
-    const q = cur && cur.kit_id === kit.kit_id ? cur.qty : null;
-    const rows = kit.lines.filter(l => l.cap > 0), hid = kit.lines.length - rows.length;
-    body = `<div class="text-xs text-zinc-500 mt-3">${esc(kit.kit_name)} · การประกอบเลขที่ ${esc(kit.assembly)}</div>
-      <div class="mt-2 divide-y divide-zinc-100" id="kitRows">${rows.map(l => {
-        const on = q ? (q[l.key] || 0) > 0 : l.on, v = q && q[l.key] ? q[l.key] : l.cap;
-        return `<div class="flex items-start gap-2 py-2 text-sm ${on ? '' : 'opacity-60'}" data-krow="${esc(l.key)}">
-          <input type="checkbox" class="mt-1 w-5 h-5 shrink-0" data-kon="${esc(l.key)}" data-alt="${esc(l.alt)}" ${on ? 'checked' : ''} aria-label="ใช้ ${esc(l.description)}">
-          <div class="flex-1 min-w-0"><div>${esc(l.item_no)}. ${esc(l.description)}</div>
-            <div class="text-xs text-zinc-500">${l.material_code ? 'วัสดุเลขที่ ' + esc(l.material_code) + ' · ' : ''}${kitStockTxt(l.stock)}${l.note ? ' · ' + esc(l.note) : ''}</div></div>
-          <div class="text-right shrink-0"><input class="inp !w-20 text-right" type="number" min="0" step="any" max="${esc(l.cap)}" value="${esc(v)}" data-kq="${esc(l.key)}" data-cap="${esc(l.cap)}" aria-label="จำนวน ${esc(l.description)}" ${on ? '' : 'disabled'}>
-            <div class="text-[11px] text-zinc-500 mt-0.5">${esc(kitUnit(l.unit))} · ไม่เกิน ${kitNumTxt(l.cap)}</div></div></div>`;
-      }).join('')}</div>
-      ${hid ? `<div class="text-xs text-zinc-400 mt-1">ไม่แสดง ${hid} รายการที่แบบไม่ได้กำหนดสำหรับมิเตอร์ ${mt.n} เครื่อง</div>` : ''}
-      <div class="flex flex-wrap gap-2 mt-3"><button class="btn btn-p flex-1" id="kitSave">${cur ? '💾 บันทึกชุดอุปกรณ์' : '➕ เพิ่มชุดอุปกรณ์เข้าใบสั่ง'}</button>${cur ? '<button class="btn btn-o !border-red-600 !text-red-600" id="kitDrop">เอาชุดอุปกรณ์ออก</button>' : ''}</div>`;
-  }
-  return head + (cur ? `<div class="rounded-lg bg-green-50 text-green-800 text-sm p-3 mb-2">✔ ใช้ ${esc(curTxt)} แล้ว${pick ? '' : ' · กดปุ่มขนาดเสาเพื่อแก้ไขชุดอุปกรณ์'}</div>` : '<div class="text-sm mb-2">เลือกขนาดเสาเพื่อดูรายการอุปกรณ์ทั้งหมด</div>') + btns + body;
+  if (!kit) return '';
+  const q = cur && cur.kit_id === kit.kit_id ? cur.qty : null, dr = (KIT.draft[no] || {})[kit.kit_id] || {};
+  const rows = kit.lines.filter(l => l.cap > 0), hid = kit.lines.length - rows.length;
+  const num = {}; rows.forEach(l => { if (!num[l.item_no]) num[l.item_no] = Object.keys(num).length + 2; });   /* มิเตอร์ = 1 */
+  return `<div class="mt-2 divide-y divide-zinc-100" id="kitRows">${rows.map(l => {
+      const d0 = dr[l.key], on = d0 ? d0.on : q ? (q[l.key] || 0) > 0 : l.on;
+      const v = Math.min(l.cap, +(d0 && d0.qty !== undefined ? d0.qty : q && q[l.key] ? q[l.key] : l.cap) || 0) || l.cap;
+      return `<div class="flex items-start gap-2 py-2 text-sm ${on ? '' : 'opacity-60'}" data-krow="${esc(l.key)}">
+        <input type="checkbox" class="mt-1 w-5 h-5 shrink-0" data-kon="${esc(l.key)}" data-alt="${esc(l.alt)}" ${on ? 'checked' : ''} aria-label="ใช้ ${esc(l.description)}">
+        <div class="flex-1 min-w-0"><div>${num[l.item_no]}. ${esc(l.description)}</div>
+          <div class="text-xs text-zinc-500">${l.material_code ? esc(l.material_code) + ' · ' : ''}${kitStockTxt(l.stock)}${l.note ? ' · ' + esc(l.note) : ''}</div></div>
+        <div class="text-right shrink-0"><input class="inp !w-20 text-right" type="number" min="0" step="any" max="${esc(l.cap)}" value="${esc(v)}" data-kq="${esc(l.key)}" data-cap="${esc(l.cap)}" aria-label="จำนวน ${esc(l.description)}" ${on ? '' : 'disabled'}>
+          <div class="text-[11px] text-zinc-500 mt-0.5">${esc(kitUnit(l.unit))} · ไม่เกิน ${kitNumTxt(l.cap)}</div></div></div>`;
+    }).join('')}</div>
+    ${hid ? `<div class="text-xs text-zinc-400 mt-1">ไม่แสดง ${hid} รายการที่แบบไม่ได้กำหนดสำหรับมิเตอร์ ${mt.n || 1} เครื่อง</div>` : ''}
+    <div class="text-xs text-zinc-500 mt-2">${esc(kit.kit_name)} · การประกอบเลขที่ ${esc(kit.assembly)} · ตัดยอดคงคลังหลังเลือกจ่ายงาน โดยรวมตัดเป็นรอบทุก 2 ชม. (08.00–20.00 น.) และ 07.50 น. · รอบถัดไป ${esc(hm(k.nextPost))} น.</div>
+    ${mt.any ? '' : '<div class="text-xs text-amber-700 mt-2">ค้นหาและเพิ่มมิเตอร์ในรายการที่ 1 ก่อน แล้วจึงบันทึกชุดอุปกรณ์</div>'}
+    <div class="flex flex-wrap gap-2 mt-2"><button class="btn btn-p flex-1" id="kitSave" ${mt.any ? '' : 'disabled'}>${cur ? '💾 บันทึกชุดอุปกรณ์' : '➕ เพิ่มชุดอุปกรณ์เข้าใบสั่ง'}</button>${cur ? '<button class="btn btn-o !border-red-600 !text-red-600" id="kitDrop">เอาชุดอุปกรณ์ออก</button>' : ''}</div>`;
 }
 async function kitLoad(no, d) {
   const box = $('#kitCard'); if (!box) return;
   let k; try { k = await call('kitOptions', { order_no: no }, { silent: true, quiet: true }); } catch (e) { box.innerHTML = `<div class="text-sm text-red-700">${esc(e.message)}</div>`; return; }
   if (!document.body.contains(box)) return;
-  if (!k.kits.length) { box.remove(); return; }
+  if (!k.kits.length) { box.innerHTML = ''; return; }
+  const poles = $('#kitPoles');
+  const keep = (key, on, qty) => { const p = KIT.open[no], dr = KIT.draft[no] || (KIT.draft[no] = {}), m = dr[p] || (dr[p] = {}); m[key] = { on: on, qty: qty === undefined ? (m[key] || {}).qty : qty }; };   /* จำนวนจำเฉพาะที่ผู้ใช้แก้เอง (ไม่งั้นใช้ค่าตามแบบของจำนวนมิเตอร์ล่าสุด) */
   const draw = () => {
+    if (poles) poles.innerHTML = kitPolesHtml(no, k);
     box.innerHTML = kitCardHtml(no, k);
-    box.querySelectorAll('[data-kit]').forEach(b => b.onclick = () => { KIT.open[no] = KIT.open[no] === b.dataset.kit ? '' : b.dataset.kit; draw(); });
+    (poles || box).querySelectorAll('[data-kit]').forEach(b => b.onclick = () => { KIT.open[no] = KIT.open[no] === b.dataset.kit ? '' : b.dataset.kit; draw(); });
     box.querySelectorAll('[data-kon]').forEach(c => c.onchange = () => {
       const set = (el, on) => { el.checked = on; const r = el.closest('[data-krow]'); r.classList.toggle('opacity-60', !on); r.querySelector('[data-kq]').disabled = !on; };
       if (c.checked && c.dataset.alt) box.querySelectorAll(`[data-kon][data-alt="${CSS.escape(c.dataset.alt)}"]`).forEach(o => { if (o !== c) set(o, false); });
       set(c, c.checked);
+      box.querySelectorAll('[data-kon]').forEach(o => keep(o.dataset.kon, o.checked));
     });
-    box.querySelectorAll('[data-kq]').forEach(i => i.oninput = () => { const bad = +i.value > +i.dataset.cap || +i.value < 0; i.classList.toggle('!border-red-600', bad); });
+    box.querySelectorAll('[data-kq]').forEach(i => i.oninput = () => { const bad = +i.value > +i.dataset.cap || +i.value < 0; i.classList.toggle('!border-red-600', bad); keep(i.dataset.kq, box.querySelector(`[data-kon="${CSS.escape(i.dataset.kq)}"]`).checked, i.value); });
     const save = async lines => {
       const r = await call('orderSetKit', { order_no: no, kit_id: KIT.open[no], lines: lines, detail: true });
-      KIT.open[no] = ''; toast(lines.length ? `บันทึกชุดอุปกรณ์แล้ว ${r.lines} รายการ` : 'เอาชุดอุปกรณ์ออกแล้ว'); toParent({ inv: 'counts' });
+      KIT.open[no] = ''; delete KIT.draft[no]; toast(lines.length ? `บันทึกชุดอุปกรณ์แล้ว ${r.lines} รายการ` : 'เอาชุดอุปกรณ์ออกแล้ว'); toParent({ inv: 'counts' });
       r.detail ? PAGES.order(no, r.detail) : PAGES.order(no);
     };
     if ($('#kitSave')) $('#kitSave').onclick = () => {
@@ -1565,17 +1569,19 @@ PAGES.order = async function (no, pre) {
           <div class="text-xs text-zinc-500">${l.serial ? esc(catName(l.category)) + ' · ' + esc(l.material_code) + ' · ' + esc(l.description) : l.kit_id ? '🧰 ชุดอุปกรณ์' + (l.material_code ? ' · ' + esc(l.material_code) : '') : 'ไม่มีเลขผลิตภัณฑ์'} · เพิ่มโดย ${esc(l.added_by)}</div></div>
           ${waiting ? `<button class="text-red-600 text-xs whitespace-nowrap" data-rm="${esc(l.line_id)}">ลบ</button>` : ''}</div>`).join('') || '<div class="text-sm text-zinc-400">ยังไม่มีรายการ</div>'}</div>
       ${d.returned.length ? `<div class="text-xs text-zinc-400 mt-2">เคยคืนคลังแล้ว: ${d.returned.map(l => esc(l.serial || l.description)).join(', ')}</div>` : ''}
-      ${waiting ? `<div class="mt-4 pt-3 border-t">
-        <label class="text-sm font-semibold">เพิ่มพัสดุ: เลขที่ผลิตภัณฑ์</label>
-        <div class="flex gap-2 mt-1"><div class="relative flex-1"><input id="oSerial" class="inp" placeholder="พิมพ์เลขบางส่วน ระบบจะแนะนำ" autocomplete="off" autocapitalize="characters">
-          <div id="oSg" class="hidden absolute left-0 right-0 top-full mt-1 bg-white border border-zinc-200 rounded-lg shadow-lg z-20 max-h-72 overflow-auto text-sm"></div></div>
-          <button class="btn btn-o" id="oScan" title="สแกนบาร์โค้ด">📷</button></div>
-        <div id="oPrev" class="mt-2"></div>
-        <details class="mt-3"><summary class="text-sm text-violet-700 cursor-pointer">+ พัสดุที่ไม่มีเลขผลิตภัณฑ์</summary>
-          <div class="flex gap-2 mt-2"><input id="oFreeD" class="inp flex-1" placeholder="รายการ เช่น สายไฟ, ซีล"><input id="oFreeQ" class="inp w-20" type="number" min="1" value="1"><button class="btn btn-o" id="oFreeAdd">เพิ่ม</button></div></details>
+      ${waiting ? `<div class="mt-4 pt-3 border-t" id="kitBox"><h4 class="font-semibold">เพิ่มพัสดุ: ชุดอุปกรณ์ตามมาตรฐาน</h4>
+        <div class="text-xs text-zinc-500">เลือกขนาดเสา แล้วค้นหามิเตอร์ที่ต้องการจ่ายในรายการที่ 1 · จำนวนอุปกรณ์อื่นไม่เกินแบบบัญชีวัสดุ กฟภ. ตามจำนวนมิเตอร์</div>
+        <div id="kitPoles" class="mt-2"></div>
+        <div class="flex items-start gap-2 py-2 text-sm border-b border-zinc-100" id="kitMeter"><span class="w-5 shrink-0 text-center mt-2">✔</span>
+          <div class="flex-1 min-w-0"><label class="font-semibold" for="oSerial">1. มิเตอร์</label> <span class="text-xs text-zinc-500">(${d.lines.filter(l => l.serial && l.category === 'METER').length} เครื่องในใบสั่ง)</span>
+            <div class="text-xs text-zinc-500 mb-1">ค้นหาหมายเลข PEA มิเตอร์ที่ต้องการจ่าย (พิมพ์บางส่วน หรือสแกน)</div>
+            <div class="flex gap-2"><div class="relative flex-1"><input id="oSerial" class="inp" placeholder="หมายเลข PEA มิเตอร์" autocomplete="off" autocapitalize="characters">
+              <div id="oSg" class="hidden absolute left-0 right-0 top-full mt-1 bg-white border border-zinc-200 rounded-lg shadow-lg z-20 max-h-72 overflow-auto text-sm"></div></div>
+              <button class="btn btn-o" id="oScan" title="สแกนบาร์โค้ด" aria-label="สแกนบาร์โค้ด">📷</button></div>
+            <div id="oPrev" class="mt-2"></div></div></div>
+        <div id="kitCard"><div class="text-zinc-400 text-sm py-2">กำลังโหลดชุดอุปกรณ์…</div></div>
       </div>` : ''}
     </div></div>
-    ${waiting && d.lines.some(l => l.serial || l.kit_id) ? '<div class="card p-4 mt-4" id="kitCard"><div class="text-zinc-400 text-sm">กำลังโหลดชุดอุปกรณ์…</div></div>' : ''}
     ${laborCard(d)}
     ${o.status === 'ISSUED' ? `<div class="card p-4 mt-4 border-2 ${o.dispatch ? 'border-green-300' : 'border-amber-300'}"><h3 class="font-semibold mb-1">จ่ายงาน ${o.dispatch ? '' : '(ยังไม่ได้เลือก)'}</h3>
       ${o.dispatch ? `<div class="text-sm mb-2">✔ ${o.dispatch === 'SELF' ? 'จ่ายงานให้ ผมต. ดำเนินการเอง' : 'จ่ายงานให้ผู้รับเหมาดำเนินการ'} · ${esc(thDateTime(o.dispatched_at))} โดย ${esc(o.dispatched_by)}${o.source === 'ผบส.' ? `<div class="text-xs text-zinc-500">สถานะในชีต ผบส.: ${esc(o.petition_status)}</div>` : ''}</div>`
@@ -1689,11 +1695,7 @@ PAGES.order = async function (no, pre) {
   inp.onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); clearTimeout(t); sg.classList.add('hidden'); const v = inp.value.trim().toUpperCase(); if (v) { const ex = exact(v); ex ? preview(ex) : add(v); } } };
   $('#oScan').onclick = () => Scanner.open({ title: 'สแกนเลขผลิตภัณฑ์', single: true, onCode: async code => {
     setTimeout(() => { inp.value = code; const ex = exact(code); ex ? preview(ex) : add(code); }, 50); return code; } });
-  $('#oFreeAdd').onclick = async () => {
-    const desc = $('#oFreeD').value.trim(), qty = $('#oFreeQ').value;
-    if (!desc) return toast('กรุณาระบุรายการ', 'err');
-    const r = await call('orderAddItem', { order_no: no, description: desc, qty: qty, detail: true }); r.detail ? PAGES.order(no, r.detail) : reload();
-  };
+
   setTimeout(() => inp.focus(), 50);
 };
 
