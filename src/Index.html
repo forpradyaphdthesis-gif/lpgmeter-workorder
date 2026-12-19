@@ -124,7 +124,7 @@ window.addEventListener('error', function (e) {
     </div>
     <div id="authBody"></div>
     <div id="authErr" class="hidden mt-3 text-xs bg-red-50 text-red-800 rounded-lg p-2 break-words"></div>
-    <p class="text-[11px] text-zinc-400 text-center mt-4" id="verTxt">เวอร์ชัน 2026-12-19.4</p>
+    <p class="text-[11px] text-zinc-400 text-center mt-4" id="verTxt">เวอร์ชัน 2026-12-19.5</p>
   </div>
 </div>
 
@@ -155,7 +155,7 @@ window.addEventListener('error', function (e) {
 const START_PAGE = (function () {   /* GitHub Pages อ่านจาก ?page=register (Apps Script ดูท้ายไฟล์) */
   try { return new URLSearchParams(location.search).get('page') || ''; } catch (e) { return ''; }
 })();
-const APP_VERSION = '2026-12-19.4';
+const APP_VERSION = '2026-12-19.5';
 try { document.getElementById('verTxt').textContent = 'เวอร์ชัน ' + APP_VERSION; } catch (e) {}   // เลขบนหน้า login มาจากตัวแปรนี้เสมอ (กันลืมแก้ในสองที่)
 // Apps Script ตัดข้อความระหว่างเครื่องหมายคอมเมนต์ออกจากสคริปต์ จึงห้ามมีสแลชตามด้วยดอกจันในสตริง (เช่น image/ดอกจัน) ต้องต่อสตริงแบบนี้แทน
 const IMG_ACCEPT = 'image/' + '*';
@@ -1559,7 +1559,8 @@ function openOrder(wo) {
               const nb = document.createElement('div'); nb.innerHTML = itemEdit(it, o); const n = nb.firstElementChild;
               box.replaceWith(n); bindItem(n); bindUp(n); showPhotos(n); iCnt();
               n.querySelector('[data-imsg]').innerHTML = '<span class="text-green-700">บันทึกแล้ว</span>';
-              toast(ord ? 'บันทึกผลการตรวจสอบมิเตอร์แล้ว' : 'บันทึกผล PEA ' + it.pea_no + ' แล้ว');
+              toast((ord ? 'บันทึกผลการตรวจสอบมิเตอร์แล้ว' : 'บันทึกผล PEA ' + it.pea_no + ' แล้ว') + (r.invReq && r.invReq.text ? ' · ' + r.invReq.text : ''), r.invReq && /ไม่สำเร็จ|แจ้ง/.test(r.invReq.text || '') ? 'warn' : undefined);
+              if (r.invReq && (r.invReq.created || r.invReq.cancelled)) refreshCounts();
             });
         };
         box._save = doSave;
@@ -1867,6 +1868,15 @@ function printMeterForm(o, i) {
   else go2(null);
 }
 
+/** แบบฟอร์มตรวจสอบมิเตอร์ที่แนบในใบสั่งเบิกอุปกรณ์ (สร้างอัตโนมัติเมื่อผลตรวจสอบเป็นชำรุด) 2026-12-19.5 */
+function openReqMeterForm(wo, pea) {
+  call('crMeterForm', { wo_no: wo }).then(o => {
+    const it = pea ? o.items.find(x => x.pea_no === pea) : o.orderIns;
+    if (!it || it.result !== 'DONE') return toast('ไม่พบผลการตรวจสอบมิเตอร์ของ ' + wo + (pea ? ' PEA ' + pea : ''), 'err');
+    if (!canMeterForm(o, it)) return toast('มิเตอร์ประเภท ' + (S.boot.meterTypes[mtypeOf(it, o)] || '-') + ' ยังไม่มีแบบฟอร์มตรวจสอบ (มีเฉพาะ 1 เฟส 2 สาย และ 3 เฟส 4 สาย)', 'warn');
+    printMeterForm(o, it);
+  }, err);
+}
 /* ===================== Dashboard ผลการวัดโหลดหม้อแปลง (kW / kWh รายชั่วโมง) ===================== */
 const TD = { date: '', group: '', tr: '', mode: 'kw' };
 const HR = h => pad(h) + '.00–' + pad(h + 1) + '.00';
@@ -2541,6 +2551,7 @@ window.addEventListener('message', e => {
   if (d.inv === 'expired') { clearSession(); showAuth('login'); }
   else if (d.inv === 'go' && d.view) go(d.view);
   else if (d.inv === 'counts') refreshCounts();
+  else if (d.inv === 'meterForm' && d.wo) openReqMeterForm(String(d.wo), String(d.pea || ''));
   else if (d.inv === 'route' && INV_PAGES[S.view]) {
     const v = INV_VIEW_OF[String(d.page || '').split('/')[0]];
     if (v && v !== S.view) { S.view = v; renderNav(); }

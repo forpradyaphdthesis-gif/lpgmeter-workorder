@@ -1392,7 +1392,8 @@ PAGES.order = async function (no, pre) {
       ${orderInfoRow('ประเภทคำร้อง', esc(o.petition_type))}${orderInfoRow('จำนวนเงิน', esc(o.amount))}${orderInfoRow('วันที่รับคำร้อง', esc(o.received_date) + (o.req_seq ? ' · ลำดับที่ <b>' + esc(o.req_seq) + '</b>' : ''))}
       ${orderInfoRow('ที่มา', o.source === 'MANUAL' || o.source === 'WEBAPP' ? esc(sourceTh(o)) + ' โดย ' + esc(o.created_by) : 'คำร้อง ผบส.')}${orderInfoRow(o.source === 'WEBAPP' ? 'หมายเหตุ' : 'หมายเหตุ ผบส.', esc(o.source_note))}
       ${o.source === 'WEBAPP' ? orderInfoRow('ผมต. รับทราบ', o.ack_at ? esc(thDateTime(o.ack_at)) + ' โดย ' + esc(o.ack_by) : '<span class="text-red-700">ยังไม่รับทราบ</span>') : ''}
-      ${orderInfoRow('จ่ายของ', o.issued_at ? esc(thDateTime(o.issued_at)) + ' โดย ' + esc(o.issued_by) : '')}${o.wo_no ? orderInfoRow('ใบสั่งงาน ผมต.', '<b>' + esc(o.wo_no) + '</b>') : ''}${o.note ? `<div class="mt-2 text-sm"><div class="text-zinc-500 mb-1">ประวัติ / หมายเหตุ</div>${String(o.note).split(' | ').map(t => `<div class="text-xs py-1 border-b border-zinc-100 ${/ยกเลิก/.test(t) ? 'text-red-700' : ''}">${esc(t)}</div>`).join('')}</div>` : ''}
+      ${orderInfoRow('จ่ายของ', o.issued_at ? esc(thDateTime(o.issued_at)) + ' โดย ' + esc(o.issued_by) : '')}${o.wo_no ? orderInfoRow('ใบสั่งงาน ผมต.', '<b>' + esc(o.wo_no) + '</b>' + (o.wo_pea ? ' · PEA ' + esc(o.wo_pea) : '')) : ''}
+      ${String(o.source_key || '').indexOf('DMG:') === 0 ? `<button class="btn btn-o w-full mt-3" id="oMform" data-wo="${esc(o.wo_no)}" data-pea="${esc(String(o.source_key).split(':')[2] || '')}">📄 แบบฟอร์มตรวจสอบมิเตอร์ (แนบจากใบสั่งงาน)</button>` : ''}${o.note ? `<div class="mt-2 text-sm"><div class="text-zinc-500 mb-1">ประวัติ / หมายเหตุ</div>${String(o.note).split(' | ').map(t => `<div class="text-xs py-1 border-b border-zinc-100 ${/ยกเลิก/.test(t) ? 'text-red-700' : ''}">${esc(t)}</div>`).join('')}</div>` : ''}
       ${o.crStatus === 'SUBMITTED' && d.canAck ? '<button class="btn btn-p w-full mt-3" id="oAck">✔ รับทราบคำร้อง</button><div class="text-xs text-zinc-500 mt-1">หลังรับทราบ ผู้ส่งคำร้องจะแก้ไขเองไม่ได้ (เพิ่มพัสดุ = รับทราบอัตโนมัติ)</div>' : ''}
     </div><div class="card p-4"><h3 class="font-semibold mb-2">รายการพัสดุ (${d.lines.length})</h3>
       <div id="oLines">${d.lines.map(l => `<div class="flex justify-between gap-2 py-2 border-b border-zinc-100 text-sm"><div>
@@ -1423,6 +1424,7 @@ PAGES.order = async function (no, pre) {
       ${o.status === 'CANCELLED' ? '<button class="btn btn-o" id="oReopen">กลับเป็นรอจ่ายของ</button>' : ''}
       <a class="btn btn-o" href="#orders">กลับ</a></div>`);
   const reload = () => PAGES.order(no);
+  if ($('#oMform')) $('#oMform').onclick = () => toParent({ inv: 'meterForm', wo: $('#oMform').dataset.wo, pea: $('#oMform').dataset.pea });
   if ($('#oAck')) $('#oAck').onclick = async () => { await call('crAck', { order_no: no }); toast('รับทราบคำร้องแล้ว'); toParent({ inv: 'counts' }); reload(); };
   document.querySelectorAll('[data-rm]').forEach(b => b.onclick = async () => {
     if (!confirm('ลบรายการนี้ออกจากใบสั่ง? (พัสดุจะกลับเป็นคงคลัง)')) return;
