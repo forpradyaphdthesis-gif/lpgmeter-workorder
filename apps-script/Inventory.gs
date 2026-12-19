@@ -1587,11 +1587,14 @@ function orderDispatch_(user, p) {
 function woLink_(user, o, to) {
   if (typeof woFromRequest_ !== 'function') return null;   /* ใช้ระบบพัสดุแยกเดี่ยว: ไม่มีระบบมอบหมายงาน */
   try {
-    ensureHeaders_('Orders', ['wo_no']);
-    const cur = findRow_('Orders', 'order_no', o.order_no) || o;
+    ensureHeaders_('Orders', ['wo_no', 'self_wo']);
+    const cur0 = findRow_('Orders', 'order_no', o.order_no) || o;
+    /* ใบสั่งเบิกจากมิเตอร์ชำรุด: wo_no = ใบตรวจสอบเดิม → เก็บใบสั่งงานที่สร้างให้ไว้ที่ self_wo (2026-12-19.6) */
+    const col = String(cur0.source_key || '').indexOf('DMG:') === 0 ? 'self_wo' : 'wo_no';
+    const cur = Object.assign({}, cur0, { link: cur0[col] || '' });
     if (to === 'SELF') {
       const r = woFromRequest_(user, cur);
-      if (r && r.wo_no !== cur.wo_no) update_('Orders', cur._row, { wo_no: r.wo_no });
+      if (r && r.wo_no !== cur.link) update_('Orders', cur0._row, { [col]: r.wo_no });
       return r ? { wo_no: r.wo_no, text: r.existed ? 'มีใบสั่งงาน ' + r.wo_no + ' อยู่แล้ว' : 'สร้างใบสั่งงาน ' + r.wo_no + ' (4.4) รอผู้อนุมัติมอบหมายงานแล้ว' } : null;
     }
     const r = woDropRequest_(user, cur, to === 'CONTRACTOR' ? 'เปลี่ยนเป็นจ่ายงานให้ผู้รับเหมา' : 'ยกเลิกการจ่ายพัสดุ');

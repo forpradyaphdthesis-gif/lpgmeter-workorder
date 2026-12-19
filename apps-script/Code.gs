@@ -926,7 +926,7 @@ function confirmEmail_(user, p) {
 }
 
 // ===================== ข้อมูลเริ่มต้นของหน้าเว็บ =====================
-const APP_VERSION = '2026-12-19.5';
+const APP_VERSION = '2026-12-19.6';
 function bootstrap_(user) {
   const staff = table_('Staff').rows.filter(s => String(s.active).toUpperCase() !== 'FALSE').map(strip_);
   const vehicles = table_('Vehicles').rows.filter(v => String(v.active).toUpperCase() !== 'FALSE').map(strip_);
@@ -1813,15 +1813,20 @@ function woFromRequest_(user, r) {
   ensureCols_('Orders', SHEETS.Orders);
   return withLock_(() => {
     MEMO_ = {};
-    const live = table_('Orders').rows.find(x => (r.wo_no && x.wo_no === r.wo_no || x.cr_order_no === r.order_no) && x.status !== ST.CANCELLED);
+    // r.link = ใบสั่งงานที่คำร้องนี้สร้างไว้แล้ว (ใบสั่งเบิกจากมิเตอร์ชำรุด: wo_no คือใบตรวจสอบเดิม ไม่ใช่ใบที่สร้างให้)
+    const live = table_('Orders').rows.find(x => (r.link && x.wo_no === r.link || x.cr_order_no === r.order_no) && x.status !== ST.CANCELLED);
     if (live) return { wo_no: live.wo_no, existed: true };
-    const ca = clean_(r.ca_no).replace(/\s/g, '');
+    const ca = clean_(r.ca_no).replace(/\s/g, ''), dmg = String(r.source_key || '').indexOf('DMG:') === 0, dpea = dmg ? peaNo_(r.wo_pea) : '';
     let c = null;
-    if (ca) { try { c = customers_().rows.find(x => custKey_(x[0]) === custKey_(ca)) || null; } catch (e) { console.warn('ค้นผู้ใช้ไฟจากคำร้อง: ' + e); } }
+    try {
+      if (ca) c = customers_().rows.find(x => custKey_(x[0]) === custKey_(ca)) || null;
+      if (!c && dpea) c = customers_().rows.find(x => custKey_(x[3]) === custKey_(dpea)) || null;
+    } catch (e) { console.warn('ค้นผู้ใช้ไฟจากคำร้อง: ' + e); }
     const type = clean_(r.req_type_other ? r.petition_type + ' ' + r.req_type_other : r.petition_type) || 'คำร้อง';
     const name = clean_(r.customer_name);
     const cust = c ? { cust_ca: c[0] || ca, cust_name: c[1] || '', cust_addr: c[2] || '', cust_pea: peaNo_(c[3]) }
-      : { cust_ca: ca, cust_name: name, cust_addr: clean_(r.address), cust_pea: '' };
+      : { cust_ca: ca, cust_name: name, cust_addr: clean_(r.address), cust_pea: dpea };
+    if (dmg && dpea) cust.cust_pea = dpea;   // มิเตอร์ที่ชำรุดเครื่องนั้น
     const detail = ['ผู้ใช้ไฟ CA ' + (cust.cust_ca || '-'), cust.cust_name, cust.cust_addr, 'PEA No. ' + (cust.cust_pea || '-')].filter(Boolean).join(' · ');
     const t = now_(), d = new Date(ms_(t)); d.setTime(d.getTime() + 86400000);
     const day = Utilities.formatDate(d, TZ, 'yyyy-MM-dd'), wo = newWoNo_();
@@ -1832,7 +1837,7 @@ function woFromRequest_(user, r) {
       wo_no: wo, status: ST.PENDING, created_at: t, created_by_id: user.id, created_by_name: user.name,
       title: type + (name ? ' - ' + name : ''), detail: detail, start_at: day + ' 08:30', due_req: day,
       workers: '[]', vehicles: '[]', sug_category: '4.4', item_type: 'NONE', rework_count: '0', updated_at: t,
-      note: phone ? 'เบอร์โทรผู้ยื่นคำร้อง ' + phone : '', cr_order_no: r.order_no
+      note: [phone ? 'เบอร์โทรผู้ยื่นคำร้อง ' + phone : '', dmg && r.wo_no ? 'เปลี่ยนมิเตอร์ชำรุดจากผลตรวจสอบใบสั่งงาน ' + r.wo_no : ''].filter(Boolean).join(' · '), cr_order_no: r.order_no
     });
     append_('Orders', rec);
     event_(wo, 'CREATE', user, 'สร้างอัตโนมัติจากคำร้อง ' + r.order_no + ' (จ่ายงานให้ ผมต. ดำเนินการเอง) รอผู้อนุมัติมอบหมายงาน');
@@ -1844,7 +1849,7 @@ function woFromRequest_(user, r) {
 function woDropRequest_(user, r, why) {
   return withLock_(() => {
     MEMO_ = {};
-    const o = table_('Orders').rows.find(x => (r.wo_no && x.wo_no === r.wo_no || x.cr_order_no === r.order_no) && x.status !== ST.CANCELLED);
+    const o = table_('Orders').rows.find(x => (r.link && x.wo_no === r.link || x.cr_order_no === r.order_no) && x.status !== ST.CANCELLED);
     if (!o) return null;
     if ([ST.PENDING, ST.RETURNED].indexOf(o.status) < 0) return { wo_no: o.wo_no, kept: true };
     update_('Orders', o._row, { status: ST.CANCELLED, updated_at: now_() });
