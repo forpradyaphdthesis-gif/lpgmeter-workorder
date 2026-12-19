@@ -2380,7 +2380,7 @@ function laborUsage_(y) {
     if (!ls.length) u.noLabor++;
     if (done) { if (inYear) { u.done += amt; u.doneN++; } else u.otherYear++; } else { u.pending += amt; u.pendingN++; u.unpriced += miss; }
     u.orders.push({ order_no: no, customer_name: o.customer_name, ca_no: o.ca_no, issued_at: o.issued_at, done: done, done_date: o.ct_done_date || '', inYear: inYear, amount: amt, unpriced: miss,
-      work: ls.map(l => (l.code || 'ไม่มีรหัส') + ' x' + (done ? l.done_qty : l.qty)).join(', ') });
+      work: ls.map(l => [l.job, l.sub, l.phase, l.area, l.code || 'ไม่มีรหัส'].filter(Boolean).join(' - ') + ' x' + (done ? l.done_qty : l.qty)).join(', ') });
   });
   u.done = r2_(u.done); u.pending = r2_(u.pending);
   u.orders = u.orders.sort((a, b) => (a.done - b.done) || String(b.done_date || b.issued_at).localeCompare(String(a.done_date || a.issued_at))).slice(0, 300);
