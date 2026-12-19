@@ -103,6 +103,11 @@ const ACTIONS = {
   /* 2026-12-19.4: ส่งรายละเอียดใบสั่งล่าสุดกลับไปด้วย (หน้าเว็บไม่ต้องเรียก getOrder ซ้ำ) */
   orderAddItem: (u, p) => withLock_(() => { const r = orderAddItem_(u, p); crAutoAck_(u, p.order_no); if (p.detail) r.detail = getOrder_(u, p); return r; }),
   orderRemoveLine: orderRemoveLine_,
+  kitOptions: kitOptions_,
+  orderSetKit: orderSetKit_,
+  bulkList: bulkList_,
+  bulkAdjust: bulkAdjust_,
+  bulkPostNow: bulkPostNow_,
   orderComplete: (u, p) => withLock_(() => { const r = orderComplete_(u, p); crAutoAck_(u, p.order_no); return r; }),
   crAck: (u, p) => crAck_(CTX_, p),
   orderCancelIssue: orderCancelIssue_,
@@ -169,7 +174,7 @@ function cachePutBig_(key, obj) {
 }
 /** แก้ชีตด้วยมือใน Google Sheet = ล้างแคชของชีตนั้น (simple trigger ทำงานเอง ไม่ต้องตั้งค่า) */
 function onEdit(e) { try { bump_(e.range.getSheet().getName()); } catch (err) {} }
-function clearCache() { ['Config', 'Categories', 'StatusCodes', 'Materials', 'Users', 'Items', 'Requests', 'RequestLines', 'Transactions', 'CountSessions', 'CountLines', 'ItemPhotos', 'Orders', 'OrderLines', 'IssuedItems', 'LaborRates', 'LaborBudget', 'OrderLabor'].forEach(bump_); console.log('ล้างแคชแล้ว'); }
+function clearCache() { ['Config', 'Categories', 'StatusCodes', 'Materials', 'Users', 'Items', 'Requests', 'RequestLines', 'Transactions', 'CountSessions', 'CountLines', 'ItemPhotos', 'Orders', 'OrderLines', 'IssuedItems', 'LaborRates', 'LaborBudget', 'OrderLabor', 'KitSets', 'BulkStock', 'BulkLedger'].forEach(bump_); console.log('ล้างแคชแล้ว'); }
 function rawValues_(name) {
   if (MEMO_[name]) return MEMO_[name];
   const ver = tver_(name), key = 'IT_' + name + '_' + ver;
@@ -1449,6 +1454,7 @@ function orderComplete_(user, p) {
     const lines = table_('OrderLines').rows.filter(l => l.order_no === o.order_no && l.status === 'RESERVED');
     if (!lines.length) throw new Error('ยังไม่มีพัสดุในใบสั่ง');
     if (to === 'CONTRACTOR') needLaborLines_(o.order_no);
+    kitCheckOrder_(o.order_no, lines);   /* 2026-12-19.9 ชุดอุปกรณ์ไม่เกินแบบมาตรฐาน */
     const ts = now_(), issued = [], tx = [];
     lines.forEach(l => {   /* ตรวจก่อนเขียนอะไร */
       if (!l.serial) return;
@@ -2521,14 +2527,297 @@ function laborUndo_(user, p) {
   });
 }
 
+// ===================== ชุดอุปกรณ์ตามมาตรฐาน (แยกตามขนาดเสา) + ยอดพัสดุไม่มีเลขผลิตภัณฑ์ (2026-12-19.9) =====================
+/* prad กำหนด 19/12/2569: เพิ่มมิเตอร์ (หรืออุปกรณ์ที่มีเลขผลิตภัณฑ์) เข้าใบสั่งแล้ว ระบบแนะนำชุดอุปกรณ์ตามขนาดเสา
+ * ผู้ใช้เลือกเอารายการไว้/เอาออก/ลดจำนวนได้ แต่ไม่เกินจำนวนตามแบบมาตรฐาน (BILL OF MATERIAL FOR PEA)
+ * ตัดยอดเมื่อจ่ายงาน (ใบสั่งเป็น ISSUED) แต่ไม่ตัดทันที: รวมตัดยอด/คืนยอดเป็นรอบ ทุก 2 ชม. 08.00-20.00 และ 07.50 ของวันถัดไป
+ * ชีต KitSets = รายการในแต่ละชุด (แก้ไข/เพิ่มชุดในชีตได้) · BulkStock = ยอดคงเหลือ · BulkLedger = ประวัติเพิ่ม/ลดยอด
+ * OrderLines.posted = จำนวนที่ตัดยอดไปแล้วของบรรทัดนั้น (รอบตัดยอดทำให้ posted = qty เมื่อจ่ายแล้ว และ = 0 เมื่อคืนคลัง/ลบ) */
+const KIT_HEADER = ['kit_id', 'kit_name', 'pole', 'phase', 'assembly', 'line_key', 'item_no', 'description', 'material_code', 'stock_key', 'unit', 'q1', 'q2', 'q3', 'q4', 'alt', 'cond', 'active', 'note'];
+const BULK_HEADER = ['stock_key', 'material_code', 'description', 'unit', 'on_hand', 'posted_at', 'updated_at', 'updated_by', 'note'];
+const BULK_LOG_HEADER = ['ts', 'stock_key', 'change', 'balance', 'ref_no', 'line_id', 'kind', 'by', 'note'];
+const KIT_LINE_COLS = ['kit_id', 'stock_key', 'posted'];
+const BULK_SLOTS = ['07:50', '08:00', '10:00', '12:00', '14:00', '16:00', '18:00', '20:00'];
+const KIT_SEED = [
+  ["M1P-8", "มิเตอร์ 1 เฟส 220 V 3-15 A บนเสาคอนกรีต 8 ม. (สายเข้ามิเตอร์ทองแดง)", "8 ม.", "1", "0524 A · SA4-015/37030", "1", 1, "สลักเกลียว M 16x200 มม.", "1-01-011-0202", "1-01-011-0202", "", 1, 1, 1, 1, "1", "", "TRUE", ""],
+  ["M1P-8", "มิเตอร์ 1 เฟส 220 V 3-15 A บนเสาคอนกรีต 8 ม. (สายเข้ามิเตอร์ทองแดง)", "8 ม.", "1", "0524 A · SA4-015/37030", "1-12", 1, "สลักเกลียว M 16x250 มม. สำหรับเสาคอนกรีต 12 ม.", "1-01-011-0203", "1-01-011-0203", "", 1, 1, 1, 1, "1", "POLE12", "TRUE", "ใช้แทนรายการลำดับเดียวกัน เมื่อเป็นเสาคอนกรีต 12 ม."],
+  ["M1P-8", "มิเตอร์ 1 เฟส 220 V 3-15 A บนเสาคอนกรีต 8 ม. (สายเข้ามิเตอร์ทองแดง)", "8 ม.", "1", "0524 A · SA4-015/37030", "2", 2, "สลักเกลียว M 16x250 มม.", "1-01-011-0203", "1-01-011-0203", "", 3, 3, 3, 3, "2", "", "TRUE", ""],
+  ["M1P-8", "มิเตอร์ 1 เฟส 220 V 3-15 A บนเสาคอนกรีต 8 ม. (สายเข้ามิเตอร์ทองแดง)", "8 ม.", "1", "0524 A · SA4-015/37030", "2-12", 2, "สลักเกลียว M 16x300 มม. สำหรับเสาคอนกรีต 12 ม.", "1-01-011-0204", "1-01-011-0204", "", 3, 3, 3, 3, "2", "POLE12", "TRUE", "ใช้แทนรายการลำดับเดียวกัน เมื่อเป็นเสาคอนกรีต 12 ม."],
+  ["M1P-8", "มิเตอร์ 1 เฟส 220 V 3-15 A บนเสาคอนกรีต 8 ม. (สายเข้ามิเตอร์ทองแดง)", "8 ม.", "1", "0524 A · SA4-015/37030", "3", 3, "แหวนสี่เหลี่ยมแบน 52x52x4.5 มม. รู Ø 18 มม. มอก. 258", "1-01-018-0100", "1-01-018-0100", "", 8, 8, 8, 8, "", "", "TRUE", ""],
+  ["M1P-8", "มิเตอร์ 1 เฟส 220 V 3-15 A บนเสาคอนกรีต 8 ม. (สายเข้ามิเตอร์ทองแดง)", "8 ม.", "1", "0524 A · SA4-015/37030", "4", 4, "คอนเนคเตอร์ชนิดบีบ แบบ H ขนาดตามต้องการ", "1-02-032-0004", "1-02-032-0004", "", 2, 4, 6, 8, "", "", "TRUE", ""],
+  ["M1P-8", "มิเตอร์ 1 เฟส 220 V 3-15 A บนเสาคอนกรีต 8 ม. (สายเข้ามิเตอร์ทองแดง)", "8 ม.", "1", "0524 A · SA4-015/37030", "5", 5, "PVC เทป กว้าง 19 มม. (ใช้ความยาว 2 ม. ต่อ 1 จุด) มอก. 386", "1-02-018-0001", "1-02-018-0001", "ม.", 4, 8, 12, 16, "", "", "TRUE", "แบบกำหนด 2 ม. ต่อ 1 จุด ไม่ระบุจำนวน: คิดจุดต่อเท่าจำนวนคอนเนคเตอร์ H"],
+  ["M1P-8", "มิเตอร์ 1 เฟส 220 V 3-15 A บนเสาคอนกรีต 8 ม. (สายเข้ามิเตอร์ทองแดง)", "8 ม.", "1", "0524 A · SA4-015/37030", "6-10", 6, "สายทองแดงหุ้มฉนวนเข้ามิเตอร์แรงต่ำ 600 V, 2x10 ต.มม.", "1-02-008-0501", "1-02-008-0501", "ม.", 5.5, 11, 16, 21, "", "", "TRUE", "ใช้สาย 2x10 ต.มม. (prad 19/12/2569: ไม่ใช้สาย 2x6 แล้ว)"],
+  ["M1P-8", "มิเตอร์ 1 เฟส 220 V 3-15 A บนเสาคอนกรีต 8 ม. (สายเข้ามิเตอร์ทองแดง)", "8 ม.", "1", "0524 A · SA4-015/37030", "8", 8, "แป้นไม้รองรับมิเตอร์ใสแล้ว ขนาด 60x20x2 ซม.", "1-06-010-0001", "1-06-010-0001", "", 1, 1, 0, 0, "", "", "TRUE", ""],
+  ["M1P-8", "มิเตอร์ 1 เฟส 220 V 3-15 A บนเสาคอนกรีต 8 ม. (สายเข้ามิเตอร์ทองแดง)", "8 ม.", "1", "0524 A · SA4-015/37030", "9", 9, "แป้นไม้รองรับมิเตอร์ใสแล้ว ขนาด 120x20x2 ซม.", "1-06-010-0002", "1-06-010-0002", "", 0, 0, 1, 1, "", "", "TRUE", ""],
+  ["M1P-8", "มิเตอร์ 1 เฟส 220 V 3-15 A บนเสาคอนกรีต 8 ม. (สายเข้ามิเตอร์ทองแดง)", "8 ม.", "1", "0524 A · SA4-015/37030", "10", 10, "แป้นไม้สำหรับยึดสายเข้า และออกจากมิเตอร์ ใสแล้ว ขนาด 20x20x2 ซม.", "1-06-010-0000", "1-06-010-0000", "", 2, 2, 2, 2, "", "", "TRUE", ""],
+  ["M1P-8", "มิเตอร์ 1 เฟส 220 V 3-15 A บนเสาคอนกรีต 8 ม. (สายเข้ามิเตอร์ทองแดง)", "8 ม.", "1", "0524 A · SA4-015/37030", "11", 11, "หมายเลขผู้ใช้ไฟ (ดูตัวอย่างข้างล่าง)", "", "NC-CUSTNO", "", 1, 2, 3, 4, "", "", "TRUE", ""],
+  ["M1P-8", "มิเตอร์ 1 เฟส 220 V 3-15 A บนเสาคอนกรีต 8 ม. (สายเข้ามิเตอร์ทองแดง)", "8 ม.", "1", "0524 A · SA4-015/37030", "12", 12, "เข็มขัดรัดสาย (ทำด้วยลวดอะลูมิเนียมแบน 1x10 มม.) ช่วงระยะ 50 ซม.", "1-02-020-0000", "1-02-020-0000", "ม.", 2, 3, 5, 5, "", "", "TRUE", ""],
+  ["M1P-8", "มิเตอร์ 1 เฟส 220 V 3-15 A บนเสาคอนกรีต 8 ม. (สายเข้ามิเตอร์ทองแดง)", "8 ม.", "1", "0524 A · SA4-015/37030", "13", 13, "ตะปูเกลียวชุบโครเมียม ขนาด 15-20 มม.", "", "NC-SCREW-15", "", 3, 6, 9, 12, "", "", "TRUE", ""],
+  ["M1P-8", "มิเตอร์ 1 เฟส 220 V 3-15 A บนเสาคอนกรีต 8 ม. (สายเข้ามิเตอร์ทองแดง)", "8 ม.", "1", "0524 A · SA4-015/37030", "14", 14, "ตะปูหัวกลมแบน ยาว 15-20 มม. Ø 1 มม. มอก. 113", "", "NC-NAIL-15", "", 24, 24, 40, 40, "", "", "TRUE", ""],
+  ["M1P-9", "มิเตอร์ 1 เฟส 220 V 3-15 A บนเสาคอนกรีต 9 ม. (สายเข้ามิเตอร์ทองแดง)", "9 ม.", "1", "0525 A · SA4-015/37033", "1", 1, "สลักเกลียว M 16x200 มม.", "1-01-011-0202", "1-01-011-0202", "", 1, 1, 1, 1, "1", "", "TRUE", ""],
+  ["M1P-9", "มิเตอร์ 1 เฟส 220 V 3-15 A บนเสาคอนกรีต 9 ม. (สายเข้ามิเตอร์ทองแดง)", "9 ม.", "1", "0525 A · SA4-015/37033", "1-12", 1, "สลักเกลียว M 16x250 มม. สำหรับเสาคอนกรีต 12 ม.", "1-01-011-0203", "1-01-011-0203", "", 1, 1, 1, 1, "1", "POLE12", "TRUE", "ใช้แทนรายการลำดับเดียวกัน เมื่อเป็นเสาคอนกรีต 12 ม."],
+  ["M1P-9", "มิเตอร์ 1 เฟส 220 V 3-15 A บนเสาคอนกรีต 9 ม. (สายเข้ามิเตอร์ทองแดง)", "9 ม.", "1", "0525 A · SA4-015/37033", "2", 2, "สลักเกลียว M 16x250 มม.", "1-01-011-0203", "1-01-011-0203", "", 3, 3, 3, 3, "2", "", "TRUE", ""],
+  ["M1P-9", "มิเตอร์ 1 เฟส 220 V 3-15 A บนเสาคอนกรีต 9 ม. (สายเข้ามิเตอร์ทองแดง)", "9 ม.", "1", "0525 A · SA4-015/37033", "2-12", 2, "สลักเกลียว M 16x300 มม. สำหรับเสาคอนกรีต 12 ม.", "1-01-011-0204", "1-01-011-0204", "", 3, 3, 3, 3, "2", "POLE12", "TRUE", "ใช้แทนรายการลำดับเดียวกัน เมื่อเป็นเสาคอนกรีต 12 ม."],
+  ["M1P-9", "มิเตอร์ 1 เฟส 220 V 3-15 A บนเสาคอนกรีต 9 ม. (สายเข้ามิเตอร์ทองแดง)", "9 ม.", "1", "0525 A · SA4-015/37033", "3", 3, "แหวนสี่เหลี่ยมแบน 52x52x4.5 มม. รู Ø 18 มม. มอก. 258", "1-01-018-0100", "1-01-018-0100", "", 8, 8, 8, 8, "", "", "TRUE", ""],
+  ["M1P-9", "มิเตอร์ 1 เฟส 220 V 3-15 A บนเสาคอนกรีต 9 ม. (สายเข้ามิเตอร์ทองแดง)", "9 ม.", "1", "0525 A · SA4-015/37033", "4", 4, "คอนเนคเตอร์ชนิดบีบ แบบ H ขนาดตามต้องการ", "1-02-032-0004", "1-02-032-0004", "", 2, 4, 6, 8, "", "", "TRUE", ""],
+  ["M1P-9", "มิเตอร์ 1 เฟส 220 V 3-15 A บนเสาคอนกรีต 9 ม. (สายเข้ามิเตอร์ทองแดง)", "9 ม.", "1", "0525 A · SA4-015/37033", "5", 5, "PVC เทป กว้าง 19 มม. (ใช้ความยาว 2 ม. ต่อ 1 จุด) มอก. 386", "1-02-018-0001", "1-02-018-0001", "ม.", 4, 8, 12, 16, "", "", "TRUE", "แบบกำหนด 2 ม. ต่อ 1 จุด ไม่ระบุจำนวน: คิดจุดต่อเท่าจำนวนคอนเนคเตอร์ H"],
+  ["M1P-9", "มิเตอร์ 1 เฟส 220 V 3-15 A บนเสาคอนกรีต 9 ม. (สายเข้ามิเตอร์ทองแดง)", "9 ม.", "1", "0525 A · SA4-015/37033", "6-10", 6, "สายทองแดงหุ้มฉนวนเข้ามิเตอร์แรงต่ำ 600 V, 2x10 ต.มม.", "1-02-008-0501", "1-02-008-0501", "ม.", 6.5, 13, 19, 25, "", "", "TRUE", "ใช้สาย 2x10 ต.มม. (prad 19/12/2569: ไม่ใช้สาย 2x6 แล้ว)"],
+  ["M1P-9", "มิเตอร์ 1 เฟส 220 V 3-15 A บนเสาคอนกรีต 9 ม. (สายเข้ามิเตอร์ทองแดง)", "9 ม.", "1", "0525 A · SA4-015/37033", "8", 8, "แป้นไม้รองรับมิเตอร์ใสแล้ว ขนาด 60x20x2 ซม.", "1-06-010-0001", "1-06-010-0001", "", 1, 1, 0, 0, "", "", "TRUE", ""],
+  ["M1P-9", "มิเตอร์ 1 เฟส 220 V 3-15 A บนเสาคอนกรีต 9 ม. (สายเข้ามิเตอร์ทองแดง)", "9 ม.", "1", "0525 A · SA4-015/37033", "9", 9, "แป้นไม้รองรับมิเตอร์ใสแล้ว ขนาด 120x20x2 ซม.", "1-06-010-0002", "1-06-010-0002", "", 0, 0, 1, 1, "", "", "TRUE", ""],
+  ["M1P-9", "มิเตอร์ 1 เฟส 220 V 3-15 A บนเสาคอนกรีต 9 ม. (สายเข้ามิเตอร์ทองแดง)", "9 ม.", "1", "0525 A · SA4-015/37033", "10", 10, "แป้นไม้สำหรับยึดสายเข้า และออกจากมิเตอร์ ใสแล้ว ขนาด 20x20x2 ซม.", "1-06-010-0000", "1-06-010-0000", "", 2, 2, 2, 2, "", "", "TRUE", ""],
+  ["M1P-9", "มิเตอร์ 1 เฟส 220 V 3-15 A บนเสาคอนกรีต 9 ม. (สายเข้ามิเตอร์ทองแดง)", "9 ม.", "1", "0525 A · SA4-015/37033", "11", 11, "หมายเลขผู้ใช้ไฟ (ดูตัวอย่างข้างล่าง)", "", "NC-CUSTNO", "", 1, 2, 3, 4, "", "", "TRUE", ""],
+  ["M1P-9", "มิเตอร์ 1 เฟส 220 V 3-15 A บนเสาคอนกรีต 9 ม. (สายเข้ามิเตอร์ทองแดง)", "9 ม.", "1", "0525 A · SA4-015/37033", "12", 12, "เข็มขัดรัดสาย (ทำด้วยลวดอะลูมิเนียมแบน 1x10 มม.) ช่วงระยะ 50 ซม.", "1-02-020-0000", "1-02-020-0000", "ม.", 2, 3, 5, 5, "", "", "TRUE", ""],
+  ["M1P-9", "มิเตอร์ 1 เฟส 220 V 3-15 A บนเสาคอนกรีต 9 ม. (สายเข้ามิเตอร์ทองแดง)", "9 ม.", "1", "0525 A · SA4-015/37033", "13", 13, "ตะปูเกลียวชุบโครเมียม ขนาด 15-20 มม.", "", "NC-SCREW-15", "", 3, 6, 9, 12, "", "", "TRUE", ""],
+  ["M1P-9", "มิเตอร์ 1 เฟส 220 V 3-15 A บนเสาคอนกรีต 9 ม. (สายเข้ามิเตอร์ทองแดง)", "9 ม.", "1", "0525 A · SA4-015/37033", "14", 14, "ตะปูหัวกลมแบน ยาว 15-20 มม. Ø 1 มม. มอก. 113", "", "NC-NAIL-15", "", 24, 24, 40, 40, "", "", "TRUE", ""],
+];
+
+/* 2026-12-19.10 prad อัปเดต BOM เป็นรหัสพัสดุ SAP (1-xx-xxx-xxxx): แปลงรหัสเดิมในชีตที่สร้างไปแล้ว (ครั้งเดียว) ยอดคงเหลือ/ประวัติตามไปด้วย */
+const KIT_CODE_MAP = { '01110202': '1-01-011-0202', '01110203': '1-01-011-0203', '01110204': '1-01-011-0204', '01180100': '1-01-018-0100', '02320002-6': '1-02-032-0004',
+  '02180001': '1-02-018-0001', '02080500': '1-02-008-0500', '02080501': '1-02-008-0501', '02200000': '1-02-020-0000',
+  'NC-PLATE-60': '1-06-010-0001', 'NC-PLATE-120': '1-06-010-0002', 'NC-PLATE-20': '1-06-010-0000' };
+function kitMigrateCodes_() {
+  const props = PropertiesService.getScriptProperties();
+  if (props.getProperty('KIT_CODES_V2')) return;
+  withLock_(() => {
+    ['KitSets', 'BulkStock', 'OrderLines', 'BulkLedger'].forEach(bump_);
+    table_('KitSets').rows.forEach(r => {
+      const nk = KIT_CODE_MAP[r.stock_key]; if (!nk) return;
+      update_('KitSets', r._row, { stock_key: nk, material_code: nk });
+    });
+    const have = {}; table_('BulkStock').rows.forEach(r => { have[r.stock_key] = r; });
+    table_('BulkStock').rows.forEach(r => {
+      const nk = KIT_CODE_MAP[r.stock_key]; if (!nk) return;
+      const dst = have[nk];
+      if (dst && dst !== r) {   /* มีแถวรหัสใหม่อยู่แล้ว: รวมยอดแล้วปิดแถวเดิม */
+        if (String(r.on_hand).trim() !== '') update_('BulkStock', dst._row, { on_hand: kitRound_(kitNum_(dst.on_hand) + kitNum_(r.on_hand)) });
+        update_('BulkStock', r._row, { stock_key: 'OLD-' + r.stock_key, on_hand: '', note: 'รวมเข้ารหัส ' + nk });
+      } else update_('BulkStock', r._row, { stock_key: nk, material_code: nk });
+    });
+    table_('OrderLines').rows.forEach(l => { const nk = KIT_CODE_MAP[l.stock_key]; if (nk) update_('OrderLines', l._row, { stock_key: nk, material_code: nk }); });
+    table_('BulkLedger').rows.forEach(g => { const nk = KIT_CODE_MAP[g.stock_key]; if (nk) update_('BulkLedger', g._row, { stock_key: nk }); });
+    props.setProperty('KIT_CODES_V2', now_());
+  });
+}
+/* 2026-12-19.11 prad: ไม่ใช้สาย 2x6 แล้ว ซ่อนรายการนี้ในชีตที่สร้างไปแล้ว และให้สาย 2x10 ใช้ทุกขนาดมิเตอร์ (ครั้งเดียว) */
+function kitDrop2x6_() {
+  const props = PropertiesService.getScriptProperties();
+  if (props.getProperty('KIT_NO_2X6')) return;
+  withLock_(() => {
+    bump_('KitSets');
+    table_('KitSets').rows.forEach(r => {
+      if (r.line_key === '6-6' && String(r.active).toUpperCase() !== 'FALSE') update_('KitSets', r._row, { active: 'FALSE', note: 'ไม่ใช้สาย 2x6 แล้ว' });
+      if (r.line_key === '6-10' && (r.cond || r.alt)) update_('KitSets', r._row, { cond: '', alt: '' });
+    });
+    props.setProperty('KIT_NO_2X6', now_());
+  });
+}
+function kitReady_() {
+  if (MEMO_.kitOk) return; MEMO_.kitOk = 1;
+  ensureOrderSheets_();
+  ensureHeaders_('OrderLines', KIT_LINE_COLS);
+  ensureSheet_('KitSets', KIT_HEADER); ensureSheet_('BulkStock', BULK_HEADER); ensureSheet_('BulkLedger', BULK_LOG_HEADER);
+  if (table_('KitSets').rows.length) { kitMigrateCodes_(); kitDrop2x6_(); } else { PropertiesService.getScriptProperties().setProperty('KIT_CODES_V2', now_()); PropertiesService.getScriptProperties().setProperty('KIT_NO_2X6', now_()); }
+  if (!table_('KitSets').rows.length) withLock_(() => {
+    bump_('KitSets');
+    if (table_('KitSets').rows.length) return;
+    appendMany_('KitSets', KIT_SEED.map(r => { const o = {}; KIT_HEADER.forEach((k, i) => { o[k] = r[i]; }); return o; }));
+  });
+  const have = {}; table_('BulkStock').rows.forEach(r => { have[r.stock_key] = 1; });
+  const add = [];
+  table_('KitSets').rows.slice().sort((a, b) => (a.cond === 'POLE12') - (b.cond === 'POLE12')).forEach(r => {   /* ชื่อจากรายการปกติก่อนรายการเสา 12 ม. */ if (r.stock_key && !have[r.stock_key]) { have[r.stock_key] = 1; add.push({ stock_key: r.stock_key, material_code: r.material_code, description: r.description, unit: r.unit, on_hand: '', note: 'เพิ่มจากชุดอุปกรณ์ ' + r.kit_id }); } });
+  if (add.length) withLock_(() => appendMany_('BulkStock', add));
+}
+const kitNum_ = v => { const n = Number(String(v == null ? '' : v).replace(/,/g, '')); return isFinite(n) && String(v).trim() !== '' && String(v).trim() !== '-' ? n : 0; };
+const kitRound_ = n => Math.round(n * 100) / 100;
+/** จำนวนสูงสุดตามแบบ สำหรับมิเตอร์ n เครื่อง (แบบให้ 1-4 เครื่อง เกิน 4 = คิดเป็นชุดละ 4 เครื่องบวกเศษ) */
+function kitCap_(r, n) {
+  const q = [r.q1, r.q2, r.q3, r.q4].map(kitNum_);
+  n = Math.max(1, n | 0);
+  if (n <= 4) return q[n - 1];
+  return kitRound_(q[3] * Math.floor(n / 4) + (n % 4 ? q[n % 4 - 1] : 0));
+}
+/** มิเตอร์ในใบสั่ง: จำนวนเครื่อง เฟส และขนาดกระแส (ตัวเลขแรก เช่น 5(15)A = 5) ของเครื่องแรก */
+function kitMeters_(lines) {
+  const ser = lines.filter(l => l.serial), m = ser.filter(l => l.category === 'METER');
+  const d = String((m[0] || ser[0] || {}).description || '').toUpperCase();
+  const ph = d.match(/(?:^|[^0-9])([13])\s*P(?![A-Z])/), amp = d.match(/(\d+)\s*\(\s*\d+\s*\)\s*A/) || d.match(/(\d+)\s*A\b/);
+  return { n: m.length || (ser.length ? 1 : 0), meters: m.length, any: ser.length, phase: ph ? ph[1] : '', amp: amp ? +amp[1] : 0 };
+}
+function kitOn_(r, mt) {
+  if (r.cond === 'POLE12') return false;
+  if (r.cond === 'AMP_LE5') return !mt.amp || mt.amp <= 5;
+  if (r.cond === 'AMP_GT5') return mt.amp > 5;
+  return true;
+}
+function kitSets_() {
+  const kits = {}, order = [];
+  table_('KitSets').rows.filter(r => String(r.active).toUpperCase() !== 'FALSE').forEach(r => {
+    if (!kits[r.kit_id]) { kits[r.kit_id] = { kit_id: r.kit_id, kit_name: r.kit_name, pole: r.pole, phase: r.phase, assembly: r.assembly, rows: [] }; order.push(r.kit_id); }
+    kits[r.kit_id].rows.push(r);
+  });
+  return order.map(k => kits[k]);
+}
+function orderLinesAct_(no) { return table_('OrderLines').rows.filter(l => l.order_no === no && l.status !== 'REMOVED' && l.status !== 'RETURNED'); }
+/** รอตัดยอด (+ = จะลดยอด, - = จะคืนยอด) ต่อ stock_key */
+function bulkPending_() {
+  const pend = {};
+  table_('OrderLines').rows.forEach(l => {
+    if (!l.stock_key) return;
+    const d = kitRound_((l.status === 'ISSUED' ? kitNum_(l.qty) : 0) - kitNum_(l.posted));
+    if (d) pend[l.stock_key] = kitRound_((pend[l.stock_key] || 0) + d);
+  });
+  return pend;
+}
+function bulkStockMap_() {
+  const pend = bulkPending_(), m = {};
+  table_('BulkStock').rows.forEach(r => {
+    const has = String(r.on_hand).trim() !== '', p = pend[r.stock_key] || 0, oh = kitNum_(r.on_hand);
+    m[r.stock_key] = { on_hand: has ? oh : '', pending: p, est: has ? kitRound_(oh - p) : '', posted_at: r.posted_at };
+  });
+  return m;
+}
+/** ชุดอุปกรณ์ที่แนะนำสำหรับใบสั่ง (+ จำนวนสูงสุดตามจำนวนมิเตอร์ในใบสั่ง + ยอดคงเหลือ) */
+function kitOptions_(user, p) {
+  kitReady_();
+  const o = order_(p.order_no), lines = orderLinesAct_(o.order_no), mt = kitMeters_(lines), st = bulkStockMap_();
+  let curKit = ''; lines.filter(l => l.kit_id).forEach(l => { curKit = l.kit_id; });
+  const qty = {}; lines.filter(l => l.kit_id).forEach(l => { const k = String(l.note || '').match(/KIT:[^:]+:([^ |]+)/); if (k) qty[k[1]] = kitRound_((qty[k[1]] || 0) + kitNum_(l.qty)); });
+  const all = kitSets_().map(k => ({
+    kit_id: k.kit_id, kit_name: k.kit_name, pole: k.pole, phase: k.phase, assembly: k.assembly,
+    lines: k.rows.map(r => ({ key: r.line_key, item_no: r.item_no, description: r.description, material_code: r.material_code, stock_key: r.stock_key, unit: r.unit,
+      cap: kitCap_(r, mt.n), on: kitOn_(r, mt), alt: r.alt, cond: r.cond, note: r.note, stock: st[r.stock_key] || null }))
+  }));
+  const fit = all.filter(k => !mt.phase || String(k.phase) === mt.phase);
+  return { meters: mt, kits: fit.length ? fit : all, phaseMatch: fit.length > 0, current: curKit ? { kit_id: curKit, qty: qty } : null,
+    canEdit: o.status === ORDER_ST.WAITING, postedAt: PropertiesService.getScriptProperties().getProperty('BULK_POST_TS') || '', nextPost: nextBulkSlot_() };
+}
+/** ตรวจจำนวนต่อชุด: ไม่ติดลบ ไม่เกินจำนวนตามแบบ และรายการที่ใช้แทนกันได้ (alt เดียวกัน) รวมกันไม่เกินค่าสูงสุดของกลุ่ม */
+function kitCheckQty_(kit, want, n) {
+  const byAlt = {};
+  kit.rows.forEach(r => {
+    const q = kitNum_(want[r.line_key]); if (!q) return;
+    const cap = kitCap_(r, n);
+    if (q < 0) throw new Error('จำนวน ' + r.description + ' ไม่ถูกต้อง');
+    if (q > cap + 1e-9) throw new Error(r.description + ' ใส่ได้ไม่เกิน ' + cap + (r.unit ? ' ' + r.unit : '') + ' ตามแบบมาตรฐาน (มิเตอร์ ' + n + ' เครื่อง)');
+    if (r.alt) { const g = byAlt[r.alt] || (byAlt[r.alt] = { q: 0, cap: 0, name: r.description }); g.q += q; g.cap = Math.max(g.cap, cap); }
+  });
+  Object.keys(byAlt).forEach(a => { const g = byAlt[a]; if (g.q > g.cap + 1e-9) throw new Error('ลำดับที่ ' + a + ' ใช้แทนกันได้ รวมกันได้ไม่เกิน ' + g.cap + ' ตามแบบมาตรฐาน'); });
+}
+/** เลือกชุดอุปกรณ์ให้ใบสั่ง: แทนที่รายการชุดเดิมทั้งหมด (ส่งรายการว่าง = ไม่ใช้ชุด) */
+function orderSetKit_(user, p) {
+  kitReady_();
+  return withLock_(() => {
+    const o = order_(p.order_no);
+    if (o.status !== ORDER_ST.WAITING) throw new Error('ใบสั่งนี้ไม่ได้อยู่ในสถานะรอจ่ายของ');
+    const lines = orderLinesAct_(o.order_no), mt = kitMeters_(lines);
+    const want = {}; (p.lines || []).forEach(l => { want[String(l.key)] = kitNum_(l.qty); });
+    const any = Object.keys(want).some(k => want[k] > 0);
+    let kit = null;
+    if (any) {
+      if (!mt.any) throw new Error('เพิ่มมิเตอร์หรืออุปกรณ์ที่มีเลขผลิตภัณฑ์ก่อน แล้วจึงเลือกชุดอุปกรณ์');
+      kit = kitSets_().find(k => k.kit_id === p.kit_id);
+      if (!kit) throw new Error('ไม่พบชุดอุปกรณ์ ' + p.kit_id);
+      kitCheckQty_(kit, want, mt.n);
+    }
+    const ts = now_();
+    lines.filter(l => l.kit_id && l.status === 'RESERVED').forEach(l => update_('OrderLines', l._row, { status: 'REMOVED', note: (l.note ? l.note + ' | ' : '') + 'เปลี่ยนชุดอุปกรณ์ ' + ts + ' โดย ' + user.name }));
+    if (kit) {
+      const n0 = table_('OrderLines').rows.filter(l => l.order_no === o.order_no).length;
+      const add = kit.rows.filter(r => kitNum_(want[r.line_key]) > 0).map((r, i) => ({ order_no: o.order_no, line_id: 'L' + (n0 + i + 1), serial: '', material_code: r.material_code,
+        description: r.description, category: 'KIT', qty: kitNum_(want[r.line_key]), status: 'RESERVED', added_at: ts, added_by: user.name,
+        note: 'KIT:' + kit.kit_id + ':' + r.line_key + (r.unit ? ' ' + r.unit : ''), kit_id: kit.kit_id, stock_key: r.stock_key, posted: 0 }));
+      appendMany_('OrderLines', add);
+    }
+    crAutoAck_(user, o.order_no);
+    const r = { kit_id: kit ? kit.kit_id : '', lines: kit ? kit.rows.filter(x => kitNum_(want[x.line_key]) > 0).length : 0 };
+    if (p.detail) r.detail = getOrder_(user, p);
+    return r;
+  });
+}
+/** ก่อนจ่ายของ: จำนวนชุดอุปกรณ์ยังไม่เกินแบบ (เช่น ลบมิเตอร์ออกหลังเลือกชุด) */
+function kitCheckOrder_(no, lines) {
+  const kl = lines.filter(l => l.kit_id);
+  if (!kl.length) return;
+  kitReady_();
+  const mt = kitMeters_(lines), kit = kitSets_().find(k => k.kit_id === kl[0].kit_id);
+  if (!kit) return;
+  if (!mt.any) throw new Error('ใบสั่งมีชุดอุปกรณ์แต่ไม่มีมิเตอร์ กรุณาเพิ่มมิเตอร์ หรือเอาชุดอุปกรณ์ออก');
+  const want = {}; kl.forEach(l => { const k = String(l.note || '').match(/KIT:[^:]+:([^ |]+)/); if (k) want[k[1]] = kitRound_((want[k[1]] || 0) + kitNum_(l.qty)); });
+  try { kitCheckQty_(kit, want, mt.n); } catch (e) { throw new Error('ชุดอุปกรณ์เกินจำนวนตามแบบ (' + e.message + ') กรุณากด "แก้ไขชุดอุปกรณ์"'); }
+}
+/** รอบตัดยอด: posted ของทุกบรรทัดให้ตรงกับสถานะล่าสุด แล้วปรับยอดคงเหลือครั้งเดียวต่อรายการ */
+function bulkPost_(by) {
+  kitReady_();
+  return withLock_(() => {
+    bump_('OrderLines'); bump_('BulkStock');
+    const ts = now_(), sum = {}, logs = [], lineUp = [];
+    table_('OrderLines').rows.forEach(l => {
+      if (!l.stock_key) return;
+      const target = l.status === 'ISSUED' ? kitNum_(l.qty) : 0, d = kitRound_(target - kitNum_(l.posted));
+      if (!d) return;
+      sum[l.stock_key] = kitRound_((sum[l.stock_key] || 0) + d);
+      lineUp.push({ row: l._row, posted: target });
+      logs.push({ ts: ts, stock_key: l.stock_key, change: -d, ref_no: l.order_no, line_id: l.line_id, kind: d > 0 ? 'ISSUE' : 'RETURN', by: by, note: l.description });
+    });
+    const stock = {}; table_('BulkStock').rows.forEach(r => { stock[r.stock_key] = r; });
+    const bal = {};
+    Object.keys(sum).forEach(k => {
+      let r = stock[k];
+      if (!r) { append_('BulkStock', { stock_key: k, description: k, on_hand: '', note: 'สร้างจากรอบตัดยอด' }); r = findRow_('BulkStock', 'stock_key', k); }
+      const nb = kitRound_(kitNum_(r.on_hand) - sum[k]); bal[k] = nb;
+      update_('BulkStock', r._row, { on_hand: nb, posted_at: ts });
+    });
+    lineUp.forEach(u => update_('OrderLines', u.row, { posted: u.posted }));
+    logs.forEach(g => { g.balance = bal[g.stock_key]; });
+    appendMany_('BulkLedger', logs);
+    PropertiesService.getScriptProperties().setProperty('BULK_POST_TS', ts);
+    return { at: ts, lines: lineUp.length, items: Object.keys(sum).length };
+  });
+}
+function nextBulkSlot_(now) {
+  now = now || new Date();
+  const day = Utilities.formatDate(now, TZ, 'yyyy-MM-dd');
+  const nx = BULK_SLOTS.map(t => slotDate_(day, t)).find(d => d > now)
+    || slotDate_(Utilities.formatDate(new Date(now.getTime() + 86400000), TZ, 'yyyy-MM-dd'), BULK_SLOTS[0]);
+  return Utilities.formatDate(nx, TZ, 'yyyy-MM-dd HH:mm:ss');
+}
+/** หน้า "พัสดุไม่มีเลขผลิตภัณฑ์": ยอดตามรอบล่าสุด รอตัด และคงเหลือโดยประมาณ */
+function bulkList_(user, p) {
+  kitReady_();
+  const st = bulkStockMap_(), used = {};
+  table_('KitSets').rows.filter(r => String(r.active).toUpperCase() !== 'FALSE').forEach(r => { (used[r.stock_key] = used[r.stock_key] || []).indexOf(r.pole) < 0 && used[r.stock_key].push(r.pole); });
+  return { rows: table_('BulkStock').rows.map(r => Object.assign(stripRow_(r), st[r.stock_key] || {}, { kits: (used[r.stock_key] || []).join(', ') })).filter(r => used[r.stock_key] || kitNum_(r.on_hand) || r.pending),   /* ซ่อนรายการที่ไม่อยู่ในชุดที่ใช้งานและไม่มียอด (เช่น สาย 2x6) */
+    canEdit: [ROLE.ISSUER, ROLE.APPROVER].indexOf(user.role) >= 0, canPost: user.role === ROLE.APPROVER,
+    postedAt: PropertiesService.getScriptProperties().getProperty('BULK_POST_TS') || '', nextPost: nextBulkSlot_(), slots: BULK_SLOTS,
+    log: table_('BulkLedger').rows.slice(-50).reverse().map(stripRow_) };
+}
+/** รับเข้า (+) หรือ ตั้งยอดจากการตรวจนับ: ปรับยอดทันที (ไม่รอรอบ) */
+function bulkAdjust_(user, p) {
+  need_(user, [ROLE.ISSUER, ROLE.APPROVER]);
+  kitReady_();
+  const q = Number(p.qty);
+  if (!isFinite(q) || String(p.qty).trim() === '' || (p.mode === 'RECEIVE' && q <= 0) || q < 0) throw new Error('กรุณาระบุจำนวนให้ถูกต้อง');
+  return withLock_(() => {
+    bump_('BulkStock');
+    const r = findRow_('BulkStock', 'stock_key', p.stock_key);
+    if (!r) throw new Error('ไม่พบรายการ ' + p.stock_key);
+    const ts = now_(), old = kitNum_(r.on_hand), nb = p.mode === 'COUNT' ? kitRound_(q) : kitRound_(old + q);
+    update_('BulkStock', r._row, { on_hand: nb, updated_at: ts, updated_by: user.name });
+    append_('BulkLedger', { ts: ts, stock_key: r.stock_key, change: kitRound_(nb - old), balance: nb, ref_no: '', line_id: '', kind: p.mode === 'COUNT' ? 'COUNT' : 'RECEIVE', by: user.name, note: clean_(p.note) });
+    return { on_hand: nb };
+  });
+}
+function bulkPostNow_(user) { need_(user, [ROLE.APPROVER]); return bulkPost_(user.name); }
+
 return {
   run: run_,
   /** บทบาทในระบบพัสดุ (ไม่สร้างแถวใหม่) null = ไม่มีเมนูพัสดุ */
   roleOf: w => { const u = invUserOf_(w, false); return u ? u.role : null; },
   cr: { create: crCreate_, update: crUpdate_, list: crList_, get: crGet_, cancel: crCancel_, ack: crAck_, counts: crCounts_ },
   wo: { damaged: woDamaged_ },
+  bulk: { post: bulkPost_ },
   onEdit: e => bump_(e.range.getSheet().getName()),
   clearCache: clearCache,
-  setup: () => { ensureOrderSheets_(); ensureCtSplit_(); laborReady_(); return { items: sh_('Items').getLastRow() - 1, users: table_('Users').rows.length }; }
+  setup: () => { ensureOrderSheets_(); ensureCtSplit_(); laborReady_(); kitReady_(); return { items: sh_('Items').getLastRow() - 1, users: table_('Users').rows.length }; }
 };
 }

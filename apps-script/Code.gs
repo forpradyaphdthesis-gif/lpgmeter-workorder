@@ -439,7 +439,7 @@ function onEdit(e) { try { bump_(e.range.getSheet().getName()); } catch (err) {}
 /* ===== เวอร์ชันข้อมูลรวม (2026-12-19.3): หน้าเว็บถามเป็นรอบ ๆ ว่ามีข้อมูลใหม่หรือไม่ (คำสั่ง sync)
  * อ่านแค่เลขเวอร์ชันจาก CacheService ครั้งเดียว ไม่เปิดชีต จึงเร็วมาก
  * เลขเปลี่ยนเมื่อมีการเขียน/แก้ชีตใดก็ตามของระบบงาน หรือชีตใบสั่ง/พัสดุของระบบเบิกจ่ายพัสดุ */
-const INV_VER_SHEETS = ['Orders', 'OrderLines', 'IssuedItems', 'Items', 'Users', 'LaborRates', 'LaborBudget', 'OrderLabor'];
+const INV_VER_SHEETS = ['Orders', 'OrderLines', 'IssuedItems', 'Items', 'Users', 'LaborRates', 'LaborBudget', 'OrderLabor', 'BulkStock'];
 function dataVer_() {
   try {
     const keys = Object.keys(SHEETS).filter(n => n !== 'AuthLog').map(n => 'TV_' + n).concat(INV_VER_SHEETS.map(n => 'ITV_' + n), INV_VER_SHEETS.map(n => 'ITW_' + n));
@@ -926,7 +926,7 @@ function confirmEmail_(user, p) {
 }
 
 // ===================== ข้อมูลเริ่มต้นของหน้าเว็บ =====================
-const APP_VERSION = '2026-12-19.8';
+const APP_VERSION = '2026-12-19.11';
 function bootstrap_(user) {
   const staff = table_('Staff').rows.filter(s => String(s.active).toUpperCase() !== 'FALSE').map(strip_);
   const vehicles = table_('Vehicles').rows.filter(v => String(v.active).toUpperCase() !== 'FALSE').map(strip_);
@@ -2485,6 +2485,15 @@ function installInventoryTriggers() {
   ScriptApp.newTrigger('invOnEdit').forSpreadsheet(invId_()).onEdit().create();
   console.log('ตั้งตัวล้างแคชเมื่อแก้ไฟล์พัสดุแล้ว');
   console.log('ฐานข้อมูลพัสดุ: ' + JSON.stringify(inv_().setup()));
+}
+/** 2026-12-19.9 รอบตัดยอดพัสดุไม่มีเลขผลิตภัณฑ์ (ชุดอุปกรณ์): ทุก 2 ชม. 08.00-20.00 และ 07.50 (ติดตั้งด้วย installBulkStockTriggers) */
+function bulkStockJob() { try { console.log('ตัดยอดพัสดุ: ' + JSON.stringify(inv_().bulk.post('ระบบอัตโนมัติ'))); } catch (e) { console.error('ตัดยอดพัสดุ: ' + e); throw e; } }
+/** รันครั้งเดียวจากหน้า Apps Script: ตั้งรอบตัดยอด 07.50 08.00 10.00 12.00 14.00 16.00 18.00 20.00 (Google อาจคลาดเคลื่อน ±15 นาที) */
+function installBulkStockTriggers() {
+  ScriptApp.getProjectTriggers().filter(t => t.getHandlerFunction() === 'bulkStockJob').forEach(t => ScriptApp.deleteTrigger(t));
+  [[7, 50], [8, 0], [10, 0], [12, 0], [14, 0], [16, 0], [18, 0], [20, 0]].forEach(hm =>
+    ScriptApp.newTrigger('bulkStockJob').timeBased().atHour(hm[0]).nearMinute(hm[1]).everyDays(1).inTimezone(TZ).create());
+  console.log('ตั้งรอบตัดยอดพัสดุแล้ว 8 รอบต่อวัน');
 }
 /** รันเองเมื่อแก้ข้อมูลในไฟล์พัสดุด้วยมือ แล้วอยากให้หน้าเว็บเห็นทันที (ถ้ายังไม่ได้ติดตั้งตัวตั้งเวลา) */
 function invClearCache() { inv_().clearCache(); }
