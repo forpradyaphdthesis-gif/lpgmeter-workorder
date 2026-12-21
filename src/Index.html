@@ -176,7 +176,7 @@ window.addEventListener('error', function (e) {
 const START_PAGE = (function () {   /* GitHub Pages อ่านจาก ?page=register (Apps Script ดูท้ายไฟล์) */
   try { return new URLSearchParams(location.search).get('page') || ''; } catch (e) { return ''; }
 })();
-const APP_VERSION = '2026-12-21.3';
+const APP_VERSION = '2026-12-21.4';
 try { document.getElementById('verTxt').textContent = 'เวอร์ชัน ' + APP_VERSION; } catch (e) {}   // เลขบนหน้า login มาจากตัวแปรนี้เสมอ (กันลืมแก้ในสองที่)
 // Apps Script ตัดข้อความระหว่างเครื่องหมายคอมเมนต์ออกจากสคริปต์ จึงห้ามมีสแลชตามด้วยดอกจันในสตริง (เช่น image/ดอกจัน) ต้องต่อสตริงแบบนี้แทน
 const IMG_ACCEPT = 'image/' + '*';
@@ -879,7 +879,7 @@ function viewOrderForm(arg) {
   /* ข้อมูลผู้ใช้ไฟฟ้า: ค้นจาก CA / PEA No. แล้วเลือกประเภทมิเตอร์ */
   const toks = v => String(v || '').split(/[\s,;]+/).map(x => x.trim()).filter(Boolean);
   const cust = { multi: o && o.items && o.items.length > 1 && (toks(o.cust_ca).length > 1 || toks(o.cust_pea).length > 1)
-      ? o.items.map(i => ({ key: i.pea_no, pea: i.pea_no, rec: i.cust_name || i.cust_ca ? { ca: i.cust_ca, name: i.cust_name, addr: i.cust_addr, pea: i.pea_no, lat: i.cust_lat, lng: i.cust_lng, req: i.req_no, jdate: i.req_date, rnote: i.req_note } : null })) : null,
+      ? o.items.map(i => ({ key: i.pea_no, pea: i.pea_no, rec: i.cust_name || i.cust_ca ? { ca: i.cust_ca, name: i.cust_name, addr: i.cust_addr, pea: i.pea_no, lat: i.cust_lat, lng: i.cust_lng, mru: i.cust_mru, req: i.req_no, jdate: i.req_date, rnote: i.req_note } : null })) : null,
     last: o ? (o.cust_ca || '') + '|' + (o.cust_pea || '') : null, mt: o ? o.meter_type || '' : '', rec: o && (o.cust_name || o.cust_addr) ? { ca: o.cust_ca, name: o.cust_name, addr: o.cust_addr, pea: o.cust_pea } : null, looked: !!(o && o.cust_name) };
   const custName = () => cust.rec ? cust.rec.name : ($('#cName') ? $('#cName').value.trim() : '');
   const custAddr = () => cust.rec ? cust.rec.addr : ($('#cAddr') ? $('#cAddr').value.trim() : '');
@@ -888,8 +888,8 @@ function viewOrderForm(arg) {
     if (cust.multi) {   // หลายราย: ตารางผู้ใช้ไฟ = ใบสั่งย่อยที่จะเปิดให้
       const L = cust.multi, ok = L.filter(x => x.pea), wl = L.some(x => x.rec && x.rec.req);
       box.innerHTML = `<div class="bg-white border border-[#d9c8ea] rounded-lg p-2"><div class="text-xs font-semibold text-[#5b2c83] mb-1">ผู้ใช้ไฟฟ้า ${ok.length} ราย → เปิดใบสั่งย่อย ${ok.length} รายการในใบสั่งนี้${wl ? ' (จากไฟล์ใบงานตรวจสอบมิเตอร์)' : ''}</div>
-        <div class="overflow-x-auto max-h-[60vh]"><table class="tbl text-sm" id="cMulti"><thead><tr><th>#</th>${wl ? '<th>เลขที่ใบงาน</th>' : ''}<th>หมายเลขผู้ใช้ไฟ</th><th>ชื่อ</th><th>ที่อยู่</th><th>หมายเลข PEA</th>${wl ? '<th>พิกัด</th>' : ''}</tr></thead><tbody>
-        ${L.map((x, k) => `<tr class="${x.pea ? '' : 'bg-red-50'}"><td>${k + 1}</td>${wl ? `<td class="font-mono text-xs whitespace-nowrap">${esc(x.rec && x.rec.req || '')}</td>` : ''}<td class="font-mono">${esc(x.rec ? x.rec.ca || '-' : x.kind === 'ca' ? x.key : '-')}</td>
+        <div class="overflow-x-auto max-h-[60vh]"><table class="tbl text-sm" id="cMulti"><thead><tr><th>#</th>${wl ? '<th>เลขที่ใบงาน / MRU</th>' : ''}<th>หมายเลขผู้ใช้ไฟ</th><th>ชื่อ</th><th>ที่อยู่</th><th>หมายเลข PEA</th>${wl ? '<th>พิกัด</th>' : ''}</tr></thead><tbody>
+        ${L.map((x, k) => `<tr class="${x.pea ? '' : 'bg-red-50'}"><td>${k + 1}</td>${wl ? `<td class="font-mono text-xs whitespace-nowrap">${esc(x.rec && x.rec.req || '')}<div class="text-[10px] text-zinc-500">${esc(x.rec && x.rec.mru || '')}</div></td>` : ''}<td class="font-mono">${esc(x.rec ? x.rec.ca || '-' : x.kind === 'ca' ? x.key : '-')}</td>
           <td>${x.rec ? esc(x.rec.name) : `<span class="text-red-700 text-xs">${x.pea ? 'ไม่พบในข้อมูลผู้ใช้ไฟฟ้า (เปิดใบสั่งย่อยตาม PEA)' : 'ไม่พบหมายเลขผู้ใช้ไฟนี้ จะไม่เปิดใบสั่งย่อย'}</span>`}</td>
           <td class="text-xs">${x.rec ? esc(x.rec.addr) : ''}</td><td class="font-mono">${esc(x.pea || '-')}</td>${wl ? `<td class="text-xs whitespace-nowrap">${x.rec && x.rec.lat ? mapLink(x.rec.lat, x.rec.lng) : '-'}</td>` : ''}</tr>`).join('')}</tbody></table></div>
 </div>`;
@@ -954,10 +954,10 @@ function viewOrderForm(arg) {
   $('#cWl').onchange = e => {
     const f = e.target.files[0]; e.target.value = ''; if (!f) return;
     const msg = $('#cMsg'); msg.innerHTML = '<span class="text-zinc-500">กำลังอ่านไฟล์ ' + esc(f.name) + '…</span>';
-    readWorklist(f).then(rows => worklistPick(rows, f.name)).then(sel => {
+    readWorklist(f).then(rows => worklistPick(rows, f.name, o ? o.wo_no : '')).then(sel => {
       msg.innerHTML = '';
       if (!sel || !sel.length) return;
-      cust.multi = sel.map(r => ({ key: r.pea, kind: 'pea', pea: r.pea, rec: { ca: r.ca, name: r.name, addr: r.addr, pea: r.pea, lat: r.lat, lng: r.lng, req: r.req, jdate: r.date, rnote: r.note } }));
+      cust.multi = sel.map(r => ({ key: r.pea, kind: 'pea', pea: r.pea, rec: { ca: r.ca, name: r.name, addr: r.addr, pea: r.pea, lat: r.lat, lng: r.lng, mru: r.mru, req: r.req, jdate: r.date, rnote: r.note } }));
       cust.looked = true; cust.rec = null; $('#cPick').innerHTML = '';
       $('#cCa').value = sel.map(r => r.ca).filter(Boolean).join(' '); $('#cPea').value = sel.map(r => r.pea).join(' ');
       cust.last = $('#cCa').value.trim() + '|' + $('#cPea').value.trim(); growTa($('#cCa')); growTa($('#cPea'));
@@ -1037,7 +1037,7 @@ function viewOrderForm(arg) {
       wo_no: o ? o.wo_no : '', title: $('#oTitle').value, detail: o && !o.cust_ca && !o.cust_pea ? o.detail : '',
       ...(cust.multi ? { multi: true, cust_ca: cust.multi.filter(x => x.pea && x.rec && x.rec.ca).map(x => x.rec.ca).join(', '), cust_pea: cust.multi.filter(x => x.pea).map(x => x.pea).join(', '),
           cust_name: 'ผู้ใช้ไฟ ' + cust.multi.filter(x => x.pea).length + ' ราย (ดูในใบสั่งย่อย)', cust_addr: '',
-          items_cust: cust.multi.filter(x => x.pea && x.rec).map(x => ({ pea: x.pea, ca: x.rec.ca, name: x.rec.name, addr: x.rec.addr, lat: x.rec.lat || '', lng: x.rec.lng || '', req: x.rec.req || '', jdate: x.rec.jdate || '', rnote: x.rec.rnote || '' })) }
+          items_cust: cust.multi.filter(x => x.pea && x.rec).map(x => ({ pea: x.pea, ca: x.rec.ca, name: x.rec.name, addr: x.rec.addr, lat: x.rec.lat || '', lng: x.rec.lng || '', mru: x.rec.mru || '', req: x.rec.req || '', jdate: x.rec.jdate || '', rnote: x.rec.rnote || '' })) }
         : { cust_ca: $('#cCa').value.trim(), cust_pea: $('#cPea').value.trim(), cust_name: custName(), cust_addr: custAddr() }),
       meter_type: cust.mt, sug_category: $('#oCat').value, category_other: $('#oOther').value, job_detail: $('#oJob').value, note: $('#oNote').value,
       start_at: $('#oStart').value.replace('T', ' '), end_at: o && o.end_at ? o.end_at : '', due_req: $('#oDue').value,
@@ -1067,7 +1067,7 @@ function viewOrderForm(arg) {
 /* ===================== ไฟล์ใบงานตรวจสอบมิเตอร์รายย่อย (WorklistCheckMeter) =====================
    ไฟล์ .xls จากระบบเป็นตาราง HTML (charset windows-874) ค่าแต่ละช่องอยู่ในรูป ="ค่า"
    อ่านได้ทั้งแบบนั้นและ Excel จริง (.xlsx/.xls ที่บันทึกใหม่) ผ่าน SheetJS */
-const WL_COLS = { req: /^REQ_?NO$/i, date: /^JobDate$/i, mru: /^MRU$/i, pea: /^PEANO|^PEA/i, size: /SIZE/i, name: /^CustomerName$|^ชื่อ/i,
+const WL_COLS = { req: /^REQ_?NO$/i, date: /^JobDate$/i, mru: /^MRU$/i, ca: /^(CA|CA_?NO|Contract_?Account|หมายเลขผู้ใช้ไฟ(ฟ้า)?)$/i, pea: /^PEANO|^PEA/i, size: /SIZE/i, name: /^CustomerName$|^ชื่อ/i,
   addr: /^LocationAddress$|^ที่อยู่/i, group: /^GroupCheckMeter$/i, note: /^AnotherDetail$/i, lat: /Latitude$/i, lng: /Longitude$/i };
 /* พิกัด: กดแล้วถามว่าจะคัดลอกพิกัด (ไปวางในแอปอื่น) หรือแสดงเส้นทาง/นำทางด้วย Google Maps */
 const mapLink = (lat, lng) => `<a href="#" data-ll="${esc(lat)},${esc(lng)}" class="underline text-sky-700 whitespace-nowrap">📍 ${(+lat).toFixed(5)}, ${(+lng).toFixed(5)}</a>`;
@@ -1117,19 +1117,21 @@ function readWorklist(f) {
       const k = ckey(pea); if (seen[k]) { seen[k].dup = (seen[k].dup || 1) + 1; return; }
       const lat = parseFloat(g(r, 'lat')), lng = parseFloat(g(r, 'lng'));
       const note = g(r, 'note'), cause = (note.match(/สาเหตุ:\s*(.+)$/) || [])[1] || '';
-      const x = { req: g(r, 'req'), date: wlDate(g(r, 'date')), mru: g(r, 'mru'), ca: g(r, 'ca'), pea, size: g(r, 'size'), name: g(r, 'name'), addr: g(r, 'addr'), group: g(r, 'group'),
+      const x = { fca: g(r, 'ca').replace(/\s/g, ''), req: g(r, 'req'), date: wlDate(g(r, 'date')), mru: g(r, 'mru'), ca: g(r, 'ca'), pea, size: g(r, 'size'), name: g(r, 'name'), addr: g(r, 'addr'), group: g(r, 'group'),
         note, cause: cause.trim(), lat: isFinite(lat) && lat ? String(lat) : '', lng: isFinite(lng) && lng ? String(lng) : '' };
       seen[k] = x; out.push(x);
     });
     if (!out.length) throw new Error('ไม่พบรายการที่มีหมายเลข PEA มิเตอร์ในไฟล์');
-    // ไม่ใช้ Userno (เลข 6 หลัก) จากไฟล์: หมายเลขผู้ใช้ไฟฟ้า (CA) ค้นจากข้อมูลผู้ใช้ไฟฟ้าตามหมายเลข PEA (ไม่พบ = ว่าง)
-    return Promise.all(out.map(x => custFind('', x.pea).then(r => { const m = (r.matches || [])[0]; x.ca = m && m.ca ? m.ca : ''; }, () => { x.ca = ''; }))).then(() => out);
+    // CA: ใช้คอลัมน์ CA ในไฟล์ใบงานถ้ามี (ไม่ใช้ Userno เลข 6 หลัก) → ไม่มีค้นจากข้อมูลผู้ใช้ไฟฟ้าตามหมายเลข PEA → ไม่พบ = ว่าง
+    return Promise.all(out.map(x => x.fca ? (x.ca = x.fca, null) : custFind('', x.pea).then(r => { const m = (r.matches || [])[0]; x.ca = m && m.ca ? m.ca : ''; }, () => { x.ca = ''; }))).then(() => out);
   });
 }
 /** เลือกรายการที่จะเปิดใบสั่ง: กรองตามวันที่ใบงาน/สาเหตุ ใบงานที่เปิดใบสั่งแล้วไม่ถูกเลือกไว้ */
-function worklistPick(rows, fname) {
+function worklistPick(rows, fname, curWo) {
   return call('worklistCheck', { reqs: rows.map(r => r.req).filter(Boolean), peas: rows.map(r => r.pea) }, { silent: true }).catch(() => ({ reqs: {}, peas: {} })).then(chk => new Promise(done => {
-    rows.forEach(r => { r.had = chk.reqs[String(r.req).toUpperCase()] || null; r.busy = !r.had && chk.peas[ckey(r.pea)] || null; r.on = !r.had && !r.busy; });
+    rows.forEach(r => { r.had = chk.reqs[String(r.req).toUpperCase()] || null; if (r.had && r.had.wo_no === curWo) r.had = null;   /* หน้าแก้ไขใบนี้เอง */
+      if (chk.peas[ckey(r.pea)] && chk.peas[ckey(r.pea)].wo_no === curWo) delete chk.peas[ckey(r.pea)];
+      r.busy = !r.had && chk.peas[ckey(r.pea)] || null; r.on = !r.had && !r.busy; });
     const dates = [...new Set(rows.map(r => r.date).filter(Boolean))].sort(), causes = [...new Set(rows.map(r => r.cause || 'อื่น ๆ'))];
     const el = modal(`<h3 class="font-bold text-lg pr-6">นำเข้าใบงานตรวจสอบมิเตอร์</h3>
       <p class="text-xs text-zinc-500 mb-2">ไฟล์ ${esc(fname)} · ${rows.length} รายการ · เลือกรายการที่จะเปิดเป็นใบสั่งย่อยในใบสั่งงานนี้ (ทีมเดียวกัน) รายการที่เหลือนำเข้าไฟล์เดิมซ้ำเพื่อเปิดใบสั่งงานใบถัดไปได้ ระบบจะข้ามรายการที่เปิดใบสั่งไปแล้วให้</p>
@@ -1380,10 +1382,13 @@ function measText(m) {
 }
 /* ใบสั่งย่อยจากไฟล์ใบงานตรวจสอบมิเตอร์: เลขที่ใบงาน ที่อยู่ พิกัด (ลิงก์ Google Maps) สาเหตุ */
 function itemWlLine(i) {
-  if (!i.req_no && !i.cust_lat) return '';
+  if (!i.req_no && !i.cust_lat && !i.cust_mru) return '';
   const cause = (String(i.req_note || '').match(/สาเหตุ:\s*(.+)$/) || [])[1];
-  return `<span class="basis-full text-xs text-zinc-600">${[i.req_no ? 'ใบงาน <span class="font-mono">' + esc(i.req_no) + '</span>' : '', esc(i.cust_addr || ''),
-    i.cust_lat ? mapLink(i.cust_lat, i.cust_lng) : '', cause ? 'สาเหตุ: ' + esc(cause) : ''].filter(Boolean).join(' · ')}</span>`;
+  return `<div class="basis-full text-xs text-zinc-700 flex flex-wrap gap-x-3 gap-y-0.5 items-center">
+    <span>MRU <b class="font-mono">${i.cust_mru ? esc(i.cust_mru) : '-'}</b></span>
+    <span>พิกัด ${i.cust_lat ? '<b>' + mapLink(i.cust_lat, i.cust_lng) + '</b>' : '<span class="text-zinc-400">ไม่มีในไฟล์ใบงาน</span>'}</span>
+    ${i.req_no ? `<span class="text-zinc-500">ใบงาน <span class="font-mono">${esc(i.req_no)}</span></span>` : ''}</div>
+    ${i.cust_addr || cause ? `<div class="basis-full text-xs text-zinc-500">${[esc(i.cust_addr || ''), cause ? 'สาเหตุ: ' + esc(cause) : ''].filter(Boolean).join(' · ')}</div>` : ''}`;
 }
 const RES_LABEL = { DONE: '✓ ปฏิบัติงานแล้วเสร็จ', FAIL: '✕ ดำเนินการไม่ได้' };
 function itemView(i, o) {
