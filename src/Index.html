@@ -176,7 +176,7 @@ window.addEventListener('error', function (e) {
 const START_PAGE = (function () {   /* GitHub Pages อ่านจาก ?page=register (Apps Script ดูท้ายไฟล์) */
   try { return new URLSearchParams(location.search).get('page') || ''; } catch (e) { return ''; }
 })();
-const APP_VERSION = '2026-12-21.4';
+const APP_VERSION = '2026-12-21.5';
 try { document.getElementById('verTxt').textContent = 'เวอร์ชัน ' + APP_VERSION; } catch (e) {}   // เลขบนหน้า login มาจากตัวแปรนี้เสมอ (กันลืมแก้ในสองที่)
 // Apps Script ตัดข้อความระหว่างเครื่องหมายคอมเมนต์ออกจากสคริปต์ จึงห้ามมีสแลชตามด้วยดอกจันในสตริง (เช่น image/ดอกจัน) ต้องต่อสตริงแบบนี้แทน
 const IMG_ACCEPT = 'image/' + '*';
@@ -363,6 +363,8 @@ let CUST = null, CUSTP = null;
 function custLoad() {
   if (!CUST) { try { CUST = JSON.parse(localStorage.getItem('pmt_custdb') || 'null'); } catch (e) { CUST = null; } }
   if (!CUSTP) CUSTP = call('customerData', { sig: CUST && CUST.sig }, { silent: true }).then(r => {
+    // ฐานข้อมูลใหญ่ (ไฟล์ TXT ราวแสนราย): ไม่เก็บในเครื่อง ค้นที่ server ทีละหมายเลข
+    if (r.big) { CUST = r; try { localStorage.removeItem('pmt_custdb'); } catch (e) {} return CUST; }
     if (!r.same) { CUST = r; try { localStorage.setItem('pmt_custdb', JSON.stringify(r)); } catch (e) {} }
     return CUST;
   }, e => { CUSTP = null; if (CUST) return CUST; throw e; });
@@ -371,6 +373,7 @@ function custLoad() {
 function custFind(ca, pea) {
   const a = ckey(ca), p = ckey(pea);
   return custLoad().then(d => {
+    if (d.big || !d.rows) return call('lookupCustomer', { ca: ca, pea: pea }, { silent: true });
     const hit = r => (!a || ckey(r[0]) === a) && (!p || ckey(r[3]) === p);
     let rows = d.rows.filter(hit), partial = false;
     if (!rows.length && a && p) { rows = d.rows.filter(r => ckey(r[0]) === a || ckey(r[3]) === p); partial = rows.length > 0; }
@@ -1123,7 +1126,11 @@ function readWorklist(f) {
     });
     if (!out.length) throw new Error('ไม่พบรายการที่มีหมายเลข PEA มิเตอร์ในไฟล์');
     // CA: ใช้คอลัมน์ CA ในไฟล์ใบงานถ้ามี (ไม่ใช้ Userno เลข 6 หลัก) → ไม่มีค้นจากข้อมูลผู้ใช้ไฟฟ้าตามหมายเลข PEA → ไม่พบ = ว่าง
-    return Promise.all(out.map(x => x.fca ? (x.ca = x.fca, null) : custFind('', x.pea).then(r => { const m = (r.matches || [])[0]; x.ca = m && m.ca ? m.ca : ''; }, () => { x.ca = ''; }))).then(() => out);
+    const need = out.filter(x => !x.fca);
+    out.forEach(x => { x.ca = x.fca || ''; });
+    if (!need.length) return out;
+    return call('lookupCustomers', { peas: need.map(x => x.pea) }, { silent: true }).then(r => { need.forEach(x => { const m = r.map[ckey(x.pea)]; if (m && m.ca) x.ca = m.ca; }); return out; },
+      () => Promise.all(need.map(x => custFind('', x.pea).then(r => { const m = (r.matches || [])[0]; if (m && m.ca) x.ca = m.ca; }, () => {}))).then(() => out));
   });
 }
 /** เลือกรายการที่จะเปิดใบสั่ง: กรองตามวันที่ใบงาน/สาเหตุ ใบงานที่เปิดใบสั่งแล้วไม่ถูกเลือกไว้ */
