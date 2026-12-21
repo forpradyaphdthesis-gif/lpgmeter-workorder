@@ -257,7 +257,10 @@ function api(token, action, payload) {
     if (pub) return ok_(pub(payload));
     const user = getSession_(token);
     if (!user) return { ok: false, error: 'SESSION_EXPIRED', message: 'Session หมดอายุ กรุณาเข้าสู่ระบบใหม่' };
-    if (action.indexOf('inv.') === 0) return ok_(inv_().run(woCtx_(user), action.slice(4), payload));   // หน้าเว็บระบบเบิกจ่ายพัสดุ
+    if (action.indexOf('inv.') === 0) {   // หน้าเว็บระบบเบิกจ่ายพัสดุ
+      if (accessOf_(user) === ACCESS.DASH) throw new Error('บัญชีนี้ดูได้เฉพาะ Dashboard ข้อมูลผู้บริหาร');
+      return ok_(inv_().run(woCtx_(user), action.slice(4), payload));
+    }
     const fn = ACTIONS[action];
     if (!fn) throw new Error('ไม่รู้จักคำสั่ง: ' + action);
     needAction_(user, action);
@@ -551,12 +554,12 @@ function staffOf_(user) {
 }
 function isApprover_(u) { return u.role === ROLE.HEAD || u.role === ROLE.APPROVER; }
 function needApprover_(u) { if (!isApprover_(u)) throw new Error('เฉพาะผู้มีสิทธิ์อนุมัติงาน'); }
-/** ระดับการเข้าถึงเมนู (ตั้งแต่ 2026-12-13.5)
- *  ALL  = ผู้อนุมัติ / หผ.มต. เห็นทุกเมนู
- *  TR   = ผู้ใช้สังกัด ผมต. (ไม่ใช่ผู้อนุมัติ) บันทึกผลการวัดโหลดหม้อแปลง + Dashboard กิโลวัตต์
- *  DASH = ผู้ใช้สังกัดอื่น ดู Dashboard กิโลวัตต์จากการวัดโหลดหม้อแปลงอย่างเดียว */
-const TR_AFFIL = 'ผมต.';
-const ACCESS = { ALL: 'ALL', TR: 'TR', DASH: 'DASH' };
+/** ระดับการเข้าถึงเมนู (prad กำหนดใหม่ 2026-12-21.1)
+ *  ALL  = ผู้มีสิทธิ์อนุมัติ / หผ.มต. และพนักงานสังกัด ผมต. ดูได้ทุกเมนู (งานอนุมัติ/กำหนดสิทธิ์ยังเฉพาะผู้อนุมัติ)
+ *  PBS  = พนักงานสังกัด ผบส. ข้อมูลผู้บริหาร + คำร้องติดตั้งและการจ่ายงานติดตั้ง/รื้อถอน (ดูสถานะการจ่ายงานได้ แก้ไม่ได้)
+ *  DASH = ผจก. รจก. และสังกัดอื่นทั้งหมด ดูได้เฉพาะ Dashboard ข้อมูลผู้บริหาร */
+const TR_AFFIL = 'ผมต.', PBS_AFFIL = 'ผบส.';
+const ACCESS = { ALL: 'ALL', PBS: 'PBS', DASH: 'DASH' };
 const affilKey_ = a => String(a || '').replace(/[\s.]/g, '');
 /** Config WORKORDER_USERS: รหัสพนักงาน/Username ของผู้ปฏิบัติงานที่ไม่ใช่ผู้อนุมัติ แต่ยังต้องใช้เมนูใบสั่งงาน (คั่นด้วย , หรือเว้นวรรค) */
 function workOrderUser_(u) {
@@ -564,21 +567,20 @@ function workOrderUser_(u) {
   return l.length > 0 && (l.indexOf(regKey_(u.id)) >= 0 || l.indexOf(regKey_(u.username)) >= 0);
 }
 function accessOf_(u) {
-  if (isApprover_(u) || workOrderUser_(u)) return ACCESS.ALL;
-  return affilKey_(u.affil) === affilKey_(TR_AFFIL) ? ACCESS.TR : ACCESS.DASH;
+  if (isApprover_(u) || workOrderUser_(u) || affilKey_(u.affil) === affilKey_(TR_AFFIL)) return ACCESS.ALL;
+  return affilKey_(u.affil) === affilKey_(PBS_AFFIL) ? ACCESS.PBS : ACCESS.DASH;
 }
-const ACCESS_COMMON = ['bootstrap', 'counts', 'sync', 'myAccount', 'requestEmailVerify', 'confirmEmail', 'logout', 'trDashboard'];
-const ACCESS_TR = ACCESS_COMMON.concat(['listTransformers', 'saveTransformer', 'setTransformerLocation', 'removeTransformer', 'importTransformers',
-  'uploadTrPhoto', 'saveTrLoad', 'listTrLoads', 'getTrLoad', 'removeTrLoad', 'photosData']);
+const ACCESS_COMMON = ['bootstrap', 'counts', 'sync', 'myAccount', 'requestEmailVerify', 'confirmEmail', 'logout'];
+/* Dashboard ข้อมูลผู้บริหาร (ดูอย่างเดียว): ปฏิทินงาน, Dashboard ติดตามการดำเนินงาน, Dashboard โหลดหม้อแปลง */
+const ACCESS_DASH = ACCESS_COMMON.concat(['calendar', 'dayDetail', 'stats', 'trDashboard']);
 function needAction_(u, action) {
   const a = accessOf_(u);
   if (a === ACCESS.ALL) return;
-  if (CR_ACTIONS_ALL.indexOf(action) >= 0) return;                                   // งานจ้างเหมา: ส่งคำร้องได้ทุกสังกัด
-  if (/^cr[A-Z]/.test(action) && ACTIONS[action]) { needPmt_(u); return; }          // ผมต.จ่ายงาน: เจ้าหน้าที่ ผมต.
-  if ((a === ACCESS.TR ? ACCESS_TR : ACCESS_COMMON).indexOf(action) < 0)
-    throw new Error(a === ACCESS.TR ? 'ผู้ใช้สังกัด ผมต. ใช้ได้เฉพาะเมนูวัดโหลดหม้อแปลงและ Dashboard กิโลวัตต์' : 'บัญชีนี้ดูได้เฉพาะ Dashboard กิโลวัตต์จากการวัดโหลดหม้อแปลง');
+  if (a === ACCESS.PBS && CR_ACTIONS_ALL.indexOf(action) >= 0) return;               // ผบส.: ส่งคำร้อง/ติดตามคำร้อง
+  if (ACCESS_DASH.indexOf(action) < 0)
+    throw new Error(a === ACCESS.PBS ? 'พนักงานสังกัด ผบส. ใช้ได้เฉพาะข้อมูลผู้บริหาร และคำร้องติดตั้ง/การจ่ายงานติดตั้ง-รื้อถอน' : 'บัญชีนี้ดูได้เฉพาะ Dashboard ข้อมูลผู้บริหาร');
 }
-function needTrEdit_(u) { if (accessOf_(u) === ACCESS.DASH) throw new Error('เฉพาะผู้ใช้สังกัด ผมต. หรือผู้อนุมัติ จึงบันทึก/แก้ไขข้อมูลการวัดโหลดได้'); }
+function needTrEdit_(u) { if (accessOf_(u) !== ACCESS.ALL) throw new Error('เฉพาะพนักงานสังกัด ผมต. หรือผู้อนุมัติ จึงบันทึก/แก้ไขข้อมูลการวัดโหลดได้'); }
 function needHead_(u) { if (u.role !== ROLE.HEAD) throw new Error('เฉพาะ หผ.มต.'); }
 function getSession_(token) {
   if (!token) return null;
@@ -926,7 +928,7 @@ function confirmEmail_(user, p) {
 }
 
 // ===================== ข้อมูลเริ่มต้นของหน้าเว็บ =====================
-const APP_VERSION = '2026-12-19.12';
+const APP_VERSION = '2026-12-21.1';
 function bootstrap_(user) {
   const staff = table_('Staff').rows.filter(s => String(s.active).toUpperCase() !== 'FALSE').map(strip_);
   const vehicles = table_('Vehicles').rows.filter(v => String(v.active).toUpperCase() !== 'FALSE').map(strip_);
@@ -1026,7 +1028,7 @@ function timing_(o) {
   return res;
 }
 function canView_(user, o) {
-  if (isApprover_(user)) return true;          // ผู้อนุมัติเห็นใบสั่งงานทั้งหมด
+  if (isApprover_(user) || accessOf_(user) === ACCESS.ALL) return true;   // ผู้อนุมัติ + พนักงาน ผมต. เห็นใบสั่งงานทั้งหมด
   if (o.approver_id === user.id || o.created_by_id === user.id) return true;
   const me = staffOf_(user);
   if (me && o.supervisor_id === me.staff_id) return true;
@@ -1086,7 +1088,8 @@ function listOrders_(user, p) {
   if (view === 'mine') {
     list = rows.filter(o => o.created_by_id === user.id || (me && (o.supervisor_id === me.staff_id || parseJson_(o.workers, []).some(w => w.id === me.staff_id))));
   } else {
-    needApprover_(user);
+    if (view === 'all') { if (accessOf_(user) !== ACCESS.ALL) throw new Error('ไม่มีสิทธิ์'); }   // ใบงานทั้งหมด: ผู้อนุมัติ + พนักงาน ผมต.
+    else needApprover_(user);
     const mineAp = o => user.role === ROLE.HEAD || o.approver_id === user.id;
     if (view === 'approve') list = rows.filter(o => o.status === ST.PENDING);                          // ใบรออนุมัติทั้งหมด
     else if (view === 'review') list = rows.filter(o => o.status === ST.SUBMITTED && mineAp(o));       // รอตรวจ เฉพาะใบที่ตนอนุมัติ
@@ -1933,8 +1936,7 @@ function notifyOrder_(wo, subject, approverId, supervisorId) {
 
 // ===================== Dashboard สถิติ =====================
 /** period: 'YYYY-MM' | 'YYYY' | 'all' (กรองตามวันเริ่มงาน) */
-function stats_(user, p) {
-  needApprover_(user);
+function stats_(user, p) {   /* ทุกบัญชีที่เห็นเมนูข้อมูลผู้บริหาร (ตรวจสิทธิ์ที่ needAction_) */
   const period = String(p.period || todayStr_().slice(0, 7));
   const inP = s => period === 'all' || String(s).indexOf(period) === 0;
   const orders = table_('Orders').rows.filter(o => inP(o.start_at) && o.status !== ST.CANCELLED);
@@ -2472,10 +2474,13 @@ function inv_() {
 /** URL หน้าเว็บระบบมอบหมายงาน (ใช้ในหน้าระบบพัสดุ) */
 function woAppUrl_() { try { return frontendUrl_() || String(config_().PUBLIC_URL || '').trim() || ScriptApp.getService().getUrl(); } catch (e) { return ''; } }
 /** ผู้ใช้ที่ส่งให้ระบบพัสดุ */
-function woCtx_(u) { return { id: u.id, username: u.username, name: u.name, affil: u.affil || '', pmt: isPmt_(u), approver: isApprover_(u) }; }
+function woCtx_(u) { const a = accessOf_(u); return { id: u.id, username: u.username, name: u.name, affil: u.affil || '', pmt: isPmt_(u), approver: isApprover_(u), access: a, viewer: a === ACCESS.PBS }; }
 /** บทบาทในระบบพัสดุ (APPROVER/ISSUER/REQUESTER) หรือ null = ไม่มีเมนูพัสดุ */
 function invRoleOf_(u) {
-  try { return inv_().roleOf(woCtx_(u)) || (isPmt_(u) ? 'REQUESTER' : null); } catch (e) { console.warn('ระบบพัสดุ: ' + e); return null; }
+  const a = accessOf_(u);
+  if (a === ACCESS.DASH) return null;          // สังกัดอื่น: Dashboard ผู้บริหารอย่างเดียว ไม่มีเมนูพัสดุ
+  if (a === ACCESS.PBS) return 'VIEWER';       // ผบส.: ดูสถานะการจ่ายงาน (หน้า ผมต.จ่ายงาน แบบอ่านอย่างเดียว)
+  try { return inv_().roleOf(woCtx_(u)) || (isPmt_(u) || a === ACCESS.ALL ? 'REQUESTER' : null); } catch (e) { console.warn('ระบบพัสดุ: ' + e); return null; }
 }
 /** ตัวตั้งเวลา onEdit ของไฟล์พัสดุ: แก้ชีตพัสดุด้วยมือ = ล้างแคชของชีตนั้น (ติดตั้งด้วย installInventoryTriggers) */
 function invOnEdit(e) { try { INV_M_ = null; MEMO_ = {}; inv_().onEdit(e); } catch (err) {} }

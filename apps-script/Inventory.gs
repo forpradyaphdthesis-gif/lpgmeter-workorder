@@ -8,7 +8,7 @@
  */
 function INV_MODULE_(INV_ID_) {
 // ===================== ค่าคงที่ =====================
-const ROLE = { APPROVER: 'APPROVER', ISSUER: 'ISSUER', REQUESTER: 'REQUESTER' };
+const ROLE = { APPROVER: 'APPROVER', ISSUER: 'ISSUER', REQUESTER: 'REQUESTER', VIEWER: 'VIEWER' };   /* VIEWER = ผบส. ดูสถานะการจ่ายงานอย่างเดียว (2026-12-21.1) */
 const ITEM_STATUS = { IN_STOCK: 'IN_STOCK', RESERVED: 'RESERVED', ISSUED: 'ISSUED', NOT_IN_SAP: 'NOT_IN_SAP' }; /* NOT_IN_SAP = คงคลังเดิมแต่ไม่อยู่ใน IQ09 ล่าสุด */
 const REQ_STATUS = {
   PENDING: 'PENDING', APPROVED: 'APPROVED', REJECTED: 'REJECTED',
@@ -124,6 +124,9 @@ const ACTIONS = {
   laborUndo: laborUndo_,
   previewImport: previewImport_,
   commitImport: commitImport_,
+  mb52Preview: mb52Preview_,
+  mb52Commit: mb52Commit_,
+  importStatus: importStatus_,
   listUsers: listUsers_,
   setUser: setUser_,
   report: report_,
@@ -174,7 +177,7 @@ function cachePutBig_(key, obj) {
 }
 /** แก้ชีตด้วยมือใน Google Sheet = ล้างแคชของชีตนั้น (simple trigger ทำงานเอง ไม่ต้องตั้งค่า) */
 function onEdit(e) { try { bump_(e.range.getSheet().getName()); } catch (err) {} }
-function clearCache() { ['Config', 'Categories', 'StatusCodes', 'Materials', 'Users', 'Items', 'Requests', 'RequestLines', 'Transactions', 'CountSessions', 'CountLines', 'ItemPhotos', 'Orders', 'OrderLines', 'IssuedItems', 'LaborRates', 'LaborBudget', 'OrderLabor', 'KitSets', 'BulkStock', 'BulkLedger'].forEach(bump_); console.log('ล้างแคชแล้ว'); }
+function clearCache() { ['Config', 'Categories', 'StatusCodes', 'Materials', 'Users', 'Items', 'Requests', 'RequestLines', 'Transactions', 'CountSessions', 'CountLines', 'ItemPhotos', 'Orders', 'OrderLines', 'IssuedItems', 'LaborRates', 'LaborBudget', 'OrderLabor', 'KitSets', 'BulkStock', 'BulkLedger', 'MB52', 'MB52Imports'].forEach(bump_); console.log('ล้างแคชแล้ว'); }
 function rawValues_(name) {
   if (MEMO_[name]) return MEMO_[name];
   const ver = tver_(name), key = 'IT_' + name + '_' + ver;
@@ -2065,6 +2068,7 @@ const EMBED_BLOCKED = ['logout', 'myAccount', 'requestEmailVerify', 'confirmEmai
 /** ผู้ใช้ระบบพัสดุจากชีต Users เดิม: เจ้าหน้าที่ ผมต. ที่ยังไม่มีแถว = สร้างเป็นผู้เบิกให้อัตโนมัติ (เหมือนเข้าระบบพัสดุครั้งแรก)
  *  สังกัดอื่นใช้ได้เฉพาะคนที่มีแถวใน Users อยู่แล้ว (ผู้อนุมัติระบบพัสดุเพิ่มได้ที่เมนู ผู้ใช้) */
 function invUserOf_(w, create) {
+  if (w.viewer) return { id: w.id, username: w.username, name: w.name, position: w.affil || '', role: ROLE.VIEWER };
   const local = findRow_('Users', 'emp_id', w.id);
   if (local && String(local.active).toUpperCase() === 'FALSE') return null;
   if (!local) {
@@ -2072,8 +2076,9 @@ function invUserOf_(w, create) {
     if (create) append_('Users', { emp_id: w.id, full_name: w.name, position: w.affil || '', role: ROLE.REQUESTER, active: 'TRUE',
       note: 'สร้างอัตโนมัติเมื่อเข้าเมนูพัสดุครั้งแรก (ระบบมอบหมายงาน)', updated_at: now_() });
   }
+  /* 2026-12-21.1 prad: ผู้มีสิทธิ์อนุมัติของระบบมอบหมายงาน เข้าดูได้ทุกเมนู = ผู้อนุมัติระบบพัสดุด้วย */
   return { id: w.id, username: w.username, name: (local && local.full_name) || w.name,
-    position: (local && local.position) || w.affil || '', role: (local && local.role) || ROLE.REQUESTER };
+    position: (local && local.position) || w.affil || '', role: w.approver ? ROLE.APPROVER : (local && local.role) || ROLE.REQUESTER };
 }
 /** จุดเรียกเดียวจากระบบมอบหมายงาน: action ของหน้าเว็บพัสดุเดิม (ส่งมาเป็น inv.<action>) */
 function run_(w, action, p) {
@@ -2087,8 +2092,11 @@ function run_(w, action, p) {
   if (EMBED_BLOCKED.indexOf(action) >= 0) throw new Error('จัดการบัญชีได้ที่ระบบมอบหมายงาน');
   const fn = ACTIONS[action];
   if (!fn) throw new Error('ไม่รู้จักคำสั่ง: ' + action);
+  if (user.role === ROLE.VIEWER && VIEWER_ACTIONS.indexOf(action) < 0) throw new Error('บัญชีนี้ดูสถานะการจ่ายงานได้อย่างเดียว');
   return fn(user, p);
 }
+/** ผบส. (VIEWER): เปิดดูรายการใบสั่ง/คำร้องและสถานะการจ่ายงานได้ แต่แก้ไขไม่ได้ */
+const VIEWER_ACTIONS = ['me', 'listOrders', 'getOrder', 'kitOptions', 'stockList', 'laborGet', 'laborOptions', 'materials'];
 /** ดึงคำร้องจากชีต ผบส. ตามรอบเวลา: ปิดไว้ (ใบสั่งมาจากเมนูส่งคำร้องแหล่งเดียว) เปิดได้ด้วย Config PETITION_SYNC = TRUE */
 function petitionSyncOn_() { return String(config_().PETITION_SYNC || '').toUpperCase() === 'TRUE'; }
 function canAck_(user) { return !!(CTX_ && CTX_.pmt) || [ROLE.ISSUER, ROLE.APPROVER].indexOf(user && user.role) >= 0; }
@@ -2789,6 +2797,7 @@ function bulkList_(user, p) {
   return { rows: table_('BulkStock').rows.map(r => Object.assign(stripRow_(r), st[r.stock_key] || {}, { kits: (used[r.stock_key] || []).join(', ') })).filter(r => used[r.stock_key] || kitNum_(r.on_hand) || r.pending),   /* ซ่อนรายการที่ไม่อยู่ในชุดที่ใช้งานและไม่มียอด (เช่น สาย 2x6) */
     canEdit: [ROLE.ISSUER, ROLE.APPROVER].indexOf(user.role) >= 0, canPost: user.role === ROLE.APPROVER,
     postedAt: PropertiesService.getScriptProperties().getProperty('BULK_POST_TS') || '', nextPost: nextBulkSlot_(), slots: BULK_SLOTS,
+    mb52: mb52Last_(), iq09: iq09Last_(), canImport: [ROLE.ISSUER, ROLE.APPROVER].indexOf(user.role) >= 0,
     log: table_('BulkLedger').rows.slice(-50).reverse().map(stripRow_) };
 }
 /** รับเข้า (+) หรือ ตั้งยอดจากการตรวจนับ: ปรับยอดทันที (ไม่รอรอบ) */
@@ -2808,6 +2817,136 @@ function bulkAdjust_(user, p) {
   });
 }
 function bulkPostNow_(user) { need_(user, [ROLE.APPROVER]); return bulkPost_(user.name); }
+
+// ===================== นำเข้า MB52 (2026-12-21.1) =====================
+/* prad: เก็บข้อมูล MB52 (ยอดคงคลังตามรหัสพัสดุจาก SAP) ไว้ตัดยอดพัสดุที่ไม่มีหมายเลข PEA (ชุดอุปกรณ์) ที่จ่ายจากคำร้อง/ใบสั่งงาน
+ *   และปรับยอดตาม IQ09 (รายชิ้น มีเลขผลิตภัณฑ์) และ MB52 (ตามรหัสพัสดุ) ที่อัปโหลดล่าสุด
+ * ยอดใหม่ของรายการชุดอุปกรณ์ = ยอด "ไม่จำกัด" ใน MB52 (รวมทุกที่เก็บ/แบทช์ในไฟล์)
+ *   + ความเคลื่อนไหวในระบบหลังเวลาข้อมูล MB52 (ตัดยอดจ่ายงาน/คืนยอด/รับเข้า ที่ SAP ยังไม่รวมไว้)
+ *   ใบสั่งที่จ่ายแล้วแต่ยังไม่ถึงรอบตัดยอด ยังคงเป็น "รอตัด" และถูกตัดในรอบถัดไปตามปกติ */
+const MB52_HEADER = ['import_id', 'report_at', 'material_code', 'material_key', 'description', 'plant', 'storage_loc', 'batch', 'unit', 'qty', 'value'];
+const MB52_LOG_HEADER = ['import_id', 'imported_at', 'report_at', 'file_name', 'file_id', 'imported_by', 'total_rows', 'materials', 'matched', 'changed', 'note'];
+const MB52_COLS = {
+  material_code: ['วัสดุ', 'รหัสวัสดุ', 'รหัสพัสดุ', 'Material', 'Material Number'],
+  description: ['คำอธิบายวัสดุ', 'คำอธิบาย', 'ข้อความสั้นวัสดุ', 'Material Description', 'Material description', 'Description'],
+  plant: ['โรงงาน', 'Plant', 'Plnt'],
+  storage_loc: ['ที่เก็บสินค้า', 'ที่เก็บ', 'Storage Location', 'Storage location', 'SLoc'],
+  batch: ['แบทช์', 'Batch'],
+  unit: ['หน่วยนับพื้นฐาน', 'หน่วยนับ', 'หน่วย', 'Base Unit of Measure', 'Base unit of measure', 'BUn', 'Unit'],
+  qty: ['ไม่จำกัด', 'ใช้ได้ไม่จำกัด', 'สต็อคไม่จำกัด', 'สต็อกไม่จำกัด', 'สต็อคที่ไม่จำกัด', 'สต็อกที่ไม่จำกัด', 'Unrestricted', 'Unrestricted Stock', 'Unrestricted-Use Stock', 'Unrestr. Use'],
+  value: ['มูลค่าไม่จำกัด', 'มูลค่าที่ไม่จำกัด', 'มูลค่าสต็อคไม่จำกัด', 'Value Unrestricted', 'Value of Unrestricted Stock']
+};
+const mbKey_ = s => String(s == null ? '' : s).toUpperCase().replace(/[^0-9A-Z]/g, '');
+/* หน่วยนับ: ชุดอุปกรณ์ใช้ ม. หรือ (ว่าง = ชิ้น) ถ้า MB52 ใช้หน่วยอื่น (เช่น ม้วน) จะไม่ปรับยอดอัตโนมัติ */
+const MB_UNIT_ = { M: 'M', 'ม': 'M', 'ม.': 'M', 'เมตร': 'M', MTR: 'M', '': 'EA', EA: 'EA', PC: 'EA', PCS: 'EA', ST: 'EA', 'ชิ้น': 'EA', 'ตัว': 'EA', 'อัน': 'EA', 'ชุด': 'SET', SET: 'SET', 'ม้วน': 'ROLL', ROL: 'ROLL', ROLL: 'ROLL', KG: 'KG', 'กก.': 'KG', 'กก': 'KG' };
+const mbUnit_ = u => { const k = String(u == null ? '' : u).trim(), t = MB_UNIT_[k] || MB_UNIT_[k.toUpperCase()]; return t || k.toUpperCase(); };
+const mbHead_ = s => String(s == null ? '' : s).toLowerCase().replace(/[\s._\-]/g, '');
+/** หาแถวหัวตาราง (ไฟล์ SAP มักมีหัวรายงานก่อน) และคอลัมน์ตามชื่อไทย/อังกฤษ */
+function mb52Cols_(aoa) {
+  for (let r = 0; r < Math.min(aoa.length, 30); r++) {
+    const h = (aoa[r] || []).map(mbHead_), c = {};
+    Object.keys(MB52_COLS).forEach(k => { const al = MB52_COLS[k].map(mbHead_); const i = h.findIndex(x => x && al.indexOf(x) >= 0); if (i >= 0) c[k] = i; });
+    if (c.qty === undefined) { const i = h.findIndex(x => x.indexOf('ไม่จำกัด') >= 0 && x.indexOf('มูลค่า') < 0); if (i >= 0) c.qty = i; }
+    if (c.material_code !== undefined && c.qty !== undefined) return { row: r, c: c };
+  }
+  throw new Error('ไม่ใช่ไฟล์ MB52 (ไม่พบคอลัมน์ วัสดุ/Material และ ไม่จำกัด/Unrestricted)');
+}
+function mb52Num_(v) { const n = Number(String(v == null ? '' : v).replace(/[,\s]/g, '').replace(/^\((.*)\)$/, '-$1')); return isFinite(n) ? n : 0; }
+/** p.aoa = ตารางจากไฟล์ (array of arrays) → แถวพัสดุ + ยอดรวมต่อรหัสพัสดุ */
+function mb52Parse_(aoa) {
+  if (!Array.isArray(aoa) || !aoa.length) throw new Error('ไฟล์ไม่มีข้อมูล');
+  const f = mb52Cols_(aoa), c = f.c, get = (r, k) => c[k] === undefined ? '' : String(r[c[k]] == null ? '' : r[c[k]]).trim();
+  const rows = [], byKey = {};
+  aoa.slice(f.row + 1).forEach(r => {
+    const code = get(r, 'material_code'), key = mbKey_(code);
+    if (!key || !/\d/.test(key)) return;   /* แถวรวม/แถวว่าง */
+    const o = { material_code: code, material_key: key, description: get(r, 'description'), plant: get(r, 'plant'), storage_loc: get(r, 'storage_loc'),
+      batch: get(r, 'batch'), unit: get(r, 'unit'), qty: kitRound_(mb52Num_(get(r, 'qty'))), value: c.value === undefined ? '' : kitRound_(mb52Num_(get(r, 'value'))) };
+    rows.push(o);
+    const g = byKey[key] || (byKey[key] = { material_code: code, description: o.description, unit: o.unit, qty: 0, locs: [] });
+    g.qty = kitRound_(g.qty + o.qty);
+    if (o.storage_loc && g.locs.indexOf(o.storage_loc) < 0) g.locs.push(o.storage_loc);
+  });
+  if (!rows.length) throw new Error('ไม่พบรายการพัสดุในไฟล์ MB52');
+  return { rows: rows, byKey: byKey };
+}
+function mb52ReportAt_(v) {
+  const m = String(v || '').trim().match(/^(\d{4})-(\d{2})-(\d{2})(?:[ T](\d{2}):(\d{2}))?/);
+  if (!m) return now_();
+  const y = +m[1] > 2400 ? +m[1] - 543 : +m[1];
+  const t = y + '-' + m[2] + '-' + m[3] + ' ' + (m[4] || '23') + ':' + (m[5] || '59') + ':00';
+  if (t > now_()) throw new Error('เวลาข้อมูล MB52 ต้องไม่เป็นเวลาในอนาคต');
+  return t;
+}
+/** ผลต่างที่จะเกิดกับรายการชุดอุปกรณ์ (BulkStock) */
+function mb52Diff_(p) {
+  kitReady_();
+  const d = mb52Parse_(p.aoa), at = mb52ReportAt_(p.report_at);
+  const since = {};   /* ความเคลื่อนไหวในระบบหลังเวลาข้อมูล MB52 */
+  table_('BulkLedger').rows.forEach(g => { if (String(g.ts) > at && ['ISSUE', 'RETURN', 'RECEIVE'].indexOf(g.kind) >= 0) since[g.stock_key] = kitRound_((since[g.stock_key] || 0) + kitNum_(g.change)); });
+  const st = bulkStockMap_(), items = [], seen = {};
+  table_('BulkStock').rows.forEach(r => {
+    const key = mbKey_(r.material_code || r.stock_key);
+    if (!key || !/\d/.test(key) || !d.byKey[key] || seen[r.stock_key]) return;
+    seen[r.stock_key] = 1;
+    const g = d.byKey[key], adj = since[r.stock_key] || 0, nv = kitRound_(g.qty + adj), has = String(r.on_hand).trim() !== '';
+    const unitBad = !!g.unit && mbUnit_(g.unit) !== mbUnit_(r.unit);
+    items.push({ stock_key: r.stock_key, material_code: r.material_code, description: r.description, unit: r.unit, mb52_unit: g.unit, unitBad: unitBad, mb52: g.qty, locs: g.locs.join(', '),
+      since: adj, old: has ? kitNum_(r.on_hand) : '', next: nv, change: kitRound_(nv - (has ? kitNum_(r.on_hand) : 0)), pending: (st[r.stock_key] || {}).pending || 0, _row: r._row });
+  });
+  const matchedKeys = {}; items.forEach(i => { matchedKeys[mbKey_(i.material_code || i.stock_key)] = 1; });
+  const kitNot = table_('BulkStock').rows.filter(r => /\d/.test(mbKey_(r.material_code)) && !matchedKeys[mbKey_(r.material_code)] && String(r.stock_key).indexOf('OLD-') !== 0)
+    .map(r => ({ stock_key: r.stock_key, material_code: r.material_code, description: r.description }));
+  return { d: d, at: at, items: items, missing: kitNot };
+}
+function mb52Preview_(user, p) {
+  need_(user, [ROLE.ISSUER, ROLE.APPROVER]);
+  const x = mb52Diff_(p);
+  return { report_at: x.at, total: x.d.rows.length, materials: Object.keys(x.d.byKey).length, matched: x.items.length,
+    items: x.items.map(i => { const o = Object.assign({}, i); delete o._row; return o; }), missing: x.missing, last: mb52Last_() };
+}
+function mb52Commit_(user, p) {
+  need_(user, [ROLE.ISSUER, ROLE.APPROVER]);
+  kitReady_();
+  ensureSheet_('MB52', MB52_HEADER); ensureSheet_('MB52Imports', MB52_LOG_HEADER);
+  return withLock_(() => {
+    bump_('BulkStock'); bump_('BulkLedger');
+    const x = mb52Diff_(p), ts = now_(), id = 'MB52-' + Utilities.formatDate(new Date(), TZ, 'yyyyMMdd-HHmmss');
+    /* เก็บข้อมูล MB52 ทุกแถวของไฟล์ (ต่อท้าย แยกด้วย import_id) */
+    const s = sh_('MB52'), at = s.getLastRow() + 1;
+    const vals = x.d.rows.map(r => MB52_HEADER.map(k => k === 'import_id' ? id : k === 'report_at' ? x.at : String(r[k] == null ? '' : r[k])));
+    s.getRange(at, 1, vals.length, MB52_HEADER.length).setNumberFormat('@').setValues(vals);
+    bump_('MB52');
+    ensureHeaders_('BulkStock', ['mb52_qty', 'mb52_at', 'mb52_import']);
+    const logs = [];
+    x.items.filter(i => !i.unitBad).forEach(i => {
+      update_('BulkStock', i._row, { on_hand: i.next, mb52_qty: i.mb52, mb52_at: x.at, mb52_import: id, updated_at: ts, updated_by: user.name });
+      logs.push({ ts: ts, stock_key: i.stock_key, change: i.change, balance: i.next, ref_no: id, line_id: '', kind: 'MB52', by: user.name,
+        note: i.description + ' · MB52 ' + i.mb52 + (i.since ? ' ' + (i.since > 0 ? '+' : '') + i.since + ' (หลังเวลาข้อมูล)' : '') });
+    });
+    appendMany_('BulkLedger', logs);
+    let fileId = '';
+    if (p.fileBase64) { try { fileId = saveFile_(p.fileBase64, p.fileName || (id + '.xlsx'), 'IMPORT_FOLDER_ID', 'ไฟล์ IQ09 ที่นำเข้า'); } catch (e) { console.warn('เก็บไฟล์ MB52: ' + e); } }
+    append_('MB52Imports', { import_id: id, imported_at: ts, report_at: x.at, file_name: p.fileName || '', file_id: fileId, imported_by: user.name,
+      total_rows: x.d.rows.length, materials: Object.keys(x.d.byKey).length, matched: x.items.filter(i => !i.unitBad).length, changed: x.items.filter(i => i.change && !i.unitBad).length,
+      note: [x.missing.length ? 'รายการชุดอุปกรณ์ไม่มีใน MB52 ' + x.missing.length + ' รายการ (คงยอดเดิม)' : '',
+        x.items.some(i => i.unitBad) ? 'หน่วยนับไม่ตรง (ไม่ปรับยอด): ' + x.items.filter(i => i.unitBad).map(i => i.material_code + ' ' + i.mb52_unit + '≠' + (i.unit || 'ชิ้น')).join(', ') : ''].filter(String).join(' | ') });
+    return { import_id: id, report_at: x.at, matched: x.items.filter(i => !i.unitBad).length, changed: x.items.filter(i => i.change && !i.unitBad).length,
+      unitBad: x.items.filter(i => i.unitBad).length, missing: x.missing.length, total: x.d.rows.length };
+  });
+}
+/** ข้อมูล IQ09 และ MB52 ที่อัปโหลดล่าสุด */
+function mb52Last_() {
+  const t = ss_().getSheetByName('MB52Imports') ? table_('MB52Imports').rows : [];
+  const r = t[t.length - 1];
+  return r ? { import_id: r.import_id, imported_at: r.imported_at, report_at: r.report_at, by: r.imported_by, file_name: r.file_name, matched: r.matched } : null;
+}
+function iq09Last_() {
+  const t = ss_().getSheetByName('Imports') ? table_('Imports').rows : [];
+  const r = t[t.length - 1];
+  return r ? { import_id: r.import_id, imported_at: r.imported_at, by: r.imported_by, file_name: r.file_name, total: r.total_rows } : null;
+}
+function importStatus_(user) { return { iq09: iq09Last_(), mb52: mb52Last_(), canImport: [ROLE.ISSUER, ROLE.APPROVER].indexOf(user.role) >= 0 }; }
 
 return {
   run: run_,
