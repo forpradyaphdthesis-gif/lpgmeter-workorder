@@ -157,7 +157,7 @@ window.addEventListener('error', e => { const f = document.getElementById('fatal
 <script id="app-main">
 /* ================== สถานะแอป ================== */
 const S = { token: null, user: null, cfg: { categories: [], statusCodes: [] }, materials: null };
-const ROLE_TH = { APPROVER: 'ผู้อนุมัติ', ISSUER: 'ผู้จ่ายของ', REQUESTER: 'ผู้เบิก' };
+const ROLE_TH = { APPROVER: 'ผู้อนุมัติ', ISSUER: 'ผู้จ่ายของ', REQUESTER: 'ผู้เบิก', VIEWER: 'ดูสถานะการจ่ายงาน (ผบส.)' };
 const REQ_TH = { PENDING: ['รออนุมัติ', 'bg-amber-100 text-amber-800'], APPROVED: ['รอจ่ายของ', 'bg-blue-100 text-blue-800'],
   REJECTED: ['ไม่อนุมัติ', 'bg-red-100 text-red-700'], ISSUED: ['จ่ายแล้ว รอรับ', 'bg-violet-100 text-violet-800'],
   CLOSED: ['ปิดงาน', 'bg-green-100 text-green-800'], CANCELLED: ['ยกเลิก', 'bg-zinc-200 text-zinc-600'] };
@@ -325,7 +325,7 @@ const MENU = [
   { id: 'count', icon: '✅', label: 'ตรวจนับคลัง', roles: ['APPROVER', 'ISSUER', 'REQUESTER'] },
   { id: 'search', icon: '🔍', label: 'ค้นหา', roles: ['APPROVER', 'ISSUER', 'REQUESTER'] },
   { id: 'orders', icon: '📦', label: 'เบิกอุปกรณ์', roles: ['APPROVER', 'ISSUER', 'REQUESTER'] },
-  { id: 'import', icon: '📥', label: 'นำเข้า IQ09', roles: ['APPROVER', 'ISSUER'] },
+  { id: 'import', icon: '📥', label: 'นำเข้า IQ09 / MB52', roles: ['APPROVER', 'ISSUER'] },
   { id: 'bulk', icon: '🧰', label: 'พัสดุชุดอุปกรณ์', roles: ['APPROVER', 'ISSUER', 'REQUESTER'] },
   { id: 'report', icon: '📊', label: 'รายงาน', roles: ['APPROVER'] },
   { id: 'users', icon: '👥', label: 'ผู้ใช้', roles: ['APPROVER'] },
@@ -345,7 +345,8 @@ window.addEventListener('hashchange', route);
 function route() {
   if (!S.user) return;
   renderNav();
-  const [page, arg] = location.hash.slice(1).split('/');
+  let [page, arg] = location.hash.slice(1).split('/');
+  if (S.user.role === 'VIEWER' && ['orders', 'order'].indexOf(page) < 0) { page = 'orders'; arg = undefined; }   /* ผบส.: ดูใบสั่ง/สถานะการจ่ายงานเท่านั้น */
   const fn = PAGES[page || 'home'] || PAGES.home;
   Scanner.opts = {}; Scanner.close();
   window.scrollTo(0, 0);
@@ -658,9 +659,50 @@ const PAGES = {
   },
 
   async import() {
-    V(H('นำเข้าข้อมูล IQ09') +
-      `<div class="card p-4 space-y-3"><p class="text-sm text-zinc-600">อัปโหลดไฟล์ Excel รายงาน IQ09 จาก SAP ระบบจะแสดงผลต่างให้ตรวจก่อนบันทึก ไฟล์ต้นฉบับใน Drive จะไม่ถูกแก้ไข</p>
-        <input type="file" id="impFile" accept=".xlsx,.xls" class="inp"><div id="impRes"></div></div>`);
+    V(H('นำเข้าข้อมูล IQ09 / MB52') +
+      `<div class="card p-4 mb-4 text-sm" id="impLast">กำลังโหลดข้อมูลล่าสุด…</div>
+      <div class="card p-4 space-y-3"><h3 class="font-semibold">1. IQ09 · พัสดุมีเลขผลิตภัณฑ์ (มิเตอร์ CT หม้อแปลง ฯลฯ รายชิ้น)</h3><p class="text-sm text-zinc-600">อัปโหลดไฟล์ Excel รายงาน IQ09 จาก SAP ระบบจะแสดงผลต่างให้ตรวจก่อนบันทึก แล้วปรับสถานะคงคลังรายชิ้นตามไฟล์ล่าสุด ไฟล์ต้นฉบับใน Drive จะไม่ถูกแก้ไข</p>
+        <input type="file" id="impFile" accept=".xlsx,.xls" class="inp"><div id="impRes"></div></div>
+      <div class="card p-4 space-y-3 mt-4" id="mbBox"><h3 class="font-semibold">2. MB52 · พัสดุไม่มีเลขผลิตภัณฑ์ (ยอดตามรหัสพัสดุ ใช้ตัดยอดชุดอุปกรณ์)</h3>
+        <p class="text-sm text-zinc-600">อัปโหลดไฟล์ Excel รายงาน MB52 จาก SAP ระบบเก็บข้อมูลทุกแถวไว้ และตั้งยอดรายการชุดอุปกรณ์ = ยอด "ไม่จำกัด" (รวมทุกที่เก็บในไฟล์) บวก/ลบความเคลื่อนไหวในระบบหลังเวลาข้อมูล MB52 ใบสั่งที่จ่ายงานแล้วแต่ยังไม่ถึงรอบตัดยอดจะถูกตัดในรอบถัดไปตามปกติ</p>
+        <div class="grid md:grid-cols-2 gap-2"><div><label class="text-sm font-semibold" for="mbAt">เวลาข้อมูล MB52 (เวลาที่ดึงรายงานจาก SAP)</label><input type="datetime-local" id="mbAt" class="inp"></div>
+          <div><label class="text-sm font-semibold" for="mbFile">ไฟล์ MB52</label><input type="file" id="mbFile" accept=".xlsx,.xls,.csv" class="inp"></div></div>
+        <div id="mbRes"></div></div>`);
+    { const n = new Date(), p2 = x => ('0' + x).slice(-2); $('#mbAt').value = `${n.getFullYear()}-${p2(n.getMonth() + 1)}-${p2(n.getDate())}T${p2(n.getHours())}:${p2(n.getMinutes())}`; }
+    const lastBox = async () => { try { const st = await call('importStatus', {}, { silent: true, quiet: true }); if ($('#impLast')) $('#impLast').innerHTML = impLastHtml(st); } catch (e) { if ($('#impLast')) $('#impLast').textContent = ''; } };
+    lastBox();
+    $('#mbFile').onchange = async e => {
+      const f = e.target.files[0]; if (!f) return;
+      const wb = XLSX.read(await f.arrayBuffer(), { type: 'array', cellDates: true });
+      const pick = wb.SheetNames.find(n => (XLSX.utils.sheet_to_json(wb.Sheets[n], { header: 1 }).slice(0, 30)).some(r => (r || []).some(c => /^(วัสดุ|material)$/i.test(String(c).trim())))) || wb.SheetNames[0];
+      const aoa = XLSX.utils.sheet_to_json(wb.Sheets[pick], { header: 1, defval: '', raw: false });
+      const at = $('#mbAt').value.replace('T', ' ');
+      $('#mbRes').innerHTML = '<div class="text-zinc-400 text-sm">กำลังตรวจไฟล์…</div>';
+      let pv; try { pv = await call('mb52Preview', { aoa: aoa, report_at: at }); } catch (ex) { $('#mbRes').innerHTML = `<div class="text-sm text-red-700">${esc(ex.message)}</div>`; return; }
+      const ok = pv.items.filter(i => !i.unitBad), bad = pv.items.filter(i => i.unitBad);
+      $('#mbRes').innerHTML = `<div class="grid grid-cols-2 md:grid-cols-4 gap-2 text-center">
+          <div class="card p-3"><div class="text-xs text-zinc-500">แถวในไฟล์</div><b class="text-xl">${pv.total}</b></div>
+          <div class="card p-3"><div class="text-xs text-zinc-500">รหัสพัสดุ</div><b class="text-xl">${pv.materials}</b></div>
+          <div class="card p-3"><div class="text-xs text-zinc-500">ตรงกับชุดอุปกรณ์ (จะปรับยอด)</div><b class="text-xl text-green-700">${ok.length}</b></div>
+          <div class="card p-3"><div class="text-xs text-zinc-500">ชุดอุปกรณ์ที่ไม่มีใน MB52 (คงยอดเดิม)</div><b class="text-xl text-amber-700">${pv.missing.length}</b></div></div>
+        <div class="text-xs text-zinc-500 mt-2">เวลาข้อมูล MB52: ${esc(thDateTime(pv.report_at))}</div>
+        <div class="overflow-x-auto mt-2"><table class="w-full text-sm" id="mbTbl"><thead><tr class="text-left text-zinc-500 border-b"><th class="p-2">รายการ</th><th class="p-2 text-right">ยอดเดิม</th><th class="p-2 text-right">MB52</th><th class="p-2 text-right">หลังเวลาข้อมูล</th><th class="p-2 text-right">ยอดใหม่</th></tr></thead>
+          <tbody>${pv.items.map(i => `<tr class="border-b border-zinc-100 ${i.unitBad ? 'bg-amber-50' : ''}"><td class="p-2"><div>${esc(i.description)}</div><div class="text-xs text-zinc-500">${esc(i.material_code)} · ${esc(kitUnit(i.unit))}${i.locs ? ' · ที่เก็บ ' + esc(i.locs) : ''}${i.unitBad ? ` · <b class="text-amber-800">หน่วย MB52 = ${esc(i.mb52_unit)} ไม่ตรงกับชุดอุปกรณ์ ไม่ปรับยอด</b>` : ''}</div></td>
+            <td class="p-2 text-right">${i.old === '' ? '<span class="text-zinc-400">ยังไม่ตั้งยอด</span>' : kitNumTxt(i.old)}</td><td class="p-2 text-right">${kitNumTxt(i.mb52)}</td><td class="p-2 text-right">${i.since ? (i.since > 0 ? '+' : '') + kitNumTxt(i.since) : '-'}</td>
+            <td class="p-2 text-right font-semibold">${i.unitBad ? '-' : kitNumTxt(i.next)}</td></tr>`).join('') || '<tr><td class="p-3 text-zinc-400" colspan="5">ไม่มีรหัสพัสดุที่ตรงกับชุดอุปกรณ์</td></tr>'}</tbody></table></div>
+        ${pv.missing.length ? `<details class="mt-2"><summary class="cursor-pointer text-sm font-semibold">ชุดอุปกรณ์ที่ไม่มีใน MB52 (${pv.missing.length})</summary><div class="text-xs mt-1">${pv.missing.map(m => `<div>${esc(m.material_code)} · ${esc(m.description)}</div>`).join('')}</div></details>` : ''}
+        <button class="btn btn-p mt-3" id="mbGo">ยืนยันนำเข้า MB52 และปรับยอด (${ok.length} รายการ)</button>`;
+      $('#mbGo').onclick = async () => {
+        $('#mbGo').disabled = true;
+        const b64 = await new Promise(r => { const rd = new FileReader(); rd.onload = () => r(rd.result); rd.readAsDataURL(f); });
+        try {
+          const r = await call('mb52Commit', { aoa: aoa, report_at: at, fileName: f.name, fileBase64: b64 });
+          toast('นำเข้า MB52 แล้ว ' + r.import_id);
+          $('#mbRes').innerHTML = `<div class="card p-4 bg-green-50" id="mbDone">นำเข้าสำเร็จ ${esc(r.import_id)}: ปรับยอดชุดอุปกรณ์ ${r.matched} รายการ (ยอดเปลี่ยน ${r.changed})${r.unitBad ? ' · หน่วยไม่ตรง ไม่ปรับ ' + r.unitBad : ''} · <a class="underline" href="#bulk">ดูยอดพัสดุชุดอุปกรณ์</a></div>`;
+          lastBox();
+        } catch (ex) { $('#mbGo').disabled = false; }
+      };
+    };
     $('#impFile').onchange = async e => {
       const f = e.target.files[0]; if (!f) return;
       const buf = await f.arrayBuffer();
@@ -687,6 +729,7 @@ const PAGES = {
         const b64 = await new Promise(r => { const rd = new FileReader(); rd.onload = () => r(rd.result); rd.readAsDataURL(f); });
         const r = await call('commitImport', { rows: rows, fileName: f.name, fileBase64: b64 });
         toast('นำเข้าแล้ว ' + r.import_id); S.materials = null;
+        lastBox();
         $('#impRes').innerHTML = `<div class="card p-4 bg-green-50">นำเข้าสำเร็จ ${esc(r.import_id)}: ใหม่ ${r.added} · เปลี่ยน ${r.changed} · หายจาก SAP ${r.missing}</div>${countImpactBox(r.openCount, 'ปรับแล้ว')}`;
       };
     };
@@ -1526,19 +1569,26 @@ async function kitLoad(no, d) {
   };
   draw();
 }
+/* ข้อมูล IQ09 / MB52 ที่อัปโหลดล่าสุด (ยอดคงคลังปรับตามไฟล์ล่าสุดเสมอ) */
+function impLastHtml(st) {
+  const a = st.iq09, b = st.mb52;
+  return `<div><b>IQ09 ล่าสุด:</b> ${a ? esc(thDateTime(a.imported_at)) + ' · ' + esc(a.file_name || a.import_id) + ' · ' + esc(a.by) : '<span class="text-zinc-400">ยังไม่เคยนำเข้า</span>'}</div>
+    <div><b>MB52 ล่าสุด:</b> ${b ? 'ข้อมูล ณ ' + esc(thDateTime(b.report_at)) + ' · นำเข้า ' + esc(thDateTime(b.imported_at)) + ' · ' + esc(b.file_name || b.import_id) + ' · ' + esc(b.by) + ' · ปรับยอด ' + esc(b.matched) + ' รายการ' : '<span class="text-zinc-400">ยังไม่เคยนำเข้า</span>'}</div>`;
+}
 /* หน้า "พัสดุชุดอุปกรณ์": ยอดตามรอบตัดยอดล่าสุด รอตัด คงเหลือโดยประมาณ รับเข้า/ตั้งยอด */
-const BULK_KIND = { ISSUE: 'ตัดยอดจ่ายงาน', RETURN: 'คืนยอด', RECEIVE: 'รับเข้า', COUNT: 'ตั้งยอดตรวจนับ' };
+const BULK_KIND = { ISSUE: 'ตัดยอดจ่ายงาน', RETURN: 'คืนยอด', RECEIVE: 'รับเข้า', COUNT: 'ตั้งยอดตรวจนับ', MB52: 'ปรับยอดตาม MB52' };
 PAGES.bulk = async function () {
   V(H('พัสดุชุดอุปกรณ์ (ไม่มีเลขผลิตภัณฑ์)') + '<div class="text-zinc-400">กำลังโหลด…</div>');
   const d = await call('bulkList', {});
   V(H('พัสดุชุดอุปกรณ์ (ไม่มีเลขผลิตภัณฑ์)', d.canPost ? '<button class="btn btn-o" id="bkPost">⟳ ตัดยอดตอนนี้</button>' : '') +
     `<div class="card p-4 mb-4 text-sm">ตัดยอด/คืนยอดเป็นรอบ ${d.slots.map(s => s.replace(':', '.')).join(' · ')} น. · รอบล่าสุด ${d.postedAt ? esc(thDateTime(d.postedAt)) : 'ยังไม่เคยตัดยอด'} · รอบถัดไป ${esc(thDateTime(d.nextPost))}
+      <div class="mt-2 pt-2 border-t">${impLastHtml(d)}${d.canImport ? ' <a class="underline text-violet-700 text-xs" href="#import">นำเข้า MB52 ใหม่</a>' : ''}</div>
       <div class="text-xs text-zinc-500 mt-1">"รอตัด" = ใบสั่งที่จ่ายงานแล้วแต่ยังไม่ถึงรอบ (ติดลบ = รอคืนยอด) · คงเหลือโดยประมาณ = ยอดรอบล่าสุด − รอตัด · รายการในชุดแก้ได้ที่ชีต KitSets ของไฟล์พัสดุ</div></div>
-    <div class="card overflow-x-auto"><table class="w-full text-sm"><thead><tr class="text-left text-zinc-500 border-b"><th class="p-2">รายการ</th><th class="p-2 text-right">ยอดรอบล่าสุด</th><th class="p-2 text-right">รอตัด</th><th class="p-2 text-right">คงเหลือโดยประมาณ</th><th class="p-2"></th></tr></thead>
+    <div class="card overflow-x-auto"><table class="w-full text-sm"><thead><tr class="text-left text-zinc-500 border-b"><th class="p-2">รายการ</th><th class="p-2 text-right">ยอดรอบล่าสุด</th><th class="p-2 text-right">MB52</th><th class="p-2 text-right">รอตัด</th><th class="p-2 text-right">คงเหลือโดยประมาณ</th><th class="p-2"></th></tr></thead>
       <tbody>${d.rows.map(r => `<tr class="border-b border-zinc-100" data-bk="${esc(r.stock_key)}"><td class="p-2"><div>${esc(r.description)}</div><div class="text-xs text-zinc-500">${r.material_code ? esc(r.material_code) + ' · ' : ''}${esc(kitUnit(r.unit))}${r.kits ? ' · ชุดเสา ' + esc(r.kits) : ''}</div></td>
-        <td class="p-2 text-right">${r.on_hand === '' ? '<span class="text-zinc-400">ยังไม่ตั้งยอด</span>' : kitNumTxt(r.on_hand)}</td><td class="p-2 text-right">${r.pending ? kitNumTxt(r.pending) : '-'}</td>
+        <td class="p-2 text-right">${r.on_hand === '' ? '<span class="text-zinc-400">ยังไม่ตั้งยอด</span>' : kitNumTxt(r.on_hand)}</td><td class="p-2 text-right text-zinc-500">${r.mb52_qty !== undefined && r.mb52_qty !== '' ? kitNumTxt(r.mb52_qty) : '-'}</td><td class="p-2 text-right">${r.pending ? kitNumTxt(r.pending) : '-'}</td>
         <td class="p-2 text-right font-semibold ${r.est !== '' && r.est < 0 ? 'text-red-700' : ''}">${r.est === '' ? '-' : kitNumTxt(r.est)}</td>
-        <td class="p-2 whitespace-nowrap">${d.canEdit ? `<button class="btn btn-o !py-1 !px-2 text-xs" data-bkr="${esc(r.stock_key)}">+ รับเข้า</button> <button class="btn btn-o !py-1 !px-2 text-xs" data-bkc="${esc(r.stock_key)}">ตั้งยอด</button>` : ''}</td></tr>`).join('') || '<tr><td class="p-3 text-zinc-400" colspan="5">ยังไม่มีรายการ</td></tr>'}</tbody></table></div>
+        <td class="p-2 whitespace-nowrap">${d.canEdit ? `<button class="btn btn-o !py-1 !px-2 text-xs" data-bkr="${esc(r.stock_key)}">+ รับเข้า</button> <button class="btn btn-o !py-1 !px-2 text-xs" data-bkc="${esc(r.stock_key)}">ตั้งยอด</button>` : ''}</td></tr>`).join('') || '<tr><td class="p-3 text-zinc-400" colspan="6">ยังไม่มีรายการ</td></tr>'}</tbody></table></div>
     <div class="card p-4 mt-4"><h3 class="font-semibold mb-2">ประวัติล่าสุด</h3>${d.log.map(g => `<div class="text-xs py-1 border-b border-zinc-100 flex justify-between gap-2"><span>${esc(thDateTime(g.ts))} · ${esc(BULK_KIND[g.kind] || g.kind)} · ${esc(g.note || g.stock_key)}${g.ref_no ? ' · ' + esc(g.ref_no) : ''} · ${esc(g.by)}</span><span class="whitespace-nowrap ${+g.change < 0 ? 'text-red-700' : 'text-green-700'}">${+g.change > 0 ? '+' : ''}${kitNumTxt(g.change)} → ${kitNumTxt(g.balance)}</span></div>`).join('') || '<div class="text-sm text-zinc-400">ยังไม่มีประวัติ</div>'}</div>`);
   const adj = async (key, mode) => {
     const r = d.rows.find(x => x.stock_key === key);
@@ -1552,7 +1602,7 @@ PAGES.bulk = async function () {
 PAGES.order = async function (no, pre) {
   if (!pre) V(H('ใบสั่ง ' + esc(no)) + '<div class="text-zinc-400">กำลังโหลด…</div>');
   const [d] = pre ? [pre] : await Promise.all([call('getOrder', { order_no: no }, { silent: true }), Stock.get().catch(() => null)]);
-  const o = d.order, waiting = o.status === 'WAITING';
+  const o = d.order, waiting = o.status === 'WAITING' && !has('VIEWER');   /* ผบส. ดูอย่างเดียว */
   V(H(esc(o.customer_name || o.ca_no || o.order_no), badge(ORDER_TH, o.status)) +
     `<div class="grid md:grid-cols-2 gap-4"><div class="card p-4">
       ${orderInfoRow('เลขใบสั่ง', esc(o.order_no))}${orderInfoRow('หมายเลขผู้ใช้ไฟ', esc(o.ca_no))}${orderInfoRow('ชื่อผู้ใช้ไฟ', esc(o.customer_name))}
@@ -1593,7 +1643,8 @@ PAGES.order = async function (no, pre) {
         <div class="grid md:grid-cols-2 gap-2"><button class="btn btn-p" data-done="SELF" ${d.lines.length ? '' : 'disabled'}>🛠 จ่ายงานให้ ผมต. ดำเนินการเอง</button><button class="btn btn-p" data-done="CONTRACTOR" ${d.lines.length ? '' : 'disabled'}>👷 จ่ายงานให้ผู้รับเหมาดำเนินการ</button></div>
         ${d.lines.length ? '' : '<div class="text-xs text-amber-700 mt-1">เพิ่มพัสดุก่อน</div>'}</div><button class="btn btn-o !border-red-600 !text-red-600" id="oCancel" ${d.lines.length ? '' : 'disabled'}>ยกเลิกใบสั่ง (คืนพัสดุ)</button>` : ''}
       ${o.status === 'ISSUED' && has('ISSUER', 'APPROVER') && !o.ct_done_at ? '<button class="btn btn-o !border-red-600 !text-red-600" id="oUndo">↩ ยกเลิกการจ่าย (คืนคงคลัง)</button>' : ''}
-      ${o.status === 'CANCELLED' ? '<button class="btn btn-o" id="oReopen">กลับเป็นรอจ่ายของ</button>' : ''}
+      ${o.status === 'CANCELLED' && !has('VIEWER') ? '<button class="btn btn-o" id="oReopen">กลับเป็นรอจ่ายของ</button>' : ''}
+      ${has('VIEWER') && o.status === 'WAITING' ? '<div class="w-full text-sm text-zinc-500">⏳ รอ ผมต. จ่ายพัสดุและจ่ายงาน (ดูสถานะได้อย่างเดียว)</div>' : ''}
       <a class="btn btn-o" href="#orders">กลับ</a></div>`);
   const reload = () => PAGES.order(no);
   laborBind(no, d, reload);

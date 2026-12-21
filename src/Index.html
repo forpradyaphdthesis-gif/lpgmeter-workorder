@@ -145,7 +145,7 @@ window.addEventListener('error', function (e) {
     </div>
     <div id="authBody"></div>
     <div id="authErr" class="hidden mt-3 text-xs bg-red-50 text-red-800 rounded-lg p-2 break-words"></div>
-    <p class="text-[11px] text-zinc-400 text-center mt-4" id="verTxt">เวอร์ชัน 2026-12-19.12</p>
+    <p class="text-[11px] text-zinc-400 text-center mt-4" id="verTxt">เวอร์ชัน 2026-12-21.1</p>
   </div>
 </div>
 
@@ -176,13 +176,13 @@ window.addEventListener('error', function (e) {
 const START_PAGE = (function () {   /* GitHub Pages อ่านจาก ?page=register (Apps Script ดูท้ายไฟล์) */
   try { return new URLSearchParams(location.search).get('page') || ''; } catch (e) { return ''; }
 })();
-const APP_VERSION = '2026-12-19.12';
+const APP_VERSION = '2026-12-21.1';
 try { document.getElementById('verTxt').textContent = 'เวอร์ชัน ' + APP_VERSION; } catch (e) {}   // เลขบนหน้า login มาจากตัวแปรนี้เสมอ (กันลืมแก้ในสองที่)
 // Apps Script ตัดข้อความระหว่างเครื่องหมายคอมเมนต์ออกจากสคริปต์ จึงห้ามมีสแลชตามด้วยดอกจันในสตริง (เช่น image/ดอกจัน) ต้องต่อสตริงแบบนี้แทน
 const IMG_ACCEPT = 'image/' + '*';
 const HOSTED = !(window.google && google.script && google.script.run);
 const API_URL = String(window.API_URL || '');
-const S = { token: null, user: null, boot: null, view: 'calendar', calMonth: null, selDay: null };
+const S = { token: null, user: null, boot: null, view: '', calMonth: null, selDay: null };
 try { S.token = localStorage.getItem('wo_token'); } catch (e) {}
 
 function rawCall(action, payload) {
@@ -320,7 +320,7 @@ const isAp = () => S.user && (S.user.role === 'HEAD' || S.user.role === 'APPROVE
 const isHead = () => S.user && S.user.role === 'HEAD';
 /* ระดับการเข้าถึง: ALL = ผู้อนุมัติ/หผ.มต. ทุกเมนู · TR = สังกัด ผมต. วัดโหลด + Dashboard kW · DASH = สังกัดอื่น ดู Dashboard kW อย่างเดียว */
 const acc = () => (S.user && S.user.access) || 'ALL';
-const homeView = () => acc() === 'ALL' ? 'calendar' : acc() === 'TR' ? 'tr' : 'trdash';
+const homeView = () => acc() === 'ALL' ? 'calendar' : 'stats';   // ผบส./สังกัดอื่น เริ่มที่ Dashboard ข้อมูลผู้บริหาร
 /* สแกนบาร์โค้ด/QR ด้วยกล้อง: ใช้ BarcodeDetector ของเบราว์เซอร์ ถ้าไม่มี (เช่น iPhone) โหลด ZXing มาใช้แทน */
 const ZXING_URL = 'https://cdn.jsdelivr.net/npm/@zxing/library@0.20.0/umd/index.min.js';
 function loadScript(src) { return new Promise((ok, ko) => { if ([...document.scripts].some(x => x.src === src)) return ok(); const t = document.createElement('script'); t.src = src; t.onload = ok; t.onerror = () => ko(new Error('โหลดตัวสแกนไม่สำเร็จ')); document.head.appendChild(t); }); }
@@ -641,6 +641,7 @@ function prefetch() {
 const invRole = () => S.boot.invRole || '';
 const invIssuer = () => invRole() === 'ISSUER' || invRole() === 'APPROVER';
 const crMenu = () => { const c = S.boot.counts || {};
+  if (acc() === 'PBS') return ['คำร้องติดตั้งและการจ่ายงานติดตั้ง/รื้อถอนมิเตอร์', [['crnew', '📝 ส่งคำร้อง']].concat(invRole() === 'VIEWER' ? [['crdisp', '📦 ติดตามการจ่ายงาน ผมต.']] : [])];
   return ['คำร้องติดตั้งและการจ่ายงานติดตั้ง/รื้อถอนมิเตอร์', [['crnew', '📝 ส่งคำร้อง']].concat(invRole() && (S.boot.pmt || invIssuer()) ? [['crdisp', '📦 ผมต.จ่ายงาน', (c.crToAck || 0) + (c.crToDispatch || 0)]] : [])]; };
 /* งานจ้างเหมาบุคคลภายนอกฯ (2026-12-19.7): เมนู 3 ชั้น ช่องที่ 4 ของรายการ = ชื่อเมนูย่อยที่ครอบอยู่ */
 const ctMenu = () => S.boot.pmt && invRole() ? ['งานจ้างเหมาบุคคลภายนอกฯ', [['ctrate', '💰 กรอกข้อมูลค่าแรงจ้างเหมา', 0, 'จ้างดำเนินการติดตั้ง/รื้อถอนมิเตอร์']]] : null;
@@ -649,18 +650,21 @@ const INV_PAGES = { invhome: 'home', invcount: 'count', invsearch: 'search', crd
 const invMenu = () => {
   if (!invRole()) return null;
   const items = [['invhome', '🏠 ภาพรวมคลังพัสดุ'], ['invcount', '✅ ตรวจนับคลัง'], ['invsearch', '🔍 ค้นหาพัสดุ'], ['invbulk', '🧰 พัสดุชุดอุปกรณ์ (ไม่มีเลขผลิตภัณฑ์)']];
-  if (invIssuer()) items.push(['invimport', '📥 นำเข้า IQ09']);
-  if (invRole() === 'APPROVER') items.push(['invreport', '📊 รายงานการจ่ายพัสดุ'], ['invusers', '👥 ผู้ใช้ระบบพัสดุ']);
+  if (invIssuer()) items.push(['invimport', '📥 นำเข้า IQ09 / MB52']);
+  if (invRole() === 'APPROVER' || acc() === 'ALL') items.push(['invreport', '📊 รายงานการจ่ายพัสดุ']);
+  if (invRole() === 'APPROVER') items.push(['invusers', '👥 ผู้ใช้ระบบพัสดุ']);
   return ['ระบบเบิกจ่ายพัสดุ', items];
 };
 const MENU = () => MENU_().filter(Boolean);
 /* ลำดับเมนูหลัก (prad กำหนด 18/12/2569): ข้อมูลผู้บริหาร → คำร้องติดตั้ง/จ่ายงาน → ใบงานของฉัน → งานหม้อแปลง → ระบบเบิกจ่ายพัสดุ → ข้อมูลพนักงานและยานพาหนะ → การกำหนดสิทธิ์ผู้ใช้ */
+/* สิทธิ์ตามบทบาท (prad กำหนด 21/12/2569): ALL = ผู้อนุมัติ + พนักงาน ผมต. ทุกเมนู · PBS = ผบส. ข้อมูลผู้บริหาร + คำร้อง/จ่ายงาน · DASH = ผจก. รจก. และสังกัดอื่น ข้อมูลผู้บริหาร */
+const EXEC_MENU = () => ['ข้อมูลผู้บริหาร', [['stats', '📊 Dashboard'], ['trdash', '📈 Dashboard โหลดหม้อแปลง (kW/kWh)'], ['calendar', '📅 ปฏิทินงาน']]];
 const MENU_ = () => {
-  if (acc() === 'TR') return [crMenu(), ctMenu(), ['งานหม้อแปลง', [['tr', '⚡ บันทึกผลการวัดโหลดหม้อแปลง'], ['trdash', '📈 Dashboard โหลดหม้อแปลง (kW/kWh)']]], invMenu()];
-  if (acc() === 'DASH') return [['ข้อมูลผู้บริหาร', [['trdash', '📈 Dashboard โหลดหม้อแปลง (kW/kWh)']]], crMenu(), invMenu()];
+  if (acc() === 'PBS') return [EXEC_MENU(), crMenu()];
+  if (acc() !== 'ALL') return [EXEC_MENU()];
   const c = S.boot.counts || {}, ap = isAp();
   return [
-    ['ข้อมูลผู้บริหาร', [['calendar', '📅 ปฏิทินงาน']].concat(ap ? [['stats', '📊 Dashboard'], ['trdash', '📈 Dashboard โหลดหม้อแปลง (kW/kWh)'], ['all', '🗃️ ใบงานทั้งหมด']] : [])],
+    ['ข้อมูลผู้บริหาร', [['calendar', '📅 ปฏิทินงาน'], ['stats', '📊 Dashboard'], ['trdash', '📈 Dashboard โหลดหม้อแปลง (kW/kWh)'], ['all', '🗃️ ใบงานทั้งหมด']]],
     crMenu(),
     ctMenu(),
     ['ใบงานของฉัน', [['new', '➕ เปิดใบสั่งงาน'], ['mine', '📋 ใบงานของฉัน', c.myOpen]].concat(ap ? [['approve', '✅ อนุมัติใบงาน', (c.toApprove || 0) + (c.toReview || 0)]] : [])],
@@ -694,7 +698,7 @@ function toggleSide(open) {
 }
 function go(v, arg) {
   if (!ctLeave()) return;
-  const ok = acc() === 'ALL' ? null : [].concat(...MENU().map(g => g[1].map(i => i[0])));   // ผู้ใช้ TR/DASH เปิดได้เฉพาะเมนูที่เห็น
+  const ok = acc() === 'ALL' ? null : [].concat(...MENU().map(g => g[1].map(i => i[0])));   // ผู้ใช้ ผบส./สังกัดอื่น เปิดได้เฉพาะเมนูที่เห็น
   if (!v || (ok && ok.indexOf(v) < 0) || (INV_PAGES[v] && !invRole())) v = homeView();
   S.view = v; renderNav();
   if (INV_PAGES[v]) return viewInv(arg || (v === 'crdisp' && (S.boot.counts || {}).crToAck ? 'orders/SUBMITTED' : INV_PAGES[v]));   // ผมต.จ่ายงาน: มีคำร้องรอรับทราบ = เปิดแท็บนั้นก่อน
@@ -787,7 +791,7 @@ function loadDay(ds) {
         <div><div class="text-sm font-semibold text-red-700 mb-1">ยานพาหนะใช้งาน (${vBusy.length})</div>${vBusy.map(v => `<div class="text-xs mb-1"><b>${esc(v.plate)}</b>${busyTxt(v.busy)}</div>`).join('') || '<div class="text-xs text-zinc-400">-</div>'}</div>
       </div>
       <p class="text-[11px] text-zinc-400 mt-2">ช่วงเวลาที่แสดงคือช่วงที่ติดงาน เวลาอื่นของวันถือว่าว่าง</p>
-      <button class="btn btn-p btn-s mt-3 w-full" onclick="go('new', {date:'${ds}'})">➕ เปิดใบสั่งงานวันนี้</button>`;
+      ${acc() === 'ALL' ? `<button class="btn btn-p btn-s mt-3 w-full" onclick="go('new', {date:'${ds}'})">➕ เปิดใบสั่งงานวันนี้</button>` : ''}`;
   }, err);
 }
 
@@ -1955,11 +1959,11 @@ function renderTrDash(d) {
         <div class="text-xs text-zinc-500 mb-1">${esc(t.location || '')}</div>
         <div class="text-xs mb-2">หน่วยการใช้ไฟฟ้า <b>${kwTxt(t.kwh)} kWh</b> (${t.hoursMeasured} ชั่วโมงที่วัด) · kW สูงสุด <b>${kwTxt(t.maxKw)} kW</b> ช่วง ${HR(t.maxHour)}${t.maxPct !== '' ? ` (${kwTxt(t.maxPct)}% ของ kVA)` : ''}</div>
         <div class="viz" data-trc="${i}"></div>
-        <div class="text-[11px] text-zinc-500 mt-2">ค่าที่วัด ${t.readings.length} ครั้ง${acc() !== 'DASH' ? ' (แตะเพื่อดูรายละเอียด)' : ''}:</div>
-        <div class="flex flex-wrap gap-1 mt-1">${t.readings.map(r => `<${acc() !== 'DASH' ? 'button type="button"' : 'span'} class="pill bg-zinc-100 text-zinc-700 text-[11px]" data-rd="${esc(r.load_id)}">${thTime(r.at)} · ${kwTxt(r.kw)} kW</${acc() !== 'DASH' ? 'button' : 'span'}>`).join('')}</div></div>`).join('')
+        <div class="text-[11px] text-zinc-500 mt-2">ค่าที่วัด ${t.readings.length} ครั้ง${acc() === 'ALL' ? ' (แตะเพื่อดูรายละเอียด)' : ''}:</div>
+        <div class="flex flex-wrap gap-1 mt-1">${t.readings.map(r => `<${acc() === 'ALL' ? 'button type="button"' : 'span'} class="pill bg-zinc-100 text-zinc-700 text-[11px]" data-rd="${esc(r.load_id)}">${thTime(r.at)} · ${kwTxt(r.kw)} kW</${acc() === 'ALL' ? 'button' : 'span'}>`).join('')}</div></div>`).join('')
       || '<div class="card p-3 text-sm text-zinc-500">ยังไม่มีผลการวัดโหลดในวันที่เลือก</div>'}</div>`;
   $('#dTr').onchange = () => { TD.tr = $('#dTr').value; renderTrDash(d); };
-  if (acc() !== 'DASH') $$('#dTrs button[data-rd]').forEach(b => b.onclick = () => call('getTrLoad', { load_id: b.dataset.rd }).then(trShowLoad, err));
+  if (acc() === 'ALL') $$('#dTrs button[data-rd]').forEach(b => b.onclick = () => call('getTrLoad', { load_id: b.dataset.rd }).then(trShowLoad, err));
   const hours = (arr, tipOf) => arr.map((h, i) => ({ v: h.n ? (kwh ? h.kwh : h.kw) : null, x1: pad(i) + '.00', tip: `<b>${thDate(d.date)} ${HR(i)}</b><br>` + (h.n ? tipOf(h) : 'ไม่มีการวัดในชั่วโมงนี้'),
     row: [HR(i), h.n ? kwTxt(h.kw) : '-', h.n ? kwTxt(h.kwh) : '-', h.n] }));
   const empty = 'ยังไม่มีผลการวัดโหลดในวันที่เลือก';
