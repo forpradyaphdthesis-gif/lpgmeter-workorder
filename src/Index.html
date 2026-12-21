@@ -176,7 +176,7 @@ window.addEventListener('error', function (e) {
 const START_PAGE = (function () {   /* GitHub Pages อ่านจาก ?page=register (Apps Script ดูท้ายไฟล์) */
   try { return new URLSearchParams(location.search).get('page') || ''; } catch (e) { return ''; }
 })();
-const APP_VERSION = '2026-12-21.5';
+const APP_VERSION = '2026-12-21.7';
 try { document.getElementById('verTxt').textContent = 'เวอร์ชัน ' + APP_VERSION; } catch (e) {}   // เลขบนหน้า login มาจากตัวแปรนี้เสมอ (กันลืมแก้ในสองที่)
 // Apps Script ตัดข้อความระหว่างเครื่องหมายคอมเมนต์ออกจากสคริปต์ จึงห้ามมีสแลชตามด้วยดอกจันในสตริง (เช่น image/ดอกจัน) ต้องต่อสตริงแบบนี้แทน
 const IMG_ACCEPT = 'image/' + '*';
@@ -370,15 +370,35 @@ function custLoad() {
   }, e => { CUSTP = null; if (CUST) return CUST; throw e; });
   return CUST ? Promise.resolve(CUST) : CUSTP;
 }
+/* ฐานข้อมูลใหญ่ (ค้นที่ server): จำผลที่ค้นแล้วไว้ในหน้าเว็บ ค้นหมายเลขเดิมซ้ำได้ทันที */
+const CUSTQ = new Map();
+function custFindSrv(ca, pea) {
+  const k = ckey(ca) + '|' + ckey(pea);
+  if (!CUSTQ.has(k)) CUSTQ.set(k, call('lookupCustomer', { ca: ca, pea: pea }, { silent: true }).catch(e => { CUSTQ.delete(k); throw e; }));
+  return CUSTQ.get(k);
+}
+/** ค้นหลายหมายเลขในการเรียก server ครั้งเดียว → [{key, kind, rec}] */
+function custFindMany(cas, peas) {
+  return custLoad().catch(() => ({ big: true })).then(d => {
+    if (!(d.big || !d.rows)) return Promise.all(cas.map(x => custFind(x, '').then(r => ({ key: x, kind: 'ca', rec: r.matches[0] || null })))
+      .concat(peas.map(x => custFind('', x).then(r => ({ key: x, kind: 'pea', rec: r.matches[0] || null })))));
+    return call('lookupCustomers', { cas: cas, peas: peas }, { silent: true }).then(r => {
+      const one = m => m ? { ca: m.ca, name: m.name, addr: m.addr, pea: peaNo(m.pea), mru: m.mru } : null;
+      const L = cas.map(x => ({ key: x, kind: 'ca', rec: one((r.byCa[ckey(x)] || [])[0]) })).concat(peas.map(x => ({ key: x, kind: 'pea', rec: one(r.map[ckey(x)]) })));
+      L.forEach(x => { if (x.rec) CUSTQ.set(x.kind === 'ca' ? ckey(x.key) + '|' : '|' + ckey(x.key), Promise.resolve({ matches: [x.rec], partial: false, file: d.file })); });
+      return L;
+    });
+  });
+}
 function custFind(ca, pea) {
   const a = ckey(ca), p = ckey(pea);
   return custLoad().then(d => {
-    if (d.big || !d.rows) return call('lookupCustomer', { ca: ca, pea: pea }, { silent: true });
+    if (d.big || !d.rows) return custFindSrv(ca, pea);
     const hit = r => (!a || ckey(r[0]) === a) && (!p || ckey(r[3]) === p);
     let rows = d.rows.filter(hit), partial = false;
     if (!rows.length && a && p) { rows = d.rows.filter(r => ckey(r[0]) === a || ckey(r[3]) === p); partial = rows.length > 0; }
     return { matches: rows.slice(0, 20).map(r => ({ ca: r[0], name: r[1], addr: r[2], pea: peaNo(r[3]) })), partial: partial, file: d.file };
-  }, () => call('lookupCustomer', { ca: ca, pea: pea }, { silent: true }));
+  }, () => custFindSrv(ca, pea));
 }
 function modal(html, opts) {
   opts = opts || {};
@@ -931,9 +951,7 @@ function viewOrderForm(arg) {
   const findMulti = (tc, tp) => {
     const msg = $('#cMsg'); msg.innerHTML = '<span class="text-zinc-500">กำลังค้นหา ' + (tc.length + tp.length) + ' หมายเลข…</span>';
     const seen = {};
-    const jobs = tc.map(x => custFind(x, '').then(r => ({ key: x, kind: 'ca', rec: r.matches[0] || null })))
-      .concat(tp.map(x => custFind('', x).then(r => ({ key: x, kind: 'pea', rec: r.matches[0] || null }))));
-    return Promise.all(jobs).then(L => {
+    return custFindMany(tc, tp).then(L => {
       L.forEach(x => { x.pea = x.rec ? x.rec.pea : x.kind === 'pea' ? peaNo(x.key) : ''; });
       L = L.filter(x => { const k = ckey(x.pea || x.key); if (seen[k]) return false; seen[k] = 1; return true; });
       cust.multi = L; cust.looked = true;
