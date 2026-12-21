@@ -176,7 +176,7 @@ window.addEventListener('error', function (e) {
 const START_PAGE = (function () {   /* GitHub Pages อ่านจาก ?page=register (Apps Script ดูท้ายไฟล์) */
   try { return new URLSearchParams(location.search).get('page') || ''; } catch (e) { return ''; }
 })();
-const APP_VERSION = '2026-12-21.7';
+const APP_VERSION = '2026-12-21.8';
 try { document.getElementById('verTxt').textContent = 'เวอร์ชัน ' + APP_VERSION; } catch (e) {}   // เลขบนหน้า login มาจากตัวแปรนี้เสมอ (กันลืมแก้ในสองที่)
 // Apps Script ตัดข้อความระหว่างเครื่องหมายคอมเมนต์ออกจากสคริปต์ จึงห้ามมีสแลชตามด้วยดอกจันในสตริง (เช่น image/ดอกจัน) ต้องต่อสตริงแบบนี้แทน
 const IMG_ACCEPT = 'image/' + '*';
@@ -912,10 +912,13 @@ function viewOrderForm(arg) {
       const L = cust.multi, ok = L.filter(x => x.pea), wl = L.some(x => x.rec && x.rec.req);
       box.innerHTML = `<div class="bg-white border border-[#d9c8ea] rounded-lg p-2"><div class="text-xs font-semibold text-[#5b2c83] mb-1">ผู้ใช้ไฟฟ้า ${ok.length} ราย → เปิดใบสั่งย่อย ${ok.length} รายการในใบสั่งนี้${wl ? ' (จากไฟล์ใบงานตรวจสอบมิเตอร์)' : ''}</div>
         <div class="overflow-x-auto max-h-[60vh]"><table class="tbl text-sm" id="cMulti"><thead><tr><th>#</th>${wl ? '<th>เลขที่ใบงาน / MRU</th>' : ''}<th>หมายเลขผู้ใช้ไฟ</th><th>ชื่อ</th><th>ที่อยู่</th><th>หมายเลข PEA</th>${wl ? '<th>พิกัด</th>' : ''}</tr></thead><tbody>
-        ${L.map((x, k) => `<tr class="${x.pea ? '' : 'bg-red-50'}"><td>${k + 1}</td>${wl ? `<td class="font-mono text-xs whitespace-nowrap">${esc(x.rec && x.rec.req || '')}<div class="text-[10px] text-zinc-500">${esc(x.rec && x.rec.mru || '')}</div></td>` : ''}<td class="font-mono">${esc(x.rec ? x.rec.ca || '-' : x.kind === 'ca' ? x.key : '-')}</td>
-          <td>${x.rec ? esc(x.rec.name) : `<span class="text-red-700 text-xs">${x.pea ? 'ไม่พบในข้อมูลผู้ใช้ไฟฟ้า (เปิดใบสั่งย่อยตาม PEA)' : 'ไม่พบหมายเลขผู้ใช้ไฟนี้ จะไม่เปิดใบสั่งย่อย'}</span>`}</td>
-          <td class="text-xs">${x.rec ? esc(x.rec.addr) : ''}</td><td class="font-mono">${esc(x.pea || '-')}</td>${wl ? `<td class="text-xs whitespace-nowrap">${x.rec && x.rec.lat ? mapLink(x.rec.lat, x.rec.lng) : '-'}</td>` : ''}</tr>`).join('')}</tbody></table></div>
+        ${L.map((x, k) => { const mi = f => `<input class="inp !py-1 text-sm ${f === 'pea' ? 'font-mono' : ''}" data-mi="${k}" data-mf="${f}" value="${esc(x.man[f] || '')}" placeholder="${{ name: 'ชื่อ (ถ้าทราบ)', addr: 'ที่อยู่ (ถ้าทราบ)', pea: 'PEA (ถ้าทราบ)' }[f]}">`;
+          return `<tr class="${x.rec ? '' : 'bg-amber-50'}"><td>${k + 1}</td>${wl ? `<td class="font-mono text-xs whitespace-nowrap">${esc(x.rec && x.rec.req || '')}<div class="text-[10px] text-zinc-500">${esc(x.rec && x.rec.mru || '')}</div></td>` : ''}<td class="font-mono">${esc(x.rec ? x.rec.ca || '-' : x.kind === 'ca' ? x.key : '-')}</td>
+          <td>${x.rec ? esc(x.rec.name) : x.man ? `<div class="text-amber-800 text-[11px] mb-0.5">ไม่พบในฐานข้อมูล กรอกเท่าที่ทราบ (ไม่บังคับ)</div>${mi('name')}` : ''}</td>
+          <td class="text-xs">${x.rec ? esc(x.rec.addr) : x.man ? mi('addr') : ''}</td><td class="font-mono">${x.rec || x.kind !== 'ca' || !x.man ? esc(x.pea || '-') : mi('pea')}</td>${wl ? `<td class="text-xs whitespace-nowrap">${x.rec && x.rec.lat ? mapLink(x.rec.lat, x.rec.lng) : '-'}</td>` : ''}</tr>`; }).join('')}</tbody></table></div>
+  ${L.some(x => x.man) ? '<div class="text-[11px] text-zinc-500 mt-1">รายที่ไม่พบในฐานข้อมูลยังเปิดเป็นใบสั่งย่อยได้ ถ้าไม่ทราบ PEA ระบบใช้หมายเลขผู้ใช้ไฟแทนไว้ก่อน (PEA แสดงว่า "ยังไม่ทราบ")</div>' : ''}
 </div>`;
+      $$('#cMulti [data-mi]').forEach(inp => inp.oninput = () => { const x = L[+inp.dataset.mi]; x.man[inp.dataset.mf] = inp.value; if (inp.dataset.mf === 'pea') { x.pea = manPea(x); syncMulti(); } });
       return;
     }
     if (!(ca || pea)) { box.innerHTML = ''; return; }
@@ -948,18 +951,20 @@ function viewOrderForm(arg) {
     }, e => { msg.innerHTML = `<span class="text-red-700">${esc(e.message || e)}</span>`; paintCust(); });
   };
   /* หลายหมายเลข (เว้นวรรค): ค้นทีละหมายเลข แล้วเติมใบสั่งย่อยด้านล่างให้อัตโนมัติ (ประเภทมิเตอร์ + รายการ PEA) */
+  // รายที่ไม่พบ: PEA ที่ผู้ใช้กรอก หรือรหัสชั่วคราว CA-<หมายเลขผู้ใช้ไฟ>
+  const manPea = x => x.man && x.man.pea.trim() ? peaNo(x.man.pea) : x.kind === 'ca' ? 'CA-' + ckey(x.key) : x.kind === 'pea' ? peaNo(x.key) : '';
+  const syncMulti = () => { const ok = cust.multi.filter(x => x.pea); $('#oPea').value = ok.map(x => x.pea).join('\n'); $('#oQty').value = ok.length; togIt(); peaCnt(); };
   const findMulti = (tc, tp) => {
     const msg = $('#cMsg'); msg.innerHTML = '<span class="text-zinc-500">กำลังค้นหา ' + (tc.length + tp.length) + ' หมายเลข…</span>';
     const seen = {};
     return custFindMany(tc, tp).then(L => {
-      L.forEach(x => { x.pea = x.rec ? x.rec.pea : x.kind === 'pea' ? peaNo(x.key) : ''; });
+      L.forEach(x => { if (!x.rec) x.man = { name: '', addr: '', pea: '' }; x.pea = x.rec ? x.rec.pea : manPea(x); });
       L = L.filter(x => { const k = ckey(x.pea || x.key); if (seen[k]) return false; seen[k] = 1; return true; });
       cust.multi = L; cust.looked = true;
-      const ok = L.filter(x => x.pea), found = L.filter(x => x.rec).length, bad = L.filter(x => !x.pea).length;
-      msg.innerHTML = `<span class="${bad ? 'text-amber-700' : 'text-green-700'}">✓ พบข้อมูล ${found} จาก ${L.length} หมายเลข · เปิดใบสั่งย่อยให้ ${ok.length} รายการด้านล่างแล้ว${bad ? ` · ไม่พบหมายเลขผู้ใช้ไฟ ${bad} รายการ` : ''}</span>`;
+      const ok = L.filter(x => x.pea), found = L.filter(x => x.rec).length, bad = L.length - found;
+      msg.innerHTML = `<span class="${bad ? 'text-amber-700' : 'text-green-700'}">✓ พบข้อมูล ${found} จาก ${L.length} หมายเลข · เปิดใบสั่งย่อยให้ ${ok.length} รายการด้านล่างแล้ว${bad ? ` · ไม่พบในฐานข้อมูล ${bad} ราย กรอกชื่อ/ที่อยู่/PEA เท่าที่ทราบได้ในตาราง (ไม่บังคับ)` : ''}</span>`;
       if ($('#oItType').value === 'NONE') $('#oItType').value = 'METER';
-      $('#oPea').value = ok.map(x => x.pea).join('\n'); $('#oQty').value = ok.length;
-      togIt(); peaCnt(); paintCust();
+      syncMulti(); paintCust();
     }, e => { msg.innerHTML = `<span class="text-red-700">${esc(e.message || e)}</span>`; });
   };
   ['#cCa', '#cPea'].forEach(id => {
@@ -1056,9 +1061,9 @@ function viewOrderForm(arg) {
     if (ap && !ap.category) return err(new Error('กรุณาเลือกหมวดหมู่งานก่อนอนุมัติ'));
     const payload = {
       wo_no: o ? o.wo_no : '', title: $('#oTitle').value, detail: o && !o.cust_ca && !o.cust_pea ? o.detail : '',
-      ...(cust.multi ? { multi: true, cust_ca: cust.multi.filter(x => x.pea && x.rec && x.rec.ca).map(x => x.rec.ca).join(', '), cust_pea: cust.multi.filter(x => x.pea).map(x => x.pea).join(', '),
+      ...(cust.multi ? { multi: true, cust_ca: cust.multi.filter(x => x.pea && (x.rec ? x.rec.ca : x.kind === 'ca')).map(x => x.rec ? x.rec.ca : x.key).join(', '), cust_pea: cust.multi.filter(x => x.pea).map(x => x.pea).join(', '),
           cust_name: 'ผู้ใช้ไฟ ' + cust.multi.filter(x => x.pea).length + ' ราย (ดูในใบสั่งย่อย)', cust_addr: '',
-          items_cust: cust.multi.filter(x => x.pea && x.rec).map(x => ({ pea: x.pea, ca: x.rec.ca, name: x.rec.name, addr: x.rec.addr, lat: x.rec.lat || '', lng: x.rec.lng || '', mru: x.rec.mru || '', req: x.rec.req || '', jdate: x.rec.jdate || '', rnote: x.rec.rnote || '' })) }
+          items_cust: cust.multi.filter(x => x.pea && (x.rec || x.man)).map(x => x.rec ? x : Object.assign({}, x, { rec: { ca: x.kind === 'ca' ? x.key : '', name: x.man.name.trim(), addr: x.man.addr.trim() } })).map(x => ({ pea: x.pea, ca: x.rec.ca, name: x.rec.name, addr: x.rec.addr, lat: x.rec.lat || '', lng: x.rec.lng || '', mru: x.rec.mru || '', req: x.rec.req || '', jdate: x.rec.jdate || '', rnote: x.rec.rnote || '' })) }
         : { cust_ca: $('#cCa').value.trim(), cust_pea: $('#cPea').value.trim(), cust_name: custName(), cust_addr: custAddr() }),
       meter_type: cust.mt, sug_category: $('#oCat').value, category_other: $('#oOther').value, job_detail: $('#oJob').value, note: $('#oNote').value,
       start_at: $('#oStart').value.replace('T', ' '), end_at: o && o.end_at ? o.end_at : '', due_req: $('#oDue').value,
@@ -1290,7 +1295,7 @@ function itemEdit(i, o, open) {
   return `<div class="border-2 rounded-xl p-2 ${itemCls(i, open)}" data-item="${pea}">
     ${ord ? `<div data-ihead>${itemView(i, null).replace(/border rounded-lg px-2 py-1 (bg-[\w-]+ border-[\w-]+)?/, 'px-1 ')}</div>`
       // ใบสั่งย่อยที่ย่อไว้: แสดงเฉพาะ PEA No. ชื่อผู้ใช้ไฟ และ CA (ผลที่บันทึกแล้วดูได้เมื่อกดเปิด)
-      : `<div data-ihead class="cursor-pointer flex flex-wrap items-center gap-x-3 gap-y-0.5 px-1 text-sm"><span>PEA <b class="font-mono">${pea}</b></span>
+      : `<div data-ihead class="cursor-pointer flex flex-wrap items-center gap-x-3 gap-y-0.5 px-1 text-sm"><span>PEA <b class="font-mono">${peaTxt(i.pea_no)}</b></span>
         <span class="${i.cust_name ? '' : 'text-zinc-400'}">${i.cust_name ? esc(i.cust_name) : 'ไม่มีชื่อผู้ใช้ไฟ'}</span><span class="text-xs text-zinc-600">CA <span class="font-mono">${i.cust_ca ? esc(i.cust_ca) : '-'}</span></span>
         ${itemWlLine(i)}</div>`}
     <div class="flex flex-wrap items-center gap-2 mt-1 px-1">
@@ -1407,19 +1412,22 @@ function measText(m) {
 }
 /* ใบสั่งย่อยจากไฟล์ใบงานตรวจสอบมิเตอร์: เลขที่ใบงาน ที่อยู่ พิกัด (ลิงก์ Google Maps) สาเหตุ */
 function itemWlLine(i) {
-  if (!i.req_no && !i.cust_lat && !i.cust_mru) return '';
-  const cause = (String(i.req_note || '').match(/สาเหตุ:\s*(.+)$/) || [])[1];
-  return `<div class="basis-full text-xs text-zinc-700 flex flex-wrap gap-x-3 gap-y-0.5 items-center">
+  if (!i.req_no && !i.cust_lat && !i.cust_mru && !i.cust_addr) return '';
+  const cause = (String(i.req_note || '').match(/สาเหตุ:\s*(.+)$/) || [])[1], wl = i.req_no || i.cust_lat;   // wl = มาจากไฟล์ใบงาน (มีพิกัด/เลขที่ใบงาน)
+  return `${i.cust_mru || wl ? `<div class="basis-full text-xs text-zinc-700 flex flex-wrap gap-x-3 gap-y-0.5 items-center">
     <span>MRU <b class="font-mono">${i.cust_mru ? esc(i.cust_mru) : '-'}</b></span>
-    <span>พิกัด ${i.cust_lat ? '<b>' + mapLink(i.cust_lat, i.cust_lng) + '</b>' : '<span class="text-zinc-400">ไม่มีในไฟล์ใบงาน</span>'}</span>
-    ${i.req_no ? `<span class="text-zinc-500">ใบงาน <span class="font-mono">${esc(i.req_no)}</span></span>` : ''}</div>
+    ${wl ? `<span>พิกัด ${i.cust_lat ? '<b>' + mapLink(i.cust_lat, i.cust_lng) + '</b>' : '<span class="text-zinc-400">ไม่มีในไฟล์ใบงาน</span>'}</span>` : ''}
+    ${i.req_no ? `<span class="text-zinc-500">ใบงาน <span class="font-mono">${esc(i.req_no)}</span></span>` : ''}</div>` : ''}
     ${i.cust_addr || cause ? `<div class="basis-full text-xs text-zinc-500">${[esc(i.cust_addr || ''), cause ? 'สาเหตุ: ' + esc(cause) : ''].filter(Boolean).join(' · ')}</div>` : ''}`;
 }
+/* ผู้ใช้ไฟที่ไม่พบในฐานข้อมูลและยังไม่ทราบ PEA: ใบสั่งย่อยใช้รหัสชั่วคราว CA-<หมายเลขผู้ใช้ไฟ> */
+const peaTmp = p => /^CA-/i.test(String(p || ''));
+const peaTxt = p => peaTmp(p) ? '<span class="text-amber-700 font-sans font-normal">ยังไม่ทราบ</span>' : esc(p);
 const RES_LABEL = { DONE: '✓ ปฏิบัติงานแล้วเสร็จ', FAIL: '✕ ดำเนินการไม่ได้' };
 function itemView(i, o) {
   const b = S.boot, insCls = { NORMAL: 'bg-green-100 text-green-800', DAMAGED: 'bg-amber-100 text-amber-800', VIOLATION: 'bg-red-100 text-red-800' };
   return `<div class="text-sm border rounded-lg px-2 py-1 ${i.result === 'DONE' ? 'bg-green-50 border-green-200' : i.result === 'FAIL' ? 'bg-red-50 border-red-200' : ''}"><div class="flex flex-wrap items-center gap-2">
-    <span class="font-mono">${esc(i.pea_no)}</span>${i.cust_name ? `<span class="text-xs text-zinc-600">${esc(i.cust_name)}${i.cust_ca ? ' · CA <span class="font-mono">' + esc(i.cust_ca) + '</span>' : ''}</span>` : ''}
+    <span class="font-mono">${peaTxt(i.pea_no)}</span>${i.cust_name || i.cust_ca ? `<span class="text-xs text-zinc-600">${esc(i.cust_name || '')}${i.cust_ca ? (i.cust_name ? ' · ' : '') + 'CA <span class="font-mono">' + esc(i.cust_ca) + '</span>' : ''}</span>` : ''}
     ${i.result ? `<b class="${i.result === 'DONE' ? 'text-green-700' : 'text-red-700'}">${RES_LABEL[i.result]}</b>` : '<span class="text-xs text-zinc-400">ยังไม่บันทึกผล</span>'}
     ${i.inspect && b.inspect[i.inspect] ? `<span class="pill ${insCls[i.inspect]}">${esc(b.inspect[i.inspect])}${i.cause ? ': ' + esc(i.cause) : ''}</span>` : ''}
     ${i.result_note ? `<span class="text-xs text-zinc-600">${esc(i.result_note)}</span>` : ''}
@@ -1764,7 +1772,7 @@ function openOrder(wo) {
           // ใบสั่งย่อยที่ยังไม่บันทึกผล: ยืนยันแล้วย้ายไปใบสั่งงานใหม่อัตโนมัติ
           const pend = o.items.filter(i => !i.result);
           const carry = pend.length > 0 && pend.length < o.items.length;   // ยังไม่ได้บันทึกเลย: ให้เซิร์ฟเวอร์แจ้งสิ่งที่ขาด
-          if (carry && !(await ask('ส่งปิดงานโดยมีงานคงค้าง', `ยังไม่ได้บันทึกผล ${pend.length} หมายเลข: <span class="font-mono">${pend.slice(0, 10).map(i => esc(i.pea_no)).join(', ')}${pend.length > 10 ? ' …' : ''}</span><br>ระบบจะปิดงานส่วนที่ทำแล้ว และเปิดใบสั่งงานใหม่ให้หมายเลขที่ยังไม่ได้ทำโดยอัตโนมัติ (ผู้ควบคุมงาน ผู้ปฏิบัติงาน และรถเดิม ผู้อนุมัติแก้ไขได้)`, 'ส่งปิดงานและเปิดใบงานคงค้าง', 'btn-g'))) return;
+          if (carry && !(await ask('ส่งปิดงานโดยมีงานคงค้าง', `ยังไม่ได้บันทึกผล ${pend.length} หมายเลข: <span class="font-mono">${pend.slice(0, 10).map(i => peaTmp(i.pea_no) ? 'CA ' + esc(i.cust_ca || i.pea_no.slice(3)) : esc(i.pea_no)).join(', ')}${pend.length > 10 ? ' …' : ''}</span><br>ระบบจะปิดงานส่วนที่ทำแล้ว และเปิดใบสั่งงานใหม่ให้หมายเลขที่ยังไม่ได้ทำโดยอัตโนมัติ (ผู้ควบคุมงาน ผู้ปฏิบัติงาน และรถเดิม ผู้อนุมัติแก้ไขได้)`, 'ส่งปิดงานและเปิดใบงานคงค้าง', 'btn-g'))) return;
           const r = await call('submitResult', { wo_no: wo, result_detail: el.querySelector('#rDet').value, carry: carry });
           sessionStorage.removeItem('rDet_' + wo);
           after(r && r.carried_wo ? `บันทึกปิดงานแล้ว · งานคงค้าง ${r.carried} หมายเลข เปิดใบสั่งงานใหม่ ${r.carried_wo}` : 'บันทึกปิดงานแล้ว ส่งให้ผู้อนุมัติตรวจสอบ');
