@@ -123,6 +123,9 @@ function parseReadings_(raw) {
 /** งานตรวจสอบมิเตอร์รายย่อย: ใบสั่งย่อยที่ปฏิบัติงานแล้วเสร็จต้องระบุผลการตรวจสอบ */
 const INSPECT_CATS = ['4.5'];
 const INSPECT = { NORMAL: 'มิเตอร์ทำงานปกติ', DAMAGED: 'มิเตอร์ชำรุด', VIOLATION: 'ละเมิดการใช้ไฟฟ้า' };
+/** รายการให้เลือกตอนบันทึกผลตรวจสอบมิเตอร์ (2026-12-22.5) ผลิตภัณฑ์นอกรายการเลือก "อื่นๆ" แล้วระบุชื่อ */
+const METER_BRANDS = ['MAHAJAK', 'MITSUBISHI', 'TTC', 'HOLLEY', 'ENERGY MAX', 'EP', 'IPG', 'JAA', 'PRECISE', 'TC KAIFA', 'KY', 'FUJI', 'MAS', 'GUNKUL', 'IPOWER', 'VENINE', 'EDMI'];
+const METER_AMPS = ['5(15)', '15(45)', '30(100)', '5(100)', '5(6)'];
 const DAMAGE_CAUSES = ['หมุนติดขัด', 'ที่ต่อสายไหม้', 'ไหม้ทั้งเครื่อง', 'ฝาครอบแตก', 'ไม่หมุน', 'หน้าจอดับ', 'หมุนขณะไม่มีโหลด', 'ไฟรั่วลงดิน',
   'มิเตอร์หมุนย้อนกลับ/ติด Solar cell', 'ติดตั้งผิด/สลับสาย', 'ติดมิเตอร์ไม่ตรงกับข้อมูลผู้ใช้ไฟฟ้า', 'มิเตอร์หาย'];
 /** ผลตรวจสอบมิเตอร์ระดับใบสั่งงาน (งาน 4.5 ที่ไม่มีใบสั่งย่อย) เก็บในคอลัมน์ ins_* ของ Orders */
@@ -131,6 +134,8 @@ const ORDER_INS_COLS = { result: 'ins_result', result_note: 'ins_note', done_at:
 function orderIns_(o) { const x = { pea_no: '' }; Object.keys(ORDER_INS_COLS).forEach(k => { x[k] = o[ORDER_INS_COLS[k]] == null ? '' : String(o[ORDER_INS_COLS[k]]); }); return x; }
 /** ผลวัดค่ามิเตอร์ (งานตรวจสอบมิเตอร์รายย่อย 4.5): หน่วยปัจจุบัน, แรงดัน/กระแส/PF ต่อเฟส, ค่าคงที่ (รอบ/kWh), จับรอบ → kW
  *  kW = (รอบ / ค่าคงที่) / (วินาที / 3600) */
+/** มิเตอร์อิเล็กทรอนิกส์ขนาด 5(100) และ 5(6): จับรอบการหมุนไม่ได้ ใช้ kW จาก Code 093 หรือ 097 แทน (2026-12-22.5) */
+function isElecAmp_(a) { return /^5\((100|6)\)/.test(String(a == null ? '' : a).replace(/\s+/g, '')); }
 function phaseCount_(o) { return o.meter_type && o.meter_type !== '1P2W' ? 3 : 1; }
 function parseMeas_(o, p, required) {
   const raw = typeof p.meas === 'string' ? parseJson_(p.meas, {}) : (p.meas || {});
@@ -143,8 +148,9 @@ function parseMeas_(o, p, required) {
   for (let i = 0; i < n; i++) { const x = (raw.phases || [])[i] || {}, y = { v: num(x.v), i: num(x.i), pf: num(x.pf) };
     if (p3) { y.clip = num(x.clip); y.lag = ['LAG', 'LEAD'].indexOf(String(x.lag || '')) >= 0 ? String(x.lag) : ''; }
     ph.push(y); }
-  const m = { mtype: mtype, reading: num(raw.reading), phases: ph, k: num(raw.k), revs: num(raw.revs), sec: num(raw.sec) };
-  if (p3) m.c093 = num(raw.c093);
+  const elec = isElecAmp_(raw.amp);
+  const m = { mtype: mtype, reading: num(raw.reading), phases: ph, k: num(raw.k), revs: elec ? '' : num(raw.revs), sec: elec ? '' : num(raw.sec) };
+  if (p3 || elec) { m.c093 = num(raw.c093); m.ccode = String(raw.ccode) === '097' ? '097' : '093'; }   // c093 = kW ที่อ่านจากรหัส ccode
   if (w3) m.w3 = true;
   // ข้อมูลเพิ่มเติมสำหรับแบบฟอร์มการตรวจสอบมิเตอร์ (ไม่บังคับ): ผลิตภัณฑ์/แบบ/พิกัด, ตราตะกั่ว 2 จุด, Lag/Lead, ตราตะกั่วที่ตีใหม่
   const txt = k => String(raw[k] == null ? '' : raw[k]).replace(/\s+/g, ' ').trim().slice(0, 60);
@@ -156,7 +162,7 @@ function parseMeas_(o, p, required) {
     const miss = [];
     if (m.reading === '') miss.push('หน่วยปัจจุบัน');
     ph.forEach((x, i) => { const t = n > 1 ? ' เฟส ' + 'ABC'[i] : ''; if (x.v === '') miss.push('แรงดัน' + t); if (x.i === '') miss.push('กระแส' + t); if (x.pf === '') miss.push('PF' + t); });
-    if (m.k === '') miss.push('ค่าคงที่การหมุน'); if (m.revs === '') miss.push('จำนวนรอบ'); if (m.sec === '') miss.push('ระยะเวลาที่จับได้');
+    if (elec) { if (m.c093 === '') miss.push('kW ที่ Code 093 หรือ 097'); } else { if (m.k === '') miss.push('ค่าคงที่การหมุน'); if (m.revs === '') miss.push('จำนวนรอบ'); if (m.sec === '') miss.push('ระยะเวลาที่จับได้'); }
     if (miss.length) throw new Error('กรุณากรอกค่าการตรวจสอบมิเตอร์: ' + miss.join(', '));
   }
   m.kw = m.k > 0 && m.sec > 0 && m.revs !== '' ? Math.round(m.revs / m.k / (m.sec / 3600) * 1000) / 1000 : '';
@@ -165,6 +171,10 @@ function parseMeas_(o, p, required) {
   const pw = full ? el(ph).reduce((t, x) => t + x.v * x.i * x.pf, 0) / 1000 : 0, kwRaw = m.kw !== '' ? m.revs / m.k / (m.sec / 3600) : 0;
   m.pkw = full ? Math.round(pw * 1000) / 1000 : '';
   m.err = m.kw !== '' && pw ? Math.round((kwRaw / pw - 1) * 10000) / 100 : '';
+  if (elec && !p3) {   // 1 เฟส อิเล็กทรอนิกส์: %Error = (kW ที่ Code 093/097 / kW วัด - 1) x 100
+    m.mkw = m.c093; m.ksrc = m.c093 !== '' ? 'C093' : '';
+    m.err = m.c093 !== '' && pw ? Math.round((m.c093 / pw - 1) * 10000) / 100 : '';
+  }
   if (p3) {
     // กิโลวัตต์แต่ละเฟส = Van x Ia x cos θ / 1000 ; รวม = A + B + C (m.pkw) ; คลิปออนรวม = ผลรวมคลิปออนทุกเฟส
     // kW มิเตอร์ = Code 093 ถ้ากรอก ไม่เช่นนั้นจากการจับรอบ ; %Error = (kW มิเตอร์ / kW คลิปออนรวม - 1) x 100
@@ -176,7 +186,7 @@ function parseMeas_(o, p, required) {
     m.mkw = mk === '' ? '' : Math.round(mk * 1000) / 1000;
     m.err = mk !== '' && cw ? Math.round((mk / cw - 1) * 10000) / 100 : '';
   }
-  const any = !!raw.mtype || (p3 && (m.c093 !== '' || ph.some(x => x.clip !== ''))) || METER_FORM_TEXT.some(k => m[k]) || m.seal1st || m.seal2st || m.lag || m.reading !== '' || m.k !== '' || m.revs !== '' || m.sec !== '' || ph.some(x => x.v !== '' || x.i !== '' || x.pf !== '');
+  const any = !!raw.mtype || (elec && m.c093 !== '') || (p3 && (m.c093 !== '' || ph.some(x => x.clip !== ''))) || METER_FORM_TEXT.some(k => m[k]) || m.seal1st || m.seal2st || m.lag || m.reading !== '' || m.k !== '' || m.revs !== '' || m.sec !== '' || ph.some(x => x.v !== '' || x.i !== '' || x.pf !== '');
   return any ? m : null;
 }
 const METER_FORM_TEXT = ['brand', 'model', 'amp', 'volt', 'seal1', 'seal1no', 'seal2', 'seal2no', 'newseal', 'ct', 'pt', 'mult', 'trva'];   // ct/pt/mult/trva: อัตราส่วน CT, PT, ตัวคูณ, หม้อแปลง (มิเตอร์ประกอบ CT)
@@ -359,6 +369,7 @@ const ACTIONS = {
   calendar: calendar_,
   dayDetail: dayDetail_,
   availability: availability_,
+  overlapCheck: overlapCheck_,
   saveOrder: saveOrder_,
   getOrder: getOrder_,
   listOrders: listOrders_,
@@ -984,7 +995,7 @@ function confirmEmail_(user, p) {
 }
 
 // ===================== ข้อมูลเริ่มต้นของหน้าเว็บ =====================
-const APP_VERSION = '2026-12-22.3';
+const APP_VERSION = '2026-12-22.6';
 function bootstrap_(user) {
   const staff = table_('Staff').rows.filter(s => String(s.active).toUpperCase() !== 'FALSE').map(strip_);
   const vehicles = table_('Vehicles').rows.filter(v => String(v.active).toUpperCase() !== 'FALSE').map(strip_);
@@ -993,7 +1004,7 @@ function bootstrap_(user) {
     appName: config_().APP_NAME || 'ระบบมอบหมายและติดตามงาน ผมต.',
     staff: staff, vehicles: vehicles, approvers: approverList_(),
     priorities: PRIORITY, categories: CATEGORIES, itemTypes: ITEM_TYPES, photoKinds: PHOTO_KINDS,
-    wesafeKinds: WESAFE_KINDS, meterTypes: METER_TYPES, inspectCats: INSPECT_CATS, inspect: INSPECT, damageCauses: DAMAGE_CAUSES,
+    wesafeKinds: WESAFE_KINDS, meterTypes: METER_TYPES, inspectCats: INSPECT_CATS, inspect: INSPECT, damageCauses: DAMAGE_CAUSES, meterBrands: METER_BRANDS, meterAmps: METER_AMPS,
     swapCats: swapCats_(), swapPhotoCats: SWAP_PHOTO_CATS, swapKinds: swapKinds_(), readCodes: READ_CODES, readErr: READ_ERR, readWarn: READ_WARN,
     statusLabel: ST_LABEL, counts: menuCounts_(user), today: todayStr_(), version: APP_VERSION,
     peaOffice: config_().PEA_OFFICE || 'กฟจ.ลำปาง',
@@ -1031,6 +1042,7 @@ function menuCounts_(user) {
     myOpen: orders.filter(o => mine(o) && [ST.RETURNED, ST.APPROVED, ST.REWORK].indexOf(o.status) >= 0).length
   };
   if (isPmt_(user)) {
+    try { sweepReqs_(); } catch (e) { console.warn('ยกเลิกใบเบิกที่ค้าง: ' + e); }
     try { Object.assign(res, inv_().cr.counts()); } catch (e) { console.warn('นับคำร้อง: ' + e); }
   }
   if (isApprover_(user)) {
@@ -1258,6 +1270,56 @@ function newWoNo_() {
   table_('Orders').rows.forEach(o => { if (o.wo_no.indexOf(prefix) === 0) max = Math.max(max, +o.wo_no.slice(prefix.length) || 0); });
   return prefix + String(max + 1).padStart(3, '0');
 }
+/** ทีมจากฟอร์มใบสั่งงาน: ผู้ควบคุมงาน + ผู้ปฏิบัติงาน (ในสังกัด id / คนนอก ext:true ชื่อ+หน่วยงาน) + ยานพาหนะ (ตัดรายการซ้ำ) */
+function parseTeam_(p, staff) {
+  const sup = staff.find(s => s.staff_id === String(p.supervisor_id || ''));
+  if (!sup) throw new Error('กรุณาเลือกผู้ควบคุมงาน');
+  const workers = [], seen = {};
+  (p.workers || []).forEach(w => {
+    if (w.ext) {
+      const nm = clean_(w.name); if (!nm) return;
+      const k = 'X:' + nameKey_(nm); if (seen[k]) return; seen[k] = 1;
+      workers.push({ ext: true, name: nm, dept: clean_(w.dept) });
+    } else {
+      const s = staff.find(x => x.staff_id === String(w.id)); if (!s || seen[s.staff_id] || s.staff_id === sup.staff_id) return;
+      seen[s.staff_id] = 1; workers.push({ id: s.staff_id, name: s.name, position: s.position });
+    }
+  });
+  const vehicles = [], vseen = {};
+  (p.vehicles || []).forEach(v => {
+    const plate = clean_(v.plate); if (!plate || vseen[plateKey_(plate)]) return; vseen[plateKey_(plate)] = 1;
+    vehicles.push({ plate: plate, ext: !!v.ext, note: clean_(v.note) });
+  });
+  return { sup: sup, workers: workers, vehicles: vehicles };
+}
+/** ใบที่เวลาซ้อนกับทีมนี้ (ใบที่ยังไม่ปิดงานถือว่าติดงานถึงสิ้นวันที่เริ่มงาน)
+ *  people = ใบที่มีคนซ้ำ (names) พร้อมรถที่ซ้ำในใบเดียวกัน (cars: ทีมเดิมใช้รถคันเดิม ยืนยันพร้อมกันได้)
+ *  cars   = รถที่ใบอื่นใช้อยู่โดยไม่มีคนซ้ำกันเลย (รถอยู่กับทีมอื่น) ใช้ซ้ำไม่ได้ */
+function teamConflicts_(team, startAt, endAt, exclude, staff) {
+  const mine = peopleOf_({ supervisor_id: team.sup.staff_id, workers: JSON.stringify(team.workers) }), myCars = team.vehicles.map(v => plateKey_(v.plate));
+  const people = [], cars = [];
+  overlaps_(startAt, endAt, exclude).forEach(o => {
+    const theirs = peopleOf_(o), names = mine.filter(k => theirs.indexOf(k) >= 0).map(k => personName_(k, staff, team.workers));
+    const plates = parseJson_(o.vehicles, []).map(v => myCars.indexOf(plateKey_(v.plate))).filter(i => i >= 0).map(i => team.vehicles[i].plate);
+    if (!names.length && !plates.length) return;
+    const time = thD_(o.start_at) + ' – ' + (o.end_at ? thD_(o.end_at) : 'ยังไม่ปิดงาน (ถึงสิ้นวัน)');
+    (names.length ? people : cars).push({ wo_no: o.wo_no, title: o.title, status: o.status, time: time, supervisor_name: o.supervisor_name, names: names, cars: plates,
+      when: ' (' + o.title + ') เวลา ' + time + ' ผู้ควบคุมงาน ' + o.supervisor_name });
+  });
+  return { people: people, cars: cars };
+}
+function carErr_(cars) {
+  return 'ไม่สามารถใช้ยานพาหนะได้ เนื่องจากทีมอื่นใช้งานในช่วงเวลาเดียวกัน:\n• ' + cars.map(c => c.cars.map(x => x + ' ใช้งาน ' + c.wo_no + c.when).join('\n• ')).join('\n• ')
+    + '\n(เลือกรถคันอื่น เปลี่ยนเวลาเริ่มงาน หรือปิดงานใบเดิมก่อน)';
+}
+/** ก่อนบันทึกใบสั่งงาน: หน้าเว็บใช้ถามยืนยันว่าจะจ่ายงานให้คนเดิมซ้ำในช่วงเวลาเดียวกันหรือไม่ */
+function overlapCheck_(user, p) {
+  const s = normDT_(p.start_at);
+  if (!s) throw new Error('กรุณาระบุวัน-เวลาเริ่มปฏิบัติงาน');
+  const staff = table_('Staff').rows, c = teamConflicts_(parseTeam_(p, staff), s, normDT_(p.end_at), [p.wo_no || ''].concat(p.take_over || []).map(String), staff);
+  if (c.cars.length) throw new Error(carErr_(c.cars));
+  return { people: c.people };
+}
 function saveOrder_(user, p) {
   const title = clean_(p.title);
   // ข้อมูลผู้ใช้ไฟฟ้า (แทนช่องรายละเอียดงาน): CA และ/หรือ PEA No. + ประเภทมิเตอร์
@@ -1278,27 +1340,7 @@ function saveOrder_(user, p) {
   if (dueReq.length > 10 && ms_(dueReq) <= ms_(startAt)) throw new Error('เวลากำหนดแล้วเสร็จต้องหลังเวลาเริ่มปฏิบัติงาน');
   if (p.sug_category === '4.12' && !clean_(p.category_other)) throw new Error('งานอื่นๆ (4.12) กรุณาระบุรายละเอียดประเภทงาน');
 
-  const staff = table_('Staff').rows;
-  const sup = staff.find(s => s.staff_id === String(p.supervisor_id || ''));
-  if (!sup) throw new Error('กรุณาเลือกผู้ควบคุมงาน');
-
-  // ผู้ปฏิบัติงาน: ในสังกัด (id) + คนนอก (ext:true, ชื่อ/หน่วยงาน)
-  const workers = [], seen = {};
-  (p.workers || []).forEach(w => {
-    if (w.ext) {
-      const nm = clean_(w.name); if (!nm) return;
-      const k = 'X:' + nameKey_(nm); if (seen[k]) return; seen[k] = 1;
-      workers.push({ ext: true, name: nm, dept: clean_(w.dept) });
-    } else {
-      const s = staff.find(x => x.staff_id === String(w.id)); if (!s || seen[s.staff_id] || s.staff_id === sup.staff_id) return;
-      seen[s.staff_id] = 1; workers.push({ id: s.staff_id, name: s.name, position: s.position });
-    }
-  });
-  const vehicles = [], vseen = {};
-  (p.vehicles || []).forEach(v => {
-    const plate = clean_(v.plate); if (!plate || vseen[plateKey_(plate)]) return; vseen[plateKey_(plate)] = 1;
-    vehicles.push({ plate: plate, ext: !!v.ext, note: clean_(v.note) });
-  });
+  const staff = table_('Staff').rows, team = parseTeam_(p, staff), sup = team.sup, workers = team.workers, vehicles = team.vehicles;
   const itemType = ITEM_TYPES[p.item_type] ? p.item_type : 'NONE';
   const peas = itemType === 'NONE' ? [] : splitPea_(p.pea_list);
   const qty = itemType === 'NONE' ? '' : Math.max(parseInt(p.item_qty, 10) || 0, peas.length);
@@ -1312,22 +1354,14 @@ function saveOrder_(user, p) {
     if (existing) {
       if (!canEditOrder_(user, existing)) throw new Error('คุณไม่มีสิทธิ์แก้ไขใบสั่งงานนี้ (ผู้ปฏิบัติงานกด "ขอแก้ไขใบสั่งงาน" ให้ผู้อนุมัติแก้ไขให้)');
     }
-    // ตรวจเวลาซ้อน (ตั้งแต่ 2026-12-16.9): คนเดียวกัน (ผู้ควบคุมงาน/ผู้ปฏิบัติงาน) หรือรถคันเดียวกัน ห้ามอยู่ในใบสั่งงานที่เวลาซ้อนกัน
-    // ไม่ว่าผู้ควบคุมงานคนเดียวกันหรือไม่ ; ใบที่ยังไม่ปิดงานถือว่าติดงานถึงสิ้นวันที่เริ่มงาน (ปิดงานแล้วใช้เวลาที่ปิดงาน)
-    const draft = { supervisor_id: sup.staff_id, workers: JSON.stringify(workers) };
-    const mine = peopleOf_(draft), myCars = vehicles.map(v => plateKey_(v.plate));
-    const conflicts = [], carConf = [];
+    // ตรวจเวลาซ้อน: คนซ้ำจ่ายงานได้เมื่อผู้จ่ายงานยืนยันจากป๊อบอัพแล้ว (allow_overlap = เลขที่ใบที่ยืนยัน, ตั้งแต่ 2026-12-22.5) ; รถที่ทีมอื่นใช้อยู่ยังใช้ซ้ำไม่ได้
     // ใบเดิมของผู้ใช้ไฟรายเดียวกันที่ทีมนี้รับไปทำแทน (take_over) ไม่นับว่าซ้อน เพราะจะปิด/โอนงานหลังบันทึก
     const takeOver = existing ? [] : [].concat(p.take_over || []).map(String);
-    overlaps_(startAt, endAt, (existing ? [existing.wo_no] : []).concat(takeOver)).forEach(o => {
-      const when = ' (' + o.title + ') เวลา ' + thD_(o.start_at) + ' – ' + (o.end_at ? thD_(o.end_at) : 'ยังไม่ปิดงาน (ถึงสิ้นวัน)') + ' ผู้ควบคุมงาน ' + o.supervisor_name;
-      const theirs = peopleOf_(o);
-      mine.filter(k => theirs.indexOf(k) >= 0).forEach(k => { conflicts.push(personName_(k, staff, workers, o) + ' ติดงาน ' + o.wo_no + when); });
-      parseJson_(o.vehicles, []).forEach(v => { const k = plateKey_(v.plate), i = myCars.indexOf(k); if (i >= 0) carConf.push(vehicles[i].plate + ' ใช้งาน ' + o.wo_no + when); });
-    });
-    if (conflicts.length || carConf.length) throw new Error((conflicts.length ? 'ไม่สามารถจ่ายงานได้ เนื่องจากผู้ควบคุมงาน/ผู้ปฏิบัติงานติดงานในช่วงเวลาเดียวกัน:\n• ' + conflicts.join('\n• ') : '')
-      + (conflicts.length && carConf.length ? '\n' : '') + (carConf.length ? 'ไม่สามารถใช้ยานพาหนะได้ เนื่องจากถูกใช้งานในช่วงเวลาเดียวกัน:\n• ' + carConf.join('\n• ') : '')
-      + '\n(ใบที่ยังไม่ปิดงานถือว่าติดงานถึงสิ้นวัน เลือกคน/รถอื่น เปลี่ยนเวลาเริ่มงาน หรือปิดงานใบเดิมก่อน)');
+    const conf = teamConflicts_(team, startAt, endAt, (existing ? [existing.wo_no] : []).concat(takeOver), staff);
+    const okWo = [].concat(p.allow_overlap || []).map(String);
+    const block = conf.people.filter(c => okWo.indexOf(c.wo_no) < 0), dupNote = conf.people.length ? 'ยืนยันจ่ายงานซ้ำช่วงเวลาเดียวกัน: ' + conf.people.map(c => c.names.join(', ') + ' (' + c.wo_no + ')').join(' · ') : '';
+    if (block.length || conf.cars.length) throw new Error((block.length ? 'ผู้ควบคุมงาน/ผู้ปฏิบัติงานติดงานในช่วงเวลาเดียวกัน ต้องยืนยันการจ่ายงานซ้ำก่อน:\n• ' + block.map(c => c.names.map(n => n + ' ติดงาน ' + c.wo_no + c.when).join('\n• ')).join('\n• ') : '')
+      + (block.length && conf.cars.length ? '\n' : '') + (conf.cars.length ? carErr_(conf.cars) : ''));
 
     const rec = {
       title: title, detail: detail, cust_ca: cust.cust_ca, cust_name: cust.cust_name, cust_addr: cust.cust_addr, cust_pea: cust.cust_pea, meter_type: cust.meter_type,
@@ -1350,16 +1384,19 @@ function saveOrder_(user, p) {
       if (existing.edit_req !== undefined) rec.edit_req = '';
       update_('Orders', existing._row, rec);
       // ใบสั่งย่อย: คงรายการเดิม (และผลที่บันทึกแล้ว) ที่ยังอยู่ในฟอร์ม ลบที่เอาออก เพิ่มที่เพิ่มใหม่
-      mergeItems_(wo, itemType, peas, user, custMap);
-      event_(wo, existing.status === ST.RETURNED ? 'RESUBMIT' : 'EDIT', user, '');
-      if (keep) return { wo_no: wo };
+      const gone = mergeItems_(wo, itemType, peas, user, custMap);
+      event_(wo, existing.status === ST.RETURNED ? 'RESUBMIT' : 'EDIT', user, dupNote);
+      const invReq = gone.length ? dropReqs_(user, wo, gone, 'ลบใบสั่งย่อยออกจากใบสั่งงาน ' + wo) : null;
+      if (keep) return { wo_no: wo, invReq: invReq };
+      notifyOrder_(wo, 'มีใบสั่งงานรออนุมัติ', '*');
+      return { wo_no: wo, invReq: invReq };
     } else {
       wo = newWoNo_();
       append_('Orders', Object.assign(rec, {
         wo_no: wo, created_at: now_(), created_by_id: user.id, created_by_name: user.name, rework_count: '0'
       }));
       replaceItems_(wo, itemType, peas, user, custMap);
-      event_(wo, 'CREATE', user, '');
+      event_(wo, 'CREATE', user, dupNote);
       if (takeOver.length) {
         const cas = caList_(cust.cust_ca).concat(Object.keys(custMap).map(k => custMap[k].cust_ca)).filter(Boolean);
         takeOver.forEach(t => transferDup_(user, t, cas, peas.concat(cust.cust_pea ? [cust.cust_pea] : []), wo, sup.name));
@@ -1417,7 +1454,8 @@ function replaceItems_(wo, itemType, peas, user, custMap) {
 function mergeItems_(wo, itemType, peas, user, custMap) {
   const cur = table_('OrderItems').rows.filter(i => i.wo_no === wo), want = {};
   peas.forEach(x => { want[x.toUpperCase()] = 1; });
-  cur.filter(i => !want[i.pea_no.toUpperCase()]).map(i => i._row).sort((a, b) => b - a).forEach(r => deleteRow_('OrderItems', r));
+  const gone = cur.filter(i => !want[i.pea_no.toUpperCase()]);
+  gone.map(i => i._row).sort((a, b) => b - a).forEach(r => deleteRow_('OrderItems', r));
   // รายการเดิมที่ยังอยู่: เติมข้อมูลที่ยังว่าง (เช่น นำเข้าไฟล์ใบงานตรวจสอบมิเตอร์ในหน้าแก้ไข → MRU พิกัด เลขที่ใบงาน)
   const FILL = ['cust_ca', 'cust_name', 'cust_addr', 'cust_lat', 'cust_lng', 'cust_mru', 'req_no', 'req_date', 'req_note'];
   cur.filter(i => want[i.pea_no.toUpperCase()]).forEach(i => {
@@ -1429,6 +1467,7 @@ function mergeItems_(wo, itemType, peas, user, custMap) {
   const have = {}; cur.forEach(i => { have[i.pea_no.toUpperCase()] = 1; });
   let seq = cur.reduce((m, i) => Math.max(m, +i.seq || 0), 0);
   appendMany_('OrderItems', peas.filter(x => !have[x.toUpperCase()]).map(pea => Object.assign({ wo_no: wo, seq: ++seq, item_type: itemType, pea_no: pea, added_by: user.name, added_at: now_() }, itemCust_(pea, custMap))));
+  return gone.map(i => i.pea_no);
 }
 /** ผู้ปฏิบัติงานขอให้ผู้อนุมัติแก้ไขใบสั่งงาน */
 function requestEdit_(user, p) {
@@ -1567,8 +1606,9 @@ function removeItem_(user, p) {
     if (!(isSupervisor_(user, o) || canApprove_(user, o))) throw new Error('ไม่มีสิทธิ์');
     if ([ST.SUBMITTED, ST.CLOSED, ST.CANCELLED].indexOf(o.status) >= 0) throw new Error('แก้ไขรายการไม่ได้ในสถานะนี้');
     const it = table_('OrderItems').rows.find(i => i.wo_no === o.wo_no && i.pea_no === p.pea_no);
-    if (it) deleteRow_('OrderItems', it._row);
-    return true;
+    if (!it) return { invReq: null };
+    deleteRow_('OrderItems', it._row);
+    return { invReq: dropReqs_(user, o.wo_no, [it.pea_no], 'ลบใบสั่งย่อยออกจากใบสั่งงาน ' + o.wo_no) };
   });
 }
 function cancelOrder_(user, p) {
@@ -1578,7 +1618,42 @@ function cancelOrder_(user, p) {
     if (!ok) throw new Error('ยกเลิกใบสั่งงานนี้ไม่ได้');
     update_('Orders', o._row, { status: ST.CANCELLED, updated_at: now_() });
     event_(o.wo_no, 'CANCEL', user, clean_(p.note));
-    return true;
+    return { invReq: dropReqs_(user, o.wo_no, null, 'ยกเลิกใบสั่งงาน ' + o.wo_no, o.cr_order_no) };
+  });
+}
+/** 2026-12-22.6 (กติกาของ prad): ยกเลิกใบสั่งงาน/ลบใบสั่งย่อย → ยกเลิกใบเบิกที่สร้างจากผลมิเตอร์ชำรุดของงานนั้นที่ยังไม่จ่ายของ (คืนพัสดุที่จองไว้)
+ *  peas = null คือทั้งใบ · ใบเบิกที่จ่ายของแล้วคงไว้และแจ้งผู้ใช้ · ใบเบิกยกเลิกไม่สำเร็จไม่ทำให้การยกเลิกใบสั่งงานล้ม */
+function dropReqs_(user, wo, peas, why, crNo) {
+  try {
+    const r = inv_().wo.drop(woCtx_(user), { wo_no: wo, peas: peas, why: why, cr_order_no: crNo || '' });
+    r.text = [r.cancelled.length ? 'ยกเลิกใบเบิกพัสดุ ' + r.cancelled.join(', ') + ' ด้วยแล้ว' : '',
+      r.issued.length ? 'ใบเบิก ' + r.issued.join(', ') + ' จ่ายพัสดุไปแล้ว ถ้าต้องคืนให้กด "ยกเลิกการจ่าย" ที่หน้า ผมต.จ่ายงาน' : ''].filter(Boolean).join(' · ');
+    if (r.text) event_(wo, 'INV_CANCEL', user, r.text);
+    return r;
+  } catch (e) {
+    console.error('ยกเลิกใบเบิกตามใบสั่งงาน: ' + (e && e.stack));
+    return { cancelled: [], issued: [], text: 'แต่ยกเลิกใบเบิกพัสดุไม่สำเร็จ: ' + (e.message || e) + ' กรุณายกเลิกที่หน้า ผมต.จ่ายงาน' };
+  }
+}
+/** เก็บงานเก่าครั้งเดียวหลังอัปเดตเป็น 22.6: ใบเบิกจากมิเตอร์ชำรุดที่ยังรอจ่ายของ แต่ใบสั่งงานถูกยกเลิกหรือใบสั่งย่อยถูกลบไปแล้ว */
+function sweepReqs_() {
+  const P = PropertiesService.getScriptProperties();
+  if (P.getProperty('REQ_SWEEP_22_6')) return;
+  withLock_(() => {
+    if (P.getProperty('REQ_SWEEP_22_6')) return;
+    MEMO_ = {};
+    const st = {}, have = {}, sys = { id: '', name: 'ระบบอัตโนมัติ' };
+    table_('Orders').rows.forEach(o => { st[o.wo_no] = o.status; });
+    table_('OrderItems').rows.forEach(i => { have[i.wo_no + ':' + i.pea_no] = 1; });
+    inv_().wo.openDamaged().forEach(r => {
+      if (!st[r.wo_no]) return;   // ไม่พบใบสั่งงาน: ไม่แตะ
+      const why = st[r.wo_no] === ST.CANCELLED ? 'ใบสั่งงาน ' + r.wo_no + ' ถูกยกเลิกแล้ว'
+        : r.pea && !have[r.wo_no + ':' + r.pea] ? 'ใบสั่งย่อย PEA ' + r.pea + ' ถูกลบออกจากใบสั่งงาน ' + r.wo_no + ' แล้ว' : '';
+      if (!why) return;
+      const d = inv_().wo.drop({ id: '', name: sys.name }, { wo_no: r.wo_no, peas: [r.pea], why: why });
+      if (d.cancelled.length) event_(r.wo_no, 'INV_CANCEL', sys, 'ยกเลิกใบเบิกพัสดุ ' + d.cancelled.join(', ') + ' อัตโนมัติ');
+    });
+    P.setProperty('REQ_SWEEP_22_6', now_());
   });
 }
 
@@ -1722,7 +1797,7 @@ function recordItem_(user, p) {
         if (m.mtype === '3P4W') {   // มิเตอร์ 3 เฟส 4 สาย (สำคัญ): บังคับ V, I, cos θ, คลิปออน ครบทุกเฟส ; ผลปกติต้องมี kW มิเตอร์ (จับรอบ หรือ Code 093)
           const ms = [];
           m.phases.forEach((x, i) => { const t = ' เฟส ' + 'ABC'[i]; if (x.v === '') ms.push('แรงดัน' + t); if (x.i === '') ms.push('กระแส' + t); if (x.pf === '') ms.push('cos θ' + t); if (x.clip === '') ms.push('คลิปออนกิโลวัตต์' + t); });
-          if (inspect === 'NORMAL' && m.mkw === '') ms.push('kW มิเตอร์ (จำนวนรอบ ระยะเวลา และค่าคงที่การหมุน หรือ kW ที่ Code 093)');
+          if (inspect === 'NORMAL' && m.mkw === '') ms.push('kW มิเตอร์ ' + (isElecAmp_(m.amp) ? '(kW ที่ Code 093 หรือ 097)' : '(จำนวนรอบ ระยะเวลา และค่าคงที่การหมุน หรือ kW ที่ Code 093/097)'));
           if (ms.length) throw new Error('มิเตอร์ 3 เฟส 4 สาย กรุณากรอก: ' + ms.join(', '));
         }
       }
@@ -1899,8 +1974,8 @@ function submitResult_(user, p) {
     });
     const items = table_('OrderItems').rows.filter(i => i.wo_no === o.wo_no);
     const pend = items.filter(i => !i.result);
+    if (pend.length && pend.length === items.length) throw new Error('ยังไม่ได้บันทึกผลใบสั่งย่อยเลย กรุณากด "บันทึกผล" ที่หมายเลข PEA อย่างน้อย 1 รายการก่อนส่งปิดงาน');
     if (pend.length && !p.carry) throw new Error('ยังไม่ได้บันทึกผลใบสั่งย่อย ' + pend.length + ' รายการ: ' + pend.slice(0, 5).map(i => i.pea_no).join(', ') + (pend.length > 5 ? ' …' : ''));
-    if (pend.length && pend.length === items.length) throw new Error('ยังไม่ได้บันทึกผลใบสั่งย่อยเลย กรุณาบันทึกอย่างน้อย 1 รายการก่อนส่งปิดงาน');
     {
       const noRes = items.filter(i => i.result === 'DONE' && !INSPECT[i.inspect]);
       if (noRes.length) throw new Error('ยังไม่ได้ระบุผลการตรวจสอบมิเตอร์: ' + noRes.slice(0, 5).map(i => i.pea_no).join(', '));

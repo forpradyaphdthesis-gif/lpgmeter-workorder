@@ -1533,6 +1533,11 @@ function orderCancel_(user, p) {
   return withLock_(() => {
     const o = order_(p.order_no);
     if (o.status !== ORDER_ST.WAITING && o.status !== ORDER_ST.CANCELLED) throw new Error('ใบสั่งนี้จ่ายของแล้ว ให้กด ยกเลิกการจ่าย');
+    if (isDmg_(o)) {   /* ใบเบิกจากมิเตอร์ชำรุด: ยกเลิกแล้วออกจากรายการรอจ่ายของ แม้ยังไม่มีพัสดุ (2026-12-22.6) */
+      if (!canAck_(user)) throw new Error('เฉพาะเจ้าหน้าที่ ผมต. และผู้มีอำนาจอนุมัติ');
+      if (o.status === ORDER_ST.CANCELLED) throw new Error('ใบเบิกนี้ถูกยกเลิกแล้ว');
+      return { returned: dmgCancel_(user, o, clean_(p.reason) || 'ยกเลิกที่หน้า ผมต.จ่ายงาน').length, cancelled: true };
+    }
     const back = [];
     table_('OrderLines').rows.filter(l => l.order_no === o.order_no && l.status === 'RESERVED').forEach(l => {
       if (l.serial) releaseSerial_(l.serial, o.order_no);
@@ -2186,6 +2191,9 @@ function crList_(w, p) {
   rows.sort((a, b) => String(b.received_iso).localeCompare(String(a.received_iso)) || (+b.req_seq || 0) - (+a.req_seq || 0));
   const cnt = {};
   table_('OrderLines').rows.forEach(l => { if (l.status !== 'REMOVED' && l.status !== 'RETURNED') cnt[l.order_no] = (cnt[l.order_no] || 0) + (+l.qty || 1); });
+  if (p.export) {   /* ส่งออก Excel (2026-12-22.5): ทุกรายการตามตัวกรองและสิทธิ์ของผู้ใช้ สถานะ ณ เวลาที่กด */
+    return { at: now_(), labels: CR_LABEL, total: rows.length, rows: rows.map(o => { const x = crOut_(o); delete x.log; x.wo_no = o.self_wo || o.wo_no || ''; x.lines = cnt[o.order_no] || 0; return x; }) };
+  }
   return { total: rows.length, rows: rows.slice(0, 500).map(o => Object.assign(crOut_(o), { canEdit: crCanEdit_(w, o), lines: cnt[o.order_no] || 0 })) };
 }
 function crGet_(w, p) {
@@ -2270,6 +2278,42 @@ function woDamaged_(w, d) {
     }
     return { order_no: ex.order_no, text: 'ใบสั่งเบิกอุปกรณ์ ' + ex.order_no + ' มีพัสดุจอง/จ่ายแล้ว กรุณาแจ้ง ผมต. ให้ยกเลิกเอง' };
   });
+}
+/** พัสดุที่จองไว้ในใบสั่งกลับเป็นคงคลัง → รายชื่อที่คืน */
+function releaseLines_(no, why) {
+  const back = [];
+  table_('OrderLines').rows.filter(l => l.order_no === no && l.status === 'RESERVED').forEach(l => {
+    if (l.serial) releaseSerial_(l.serial, no);
+    back.push(l.serial || (l.description + ' x' + l.qty));
+    update_('OrderLines', l._row, { status: 'REMOVED', note: (l.note ? l.note + ' | ' : '') + why + ' ' + now_() });
+  });
+  return back;
+}
+const isDmg_ = o => String(o.source_key || '').indexOf('DMG:') === 0;
+/** ยกเลิกใบเบิกจากผลมิเตอร์ชำรุดที่ยังไม่จ่ายของ → สถานะ ยกเลิก (ไม่ค้างในรายการรอจ่ายของ) */
+function dmgCancel_(w, o, why) {
+  const back = releaseLines_(o.order_no, 'ยกเลิกใบสั่ง'), ts = now_();
+  update_('Orders', o._row, { status: ORDER_ST.CANCELLED, cancelled_at: ts, cancelled_by: w.name, updated_at: ts, updated_by: w.name,
+    note: crLog_(o, 'ยกเลิกใบเบิก: ' + why + (back.length ? ' (คืนพัสดุ: ' + back.join(', ') + ')' : ''), w.name) });
+  return back;
+}
+/** ใบสั่งงานถูกยกเลิก (peas = null) หรือใบสั่งย่อยถูกลบ (peas = หมายเลขที่ลบ) → ยกเลิกใบเบิกของงานนั้น 2026-12-22.6 */
+function woDropReqs_(w, d) {
+  return withLock_(() => {
+    ensureOrderSheets_();
+    const pre = 'DMG:' + d.wo_no + ':', out = { cancelled: [], issued: [] };
+    table_('Orders').rows.filter(o => isDmg_(o) && o.source_key.indexOf(pre) === 0 && (!d.peas || d.peas.indexOf(o.source_key.slice(pre.length)) >= 0)).forEach(o => {
+      if (o.status === ORDER_ST.WAITING) { dmgCancel_(w, o, d.why); out.cancelled.push(o.order_no); }
+      else if (o.status === ORDER_ST.ISSUED) out.issued.push(o.order_no);
+    });
+    /* ใบสั่งงานที่สร้างจากคำร้อง: คำร้องของผู้ใช้ไฟคงไว้ แจ้งเฉพาะที่จ่ายของไปแล้ว */
+    const cr = d.cr_order_no ? findRow_('Orders', 'order_no', d.cr_order_no) : null;
+    if (cr && cr.status === ORDER_ST.ISSUED) out.issued.push(cr.order_no);
+    return out;
+  });
+}
+function woOpenDamaged_() {
+  return table_('Orders').rows.filter(o => isDmg_(o) && o.status === ORDER_ST.WAITING).map(o => { const k = o.source_key.split(':'); return { wo_no: k[1], pea: k.slice(2).join(':') }; });
 }
 function crCounts_() {
   const rows = crRows_().map(crStatusOf_);
@@ -2953,7 +2997,7 @@ return {
   /** บทบาทในระบบพัสดุ (ไม่สร้างแถวใหม่) null = ไม่มีเมนูพัสดุ */
   roleOf: w => { const u = invUserOf_(w, false); return u ? u.role : null; },
   cr: { create: crCreate_, update: crUpdate_, list: crList_, get: crGet_, cancel: crCancel_, ack: crAck_, counts: crCounts_ },
-  wo: { damaged: woDamaged_ },
+  wo: { damaged: woDamaged_, drop: woDropReqs_, openDamaged: woOpenDamaged_ },
   bulk: { post: bulkPost_ },
   onEdit: e => bump_(e.range.getSheet().getName()),
   clearCache: clearCache,
