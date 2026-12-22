@@ -995,7 +995,7 @@ function confirmEmail_(user, p) {
 }
 
 // ===================== ข้อมูลเริ่มต้นของหน้าเว็บ =====================
-const APP_VERSION = '2026-12-22.9';
+const APP_VERSION = '2026-12-22.10';
 function bootstrap_(user) {
   const staff = table_('Staff').rows.filter(s => String(s.active).toUpperCase() !== 'FALSE').map(strip_);
   const vehicles = table_('Vehicles').rows.filter(v => String(v.active).toUpperCase() !== 'FALSE').map(strip_);
@@ -1148,7 +1148,7 @@ function getOrder_(user, p) {
       lack.forEach(i => { const r = byPea[custKey_(i.pea_no)]; if (r) custFill_(i, r); });
     } catch (e) {}
   }
-  x.items = sortItemsByArea_(x.items || []);
+  x.items = sortItemsByLine_(x.items || []);
   x.can = {
     edit: canEditOrder_(user, o),
     requestEdit: [ST.PENDING, ST.APPROVED, ST.REWORK].indexOf(o.status) >= 0 && isSupervisor_(user, o) && !canEditOrder_(user, o),
@@ -1160,41 +1160,11 @@ function getOrder_(user, p) {
   };
   return x;
 }
-/** ตำบล / หมู่ / อำเภอ จากที่อยู่ เช่น "60 ถ.บ้านฝายน้อย ม.9 ต.พิชัย อ.เมืองลำปาง" → { tb: 'พิชัย', moo: 9, ap: 'เมืองลำปาง' } */
-function areaOf_(addr) {
-  const s = String(addr || '').replace(/[๐-๙]/g, c => '๐๑๒๓๔๕๖๗๘๙'.indexOf(c)).replace(/\s+/g, ' ');
-  const name = re => (s.match(re) || [])[1] || '';
-  return {
-    tb: name(/(?:^|[^ก-๙])(?:ตำบล|ต\.) ?([ก-๙]+?)(?=อำเภอ|อ\.|จังหวัด|จ\.|[^ก-๙]|$)/),
-    ap: name(/(?:อำเภอ|อ\.) ?([ก-๙]+?)(?=จังหวัด|จ\.|[^ก-๙]|$)/),
-    moo: +name(/(?:^|[^ก-๙])(?:หมู่ที่|หมู่|ม\.) ?(\d{1,2})(?!\d)/) || 0
-  };
-}
-/** 2026-12-22.9: เรียงใบสั่งย่อยตามเส้นทางจดหน่วย (MRU เช่น ALPG0232 = สาย 232)
-    - ตำบลเดียวกันอยู่ติดกัน เรียงสายน้อยไปมาก (สายเดียวกัน: หมู่ แล้วลำดับเดิม ; ไม่มีสายอยู่ท้ายตำบล)
-    - ลำดับตำบล: เริ่มตำบลที่มีสายน้อยที่สุด ต่อไปเลือกตำบลที่สายน้อยสุดใกล้กับสายมากสุดของตำบลก่อนหน้าที่สุด
-    - ตำบลที่ไม่มีสายเลยอยู่ถัดไป (ก-ฮ) และรายที่ไม่ทราบตำบลอยู่ท้ายสุด
-    เรียงตอนแสดงผล ไม่แก้ลำดับในชีต จึงมีผลกับใบที่เปิดไว้แล้วด้วย */
-function sortItemsByArea_(items) {
-  const NONE = Infinity, line = v => { const m = String(v || '').match(/(\d+)\D*$/); return m ? +m[1] : NONE; };
-  const L = items.map((i, k) => Object.assign(areaOf_(i.cust_addr), { i: i, k: k, ln: line(i.cust_mru) }));
-  // ที่อยู่ที่ถูกตัดท้ายจนไม่มีอำเภอ: ใช้อำเภอของรายอื่นที่ตำบลเดียวกัน ไม่ให้แยกกลุ่ม
-  const ap = {}; L.forEach(x => { if (x.ap && !ap[x.tb]) ap[x.tb] = x.ap; });
-  const groups = {}, unknown = [];
-  L.forEach(x => { if (!x.tb) return unknown.push(x); const key = x.tb + '|' + (x.ap || ap[x.tb] || ''); (groups[key] = groups[key] || { key: key, list: [] }).list.push(x); });
-  const num = (a, b) => a === b ? 0 : a - b;   // Infinity − Infinity = NaN
-  const inArea = (a, b) => num(a.ln, b.ln) || num(a.moo || NONE, b.moo || NONE) || a.k - b.k;
-  const all = Object.keys(groups).map(k => groups[k]);
-  all.forEach(g => { g.list.sort(inArea); const ls = g.list.map(x => x.ln).filter(n => n !== NONE); g.min = ls.length ? ls[0] : NONE; g.max = ls.length ? ls[ls.length - 1] : NONE; });
-  const byName = (a, b) => a.key.localeCompare(b.key, 'th');
-  const left = all.filter(g => g.min !== NONE).sort((a, b) => a.min - b.min || byName(a, b)), route = [];
-  while (left.length) {
-    const last = route[route.length - 1]; let n = 0;
-    if (last) left.forEach((g, k) => { if (Math.abs(g.min - last.max) < Math.abs(left[n].min - last.max)) n = k; });
-    route.push(left.splice(n, 1)[0]);
-  }
-  const out = route.concat(all.filter(g => g.min === NONE).sort(byName)).map(g => g.list);
-  return [].concat.apply([], out.concat([unknown.sort(inArea)])).map(x => x.i);
+/** 2026-12-22.10: เรียงใบสั่งย่อยตามสายการจดหน่วย (MRU เช่น ALPG0232 = สาย 232) น้อยไปมาก
+    สายเดียวกันคงลำดับเดิม ; ไม่มีสายอยู่ท้ายสุด ; เรียงตอนแสดงผล ไม่แก้ลำดับในชีต จึงมีผลกับใบที่เปิดไว้แล้วด้วย */
+function sortItemsByLine_(items) {
+  const line = v => { const m = String(v || '').match(/(\d+)\D*$/); return m ? +m[1] : Number.MAX_SAFE_INTEGER; };
+  return items.map((i, k) => ({ i: i, k: k, ln: line(i.cust_mru) })).sort((a, b) => a.ln - b.ln || a.k - b.k).map(x => x.i);
 }
 /** รายการใบสั่งงานตามมุมมอง: mine | approve | review | all */
 function listOrders_(user, p) {
