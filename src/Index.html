@@ -113,6 +113,10 @@
   .mf3 .mf-pk { display: inline-block; text-align: center; font-weight: 700; }
   .mf3 .mf-shade { position: absolute; background: #c4bc96; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
   .mf3 sup { font-size: 6pt; line-height: 0; }
+  .mfr { font-size: 10.5pt; line-height: 17pt; }
+  .mfr .mf-fd { height: 13.5pt; line-height: 13pt; font-size: 10pt; }
+  .mfr .mf-rv { position: absolute; display: flex; align-items: center; justify-content: center; text-align: center; font-size: 9pt; line-height: 9pt; overflow: hidden; word-break: break-word; }
+  .mfr .mf-rv.sm { font-size: 7pt; line-height: 8pt; }
   #printArea { display: none; }
   @media print {
     @page { size: A4; margin: 0; }
@@ -176,7 +180,7 @@ window.addEventListener('error', function (e) {
 const START_PAGE = (function () {   /* GitHub Pages อ่านจาก ?page=register (Apps Script ดูท้ายไฟล์) */
   try { return new URLSearchParams(location.search).get('page') || ''; } catch (e) { return ''; }
 })();
-const APP_VERSION = '2026-12-21.9';
+const APP_VERSION = '2026-12-22.3';
 try { document.getElementById('verTxt').textContent = 'เวอร์ชัน ' + APP_VERSION; } catch (e) {}   // เลขบนหน้า login มาจากตัวแปรนี้เสมอ (กันลืมแก้ในสองที่)
 // Apps Script ตัดข้อความระหว่างเครื่องหมายคอมเมนต์ออกจากสคริปต์ จึงห้ามมีสแลชตามด้วยดอกจันในสตริง (เช่น image/ดอกจัน) ต้องต่อสตริงแบบนี้แทน
 const IMG_ACCEPT = 'image/' + '*';
@@ -1289,6 +1293,38 @@ function wsBlock(o, pea, editable) {
       ${editable ? '<p class="text-[11px] text-zinc-500 mb-1">เมื่อเลือกบันทึก WeSafe ต้องถ่ายรูปหัวข้อที่มี * ให้ครบ หัวข้อละ 1 รูป และแนบรูปอื่นๆ ได้อีก 1 รูป</p>' : ''}
       <div class="grid sm:grid-cols-2 gap-2">${ws.map(k => photoSlot(k, ph.filter(p => p.kind === k.code), editable, 1, pea)).join('')}</div></div></div>`;
 }
+/* งานติดตั้ง/สับเปลี่ยนมิเตอร์ (หมวด 4.2, 4.4 หรือตาม Config METER_SWAP_CATS): รูปและแบบฟอร์มอยู่ที่ใบสั่งย่อยของมิเตอร์แต่ละเครื่อง
+   หมวด 4.6 (หม้อแปลง) ใช้เฉพาะรูปที่ใบสั่งย่อย */
+const isSwapPO = o => (S.boot.swapPhotoCats || []).includes(o.category || o.sug_category);
+const isSwap = (o, i) => !!(o && i && i.pea_no && isSwapPO(o)) || isSwapForm(o, i);
+const isSwapForm = (o, i) => !!(o && i && i.pea_no && !isSwapPO(o) && (S.boot.swapCats || []).includes(o.category || o.sug_category) && (i.item_type || o.item_type) === 'METER');
+/* ใบสั่งหลักไม่ต้องแนบรูป เมื่อทุกใบสั่งย่อยเป็นมิเตอร์ (ยกเว้นใบที่มีผลบันทึกแบบเดิมก่อนเวอร์ชัน 2026-12-22.1) */
+const swapOrder = o => o.items.length > 0 && o.items.every(i => isSwap(o, i) && !(i.result === 'DONE' && !i.meas && !i.readings));
+const swPhotos = (o, i) => o.photos.filter(p => p.pea_no === i.pea_no && /^SW_/.test(p.kind));
+const swMiss = (o, i) => S.boot.swapKinds.filter(k => k.required && !swPhotos(o, i).some(p => p.kind === k.code)).map(k => k.label);
+function swBlock(o, i, editable) {
+  const ph = swPhotos(o, i); if (!editable && !ph.length) return '';
+  return `<div data-swbox="${esc(i.pea_no)}" class="mt-1"><div class="text-xs font-semibold mb-1">รูปงานติดตั้ง/สับเปลี่ยน${isSwapPO(o) ? '' : 'มิเตอร์'}${editable ? ' <span class="font-normal text-zinc-500">(หัวข้อที่มี * ต้องถ่ายให้ครบ หัวข้อละ 1 รูป บันทึกทันทีที่ถ่าย)</span>' : ''}</div>
+    <div class="grid sm:grid-cols-2 gap-2">${S.boot.swapKinds.filter(k => editable || ph.some(p => p.kind === k.code)).map(k => photoSlot(k, ph.filter(p => p.kind === k.code), editable, 1, i.pea_no)).join('')}</div></div>`;
+}
+/* ใบอ่านหน่วยมิเตอร์ AMR EDMI (FM-AMR-05): เก็บแยก มิเตอร์เดิม / มิเตอร์ใหม่ */
+const RD_SETS = { old: 'มิเตอร์เดิม', new: 'มิเตอร์ใหม่' };
+function readOf(i) { try { return (typeof i.readings === 'string' ? (i.readings ? JSON.parse(i.readings) : {}) : i.readings) || {}; } catch (e) { return {}; } }
+function readBox(i) {
+  const b = S.boot, all = readOf(i), v = x => x == null ? '' : esc(x);
+  const chk = (list, on, key) => list.map(([c, t]) => `<label class="flex items-center gap-1 text-[12px]"><input type="checkbox" data-${key}="${c}" ${(on || []).includes(c) ? 'checked' : ''}> <b class="font-mono">${c}</b> ${esc(t)}</label>`).join('');
+  return `<div class="mt-2 bg-sky-50/60 border border-sky-200 rounded-lg p-2 space-y-2" data-readbox>
+    <div class="text-xs font-semibold">ใบอ่านหน่วยมิเตอร์ AMR (FM-AMR-05) <span class="font-normal text-zinc-500">(ไม่บังคับ กรอกเฉพาะเครื่องที่อ่านหน่วย ค่าที่ไม่กรอกจะเว้นว่างในแบบฟอร์ม)</span></div>
+    ${Object.keys(RD_SETS).map(w => { const r = all[w] || {}, vals = r.v || {}, n = Object.keys(vals).length;
+      return `<details class="bg-white border rounded-lg px-2 py-1" data-rdg="${w}"><summary class="text-sm font-semibold cursor-pointer">${RD_SETS[w]} ${all[w] ? `<span class="pill bg-green-100 text-green-800">กรอกแล้ว ${n} ค่า</span>` : ''}</summary>
+        <div class="grid grid-cols-2 gap-2 mt-1"><label class="block text-[11px] text-zinc-600">อ่านวันที่ / เวลา<input type="datetime-local" class="inp !py-1" data-rat value="${v(r.at).replace(' ', 'T')}"></label>
+          <label class="block text-[11px] text-zinc-600">วิธีคิดเงิน<input class="inp !py-1" data-rmd value="${v(r.method)}"></label></div>
+        <div class="text-[11px] font-semibold mt-2">ค่าที่แสดงผลใน Set C</div>
+        <div class="grid sm:grid-cols-2 gap-x-4 gap-y-1 mt-1">${b.readCodes.map(([c, t]) => `<label class="flex items-center gap-2 text-[12px]"><b class="font-mono w-8 shrink-0">${c}</b><span class="flex-1 text-zinc-600">${esc(t)}</span>${c === '888'
+          ? `<select class="inp !py-1 !w-36 shrink-0" data-rv="888">${['', 'ปกติ', 'ไม่ปกติ'].map(x => `<option ${x === (vals[c] || '') ? 'selected' : ''} value="${x}">${x || '—'}</option>`).join('')}</select>`
+          : `<input class="inp !py-1 !w-36 shrink-0 font-mono" data-rv="${c}" ${['090', '091', '095'].includes(c) ? `placeholder="${{ '090': 'วว/ดด/ปป', '091': 'ชช:นน', '095': 'วันที่ เวลา' }[c]}"` : 'inputmode="decimal"'} value="${v(vals[c])}">`}</label>`).join('')}</div>
+        <div class="grid sm:grid-cols-2 gap-2 mt-2 mb-1"><div><div class="text-[11px] font-semibold">Error (ติ๊กรายการที่มี)</div>${chk(b.readErr, r.err, 're')}</div><div><div class="text-[11px] font-semibold">Warning (ติ๊กรายการที่มี)</div>${chk(b.readWarn, r.warn, 'rw')}</div></div></details>`; }).join('')}</div>`;
+}
 const isInsp = o => S.boot.inspectCats.includes(o.category || o.sug_category);
 const INS_CLS = { NORMAL: 'btn-g', DAMAGED: 'btn-y', VIOLATION: 'btn-r' };
 const itemCls = (i, open) => open ? 'bg-white border-zinc-300' : i.result ? 'bg-green-50 border-green-200' : 'bg-zinc-100 border-zinc-200';
@@ -1296,7 +1332,7 @@ const itemEdLabel = (i, open) => open ? '▲ ซ่อน' : i.result ? '✏️ 
 function itemEdit(i, o, open) {
   const b = S.boot, insp = true, pea = esc(i.pea_no), ord = !i.pea_no;   // ord = ผลตรวจสอบมิเตอร์ของใบสั่งงาน (ไม่มีใบสั่งย่อย)
   open = !!open;   // ใบสั่งย่อยย่อไว้ก่อน (เทา = ยังไม่บันทึก, เขียวอ่อน = บันทึกแล้ว) กดเพื่อกรอกข้อมูล (พื้นขาว)
-  const nWs = o.photos.filter(p => p.pea_no === i.pea_no && b.wesafeKinds.some(k => k.code === p.kind)).length;
+  const nWs = o.photos.filter(p => p.pea_no === i.pea_no && b.wesafeKinds.some(k => k.code === p.kind)).length, sw = isSwap(o, i), swF = isSwapForm(o, i);
   return `<div class="border-2 rounded-xl p-2 ${itemCls(i, open)}" data-item="${pea}">
     ${ord ? `<div data-ihead>${itemView(i, null).replace(/border rounded-lg px-2 py-1 (bg-[\w-]+ border-[\w-]+)?/, 'px-1 ')}</div>`
       // ใบสั่งย่อยที่ย่อไว้: แสดงเฉพาะ PEA No. ชื่อผู้ใช้ไฟ และ CA (ผลที่บันทึกแล้วดูได้เมื่อกดเปิด)
@@ -1305,21 +1341,24 @@ function itemEdit(i, o, open) {
         ${itemWlLine(i)}</div>`}
     <div class="flex flex-wrap items-center gap-2 mt-1 px-1">
       ${ord && nWs ? `<span class="pill bg-sky-100 text-sky-800">🦺 WeSafe ${nWs} รูป</span>` : ''}
+      ${sw && i.result === 'DONE' && !i.meas && !i.readings ? `<span class="pill bg-amber-100 text-amber-800" data-oldrec>บันทึกแบบเดิม กดแก้ไขผลเพื่อเพิ่มรูป${swF ? 'และแบบฟอร์ม' : ''}</span>` : ''}
       ${ord && !i.result ? '' : `<button class="btn btn-o btn-s" data-iedit>${itemEdLabel(i, open)}</button>`}</div>
     <div class="${open ? '' : 'hidden'} mt-2 border-t pt-2 space-y-2" data-ibody>
       ${!ord && i.result ? `<div>${itemView(i, null).replace(/border rounded-lg px-2 py-1 (bg-[\w-]+ border-[\w-]+)?/, 'px-1 ')}</div>` : ''}
       ${!ord && nWs ? `<span class="pill bg-sky-100 text-sky-800">🦺 WeSafe ${nWs} รูป</span>` : ''}
+      ${sw ? swBlock(o, i, true) : ''}
       <div class="flex flex-wrap items-center gap-2">
         <button class="btn btn-s ${i.result === 'DONE' ? 'btn-g' : 'btn-o'}" data-res="DONE">✓ ปฏิบัติงานแล้วเสร็จ</button>
         <button class="btn btn-s ${i.result === 'FAIL' ? 'btn-r' : 'btn-o'}" data-res="FAIL">✕ ทำไม่ได้</button></div>
-      ${insp ? `<div class="${i.result === 'DONE' ? '' : 'hidden'}" data-inspbox><div class="text-xs font-semibold mb-1">ผลการตรวจสอบมิเตอร์ <span class="text-red-600">*</span></div>
+      ${insp ? `<div class="${i.result === 'DONE' ? '' : 'hidden'}" data-inspbox>${swF ? `<label class="block text-xs font-semibold mb-2">PEA No. มิเตอร์ใหม่ที่ติดตั้ง <span class="font-normal text-zinc-500">(กรณีสับเปลี่ยน ใช้พิมพ์ในแบบฟอร์ม ว่างไว้ = ใช้ PEA ของใบสั่งย่อย)</span>
+          <span class="flex gap-2 mt-1"><input class="inp !py-1 font-mono flex-1" data-npea value="${esc(i.new_pea || '')}"><button type="button" class="btn btn-o btn-s" data-npscan>📷 สแกน</button></span></label>` : ''}<div class="text-xs font-semibold mb-1">ผลการตรวจสอบมิเตอร์ <span class="text-red-600">*</span></div>
         <div class="flex flex-wrap gap-1">${Object.keys(b.inspect).map(k => `<button class="btn btn-s ${i.inspect === k ? INS_CLS[k] : 'btn-o'}" data-ins="${k}">${esc(b.inspect[k])}</button>`).join('')}</div>
-        ${isInsp(o) ? measBox(i, o) : ''}
+        ${isInsp(o) || swF ? measBox(i, o) : ''}${swF ? readBox(i) : ''}
         <label class="block mt-2 ${i.inspect === 'DAMAGED' ? '' : 'hidden'}" data-causebox><span class="text-xs font-semibold">สาเหตุการชำรุด <span class="text-red-600">*</span> <span class="font-normal text-zinc-500">(เลือกหลังตรวจวัดค่าแล้ว)</span></span>
           <select class="inp mt-1" data-cause><option value="">— เลือกสาเหตุการชำรุด * —</option>${b.damageCauses.map(c => `<option ${i.cause === c ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select></label></div>` : ''}
       <div class="flex flex-wrap items-center gap-2">
         <input class="inp flex-1 min-w-[8rem] !py-1" placeholder="หมายเหตุ" data-note value="${esc(i.result_note)}">
-        <label class="btn btn-o btn-s cursor-pointer" data-iphl>📷 ${insp ? 'ถ่ายรูปมิเตอร์' : 'รูปประกอบ'}<input type="file" accept="${IMG_ACCEPT}" capture="environment" class="hidden" data-iph></label></div>
+        ${sw ? '' : `<label class="btn btn-o btn-s cursor-pointer" data-iphl>📷 ${insp ? 'ถ่ายรูปมิเตอร์' : 'รูปประกอบ'}<input type="file" accept="${IMG_ACCEPT}" capture="environment" class="hidden" data-iph></label>`}</div>
       <div class="text-[11px]" data-ipicmsg></div>
       <div class="bg-sky-50/60 border border-sky-200 rounded-lg p-2"><div class="text-xs font-semibold text-sky-900">🦺 WeSafe ${ord ? 'ของใบสั่งงาน' : 'ของ PEA ' + pea} (ทางเลือก บันทึกเพิ่มภายหลังได้)</div>${wsBlock(o, i.pea_no, true)}</div>
       <div class="flex flex-wrap items-center gap-2 justify-end">
@@ -1330,48 +1369,57 @@ function itemEdit(i, o, open) {
 /* การตรวจสอบมิเตอร์รายย่อย (4.5): หน่วยปัจจุบัน, V/I/PF ต่อเฟส, ค่าคงที่การหมุน, จับเวลาจานหมุน → kW */
 /* ประเภทมิเตอร์เลือกตอนบันทึกผล (meas.mtype) ใบสั่งงานเดิมที่เลือกไว้ตอนเปิดใบใช้เป็นค่าตั้งต้น */
 const mtypeOf = (i, o) => ((measOf(i) || {}).mtype) || (o && o.meter_type) || '';
+/* มิเตอร์ 3 เฟสทุกประเภทใช้ตารางและแบบฟอร์ม มต.ทม.5 เดียวกัน ; 3 เฟส 3 สาย (CT/VT) วัด 2 ชุด: Vab·Ia·cos θab + Vcb·Ic·cos θcb */
+const isP3 = t => /^3P/.test(t || ''), isW3 = t => t === '3P3W_CTVT', isCT = t => /_CT/.test(t || '');
+const elems = (t, a) => isW3(t) ? [a[0], a[2]] : a;
+const phX = m => Object.assign(isW3(m.mtype) && !m.w3 ? [] : (m.phases || []).slice(), { c093: m.c093, ct: m.ct, pt: m.pt, mult: m.mult, trva: m.trva, side: m.side });
 const nPhaseT = t => t && t !== '1P2W' ? 3 : 1;
 const nPhase = o => nPhaseT(o && o.meter_type);
 function phaseRows(n, ph, mt) {
   const inp = (key, label, val) => `<label class="block text-[11px] text-zinc-600">${label}<input class="inp !py-1 font-mono" inputmode="decimal" data-m="${key}" value="${val == null ? '' : esc(val)}"></label>`;
-  if (mt === '3P4W') return phase3Rows(ph);
+  if (isP3(mt)) return phase3Rows(ph, mt);
   return '<div class="grid grid-cols-3 gap-2">' + Array.from({ length: n }, (_, j) => { const x = ph[j] || {}, t = n > 1 ? ' ' + 'ABC'[j] : '';
     return inp('v' + j, 'แรงดันเฟส' + t + ' (V)', x.v) + inp('i' + j, 'กระแสเฟส' + t + ' (A)', x.i) + inp('pf' + j, 'PF เฟส' + t, x.pf); }).join('') + '</div>';
 }
 /* มิเตอร์ 3 เฟส 4 สาย: ตารางตามแบบฟอร์ม มต.ทม.5 (เฟส A/B/C + รวม) บังคับ V, I, cos θ, คลิปออน ทุกเฟส */
-function phase3Rows(ph) {
-  const v = x => x == null ? '' : esc(x), req = '<span class="text-red-600">*</span>';
+function phase3Rows(ph, mt) {
+  const v = x => x == null ? '' : esc(x), req = mt === '3P4W' ? '<span class="text-red-600">*</span>' : '', w3 = isW3(mt);
+  const ac = f => j => w3 && j === 1 ? '<td class="text-center text-zinc-400">-</td>' : f(j);
   const cell = (key, val) => `<td class="p-0.5"><input class="inp !py-1 !px-1 font-mono text-center" inputmode="decimal" data-m="${key}" value="${v(val)}"></td>`;
   const row = (lab, key, f, tot) => `<tr><th class="text-left font-normal text-[11px] text-zinc-600 pr-1 whitespace-nowrap">${lab}</th>${[0, 1, 2].map(j => f ? f(j) : cell(key + j, (ph[j] || {})[key])).join('')}<td class="text-center font-mono text-[12px] px-1 whitespace-nowrap">${tot || ''}</td></tr>`;
+  const cellK = key => j => cell(key + j, (ph[j] || {})[key]);
   const lag = j => `<td class="p-0.5"><select class="inp !py-1 !px-1 text-[12px]" data-m="lag${j}">${[['', 'Lag/Lead'], ['LAG', 'Lag'], ['LEAD', 'Lead']].map(([k, t]) => `<option value="${k}" ${k === ((ph[j] || {}).lag || '') ? 'selected' : ''}>${t}</option>`).join('')}</select></td>`;
   const out = (key) => j => `<td class="text-center font-mono text-[12px] text-[#5b2c83]" data-${key}="${j}">-</td>`;
-  return `<div class="overflow-x-auto"><table class="w-full text-sm"><thead><tr class="text-[11px] text-zinc-500"><th></th><th>เฟส A</th><th>เฟส B</th><th>เฟส C</th><th>รวม</th></tr></thead><tbody>
-    ${row('แรงดันเฟส (V) ' + req, 'v')}${row('กระแสเฟส (A) ' + req, 'i')}${row('cos θ ระหว่าง V กับ I ' + req, 'pf')}${row('Lag / Lead', '', lag)}
+  return `<div class="overflow-x-auto"><table class="w-full text-sm"><thead><tr class="text-[11px] text-zinc-500"><th></th>${(w3 ? ['A (ab)', 'B', 'C (cb)'] : ['เฟส A', 'เฟส B', 'เฟส C']).map(x => `<th>${x}</th>`).join('')}<th>รวม</th></tr></thead><tbody>
+    ${row(w3 ? 'แรงดันสาย (V)<br>Vab / Vca / Vcb' : 'แรงดันเฟส (V) ' + req, 'v')}${row('กระแสเฟส (A) ' + req, 'i')}${row(w3 ? 'cos θ ab / cos θ cb' : 'cos θ ระหว่าง V กับ I ' + req, 'pf', ac(cellK('pf')))}${row('Lag / Lead', '', ac(lag))}
     ${row('มุม θ (องศา)', '', out('ang'))}${row('กิโลวัตต์ (kW) = V×I×cos θ', '', out('pk'), '<b class="text-[#5b2c83]" data-pkt>-</b>')}
-    ${row('คลิปออนกิโลวัตต์ (kW) ' + req, 'clip', null, '<b class="text-[#5b2c83]" data-ckt>-</b>')}</tbody></table></div>
-    <label class="block text-[11px] text-zinc-600 mt-2">กิโลวัตต์ที่ Code 093 (kW) <span class="text-zinc-500">ถ้ากรอก จะใช้ค่านี้แทนกิโลวัตต์จากการจับรอบ</span><input class="inp !py-1 font-mono" inputmode="decimal" data-m="c093" value="${v(ph.c093)}"></label>`;
+    ${row('คลิปออนกิโลวัตต์ (kW) ' + req, 'clip', ac(cellK('clip')), '<b class="text-[#5b2c83]" data-ckt>-</b>')}</tbody></table></div>
+    <label class="block text-[11px] text-zinc-600 mt-2">กิโลวัตต์ที่ Code 093 (kW) <span class="text-zinc-500">ถ้ากรอก จะใช้ค่านี้แทนกิโลวัตต์จากการจับรอบ</span><input class="inp !py-1 font-mono" inputmode="decimal" data-m="c093" value="${v(ph.c093)}"></label>
+    ${isCT(mt) ? `<div class="mt-2 border-t border-amber-200 pt-2"><div class="text-[11px] font-semibold">อุปกรณ์ประกอบ CT/PT <span class="font-normal text-zinc-500">(ไม่บังคับ) กรอกแรงดัน กระแส และ kW ทุกช่องเป็นด้านเดียวกัน ระบบไม่คูณอัตราส่วน CT/PT ให้</span></div>
+      <div class="grid grid-cols-2 sm:grid-cols-3 gap-2 mt-1">${[['ct', 'CT. ratio (A)', '400/5'], ['pt', 'PT. ratio (V)', '22000/110'], ['mult', 'kWh คูณ', ''], ['trva', 'หม้อแปลง (VA)', '']].filter(x => x[0] !== 'pt' || w3).map(([k, l, p]) => `<label class="block text-[11px] text-zinc-600">${l}<input class="inp !py-1" data-m="${k}" placeholder="${p}" value="${v(ph[k])}"></label>`).join('')}
+      <label class="block text-[11px] text-zinc-600">วัดด้าน<select class="inp !py-1" data-m="side">${[['', '—'], ['PRI', 'Primary'], ['SEC', 'Secondary']].map(([k, t]) => `<option value="${k}" ${k === (ph.side || '') ? 'selected' : ''}>${t}</option>`).join('')}</select></label></div></div>` : ''}`;
 }
 /* คำนวณค่าการตรวจสอบมิเตอร์ (ตรงกับ parseMeas_ ฝั่งเซิร์ฟเวอร์) */
 function calcMeas(m) {
-  const kw = m.revs === '' ? null : calcKw(m.revs, m.k, m.sec), pkw = calcPkw(m.phases), r = { kw, pkw };
-  if (m.mtype === '3P4W') {
+  const kw = m.revs === '' ? null : calcKw(m.revs, m.k, m.sec), pkw = calcPkw(elems(m.mtype, m.phases)), r = { kw, pkw };
+  if (isP3(m.mtype)) {
     const ok = x => x !== '' && x != null && isFinite(+x);
     r.ph = m.phases.map(x => ok(x.v) && ok(x.i) && ok(x.pf) ? x.v * x.i * x.pf / 1000 : null);
     r.ang = m.phases.map(x => ok(x.pf) && Math.abs(x.pf) <= 1 ? Math.acos(+x.pf) * 180 / Math.PI : null);
-    r.ckw = m.phases.every(x => ok(x.clip)) ? m.phases.reduce((t, x) => t + +x.clip, 0) : null;
+    const el = elems(m.mtype, m.phases); r.ckw = el.every(x => ok(x.clip)) ? el.reduce((t, x) => t + +x.clip, 0) : null;
     r.mkw = ok(m.c093) ? +m.c093 : kw; r.src = ok(m.c093) ? 'Code 093' : kw != null ? 'จับรอบ' : '';
     r.err = r.mkw != null && r.ckw ? (r.mkw / r.ckw - 1) * 100 : null;
   } else r.err = kw != null && pkw ? (kw / pkw - 1) * 100 : null;
   return r;
 }
 function sumBox(mt) {
-  const p3 = mt === '3P4W', n = nPhaseT(mt);
+  const p3 = isP3(mt), n = nPhaseT(mt);
   return `<div>ค่าที่ได้จากการจับรอบ (kW) = <b class="font-mono text-[#5b2c83]" data-kw>-</b>
         <div class="text-[10px] text-zinc-500">= (จำนวนรอบ / ค่าคงที่การหมุน) / (ระยะเวลา (วินาที) / 3600)</div></div>
       ${p3 ? `<div>กิโลวัตต์มิเตอร์ที่ใช้เทียบ (kW) = <b class="font-mono text-[#5b2c83]" data-mkw>-</b>
         <div class="text-[10px] text-zinc-500">= ค่าที่ Code 093 ถ้ากรอก ไม่เช่นนั้นใช้ค่าจากการจับรอบ</div></div>
       <div>กิโลวัตต์จากการวัดและคำนวณ รวม (kW) = <b class="font-mono text-[#5b2c83]" data-pkw>-</b>
-        <div class="text-[10px] text-zinc-500">= kW เฟส A + B + C (แต่ละเฟส = Van × Ia × cos θ / 1000)</div></div>
+        <div class="text-[10px] text-zinc-500">${isW3(mt) ? '= (Vab × Ia × cos θab + Vcb × Ic × cos θcb) / 1000' : '= kW เฟส A + B + C (แต่ละเฟส = Van × Ia × cos θ / 1000)'}</div></div>
       <div>คลิปออนกิโลวัตต์ รวม (kW) = <b class="font-mono text-[#5b2c83]" data-ckw>-</b></div>
       <div>ความคลาดเคลื่อน (%Error) = <b class="font-mono" data-err>-</b>
         <div class="text-[10px] text-zinc-500">= ((kW มิเตอร์ / คลิปออนกิโลวัตต์รวม) - 1) x 100</div></div>`
@@ -1390,13 +1438,13 @@ function measBox(i, o) {
   const inpT = (key, label, val, list) => `<label class="block text-[11px] text-zinc-600">${label}<input class="inp !py-1" data-m="${key}" value="${v(val)}"${list ? ` list="${list}"` : ''}></label>`;
   const sel = (key, label, opts, val) => `<label class="block text-[11px] text-zinc-600">${label}<select class="inp !py-1" data-m="${key}">${opts.map(([k, t]) => `<option value="${k}" ${k === (val || '') ? 'selected' : ''}>${t}</option>`).join('')}</select></label>`;
   return `<div class="mt-2 bg-amber-50/60 border border-amber-200 rounded-lg p-2 space-y-2" data-meas>
-    <div class="text-xs font-semibold">การตรวจสอบมิเตอร์ <span class="font-normal text-zinc-500">(บังคับเฉพาะประเภท ผลิตภัณฑ์ และขนาดมิเตอร์ ค่าอื่นกรอกเท่าที่มี ค่าที่ไม่กรอกจะเว้นว่างในแบบฟอร์ม)</span></div>
+    <div class="text-xs font-semibold">การตรวจสอบมิเตอร์${isSwapForm(o, i) ? 'ที่ติดตั้ง' : ''} <span class="font-normal text-zinc-500">(บังคับเฉพาะประเภท ผลิตภัณฑ์ และขนาดมิเตอร์ ค่าอื่นกรอกเท่าที่มี ค่าที่ไม่กรอกจะเว้นว่างในแบบฟอร์ม)</span></div>
     <div><div class="text-[11px] text-zinc-600 mb-1">ประเภทมิเตอร์ <span class="text-red-600">*</span></div><input type="hidden" data-m="mtype" value="${v(mt)}">
       <div class="flex flex-wrap gap-1" data-mtsel>${Object.keys(S.boot.meterTypes).map(k => `<button type="button" class="btn btn-s ${mt === k ? 'btn-p' : 'btn-o'}" data-mtv="${k}">${esc(S.boot.meterTypes[k])}</button>`).join('')}</div></div>
     <div class="grid grid-cols-2 gap-2">${inpT('brand', 'ผลิตภัณฑ์ของมิเตอร์ <span class="text-red-600">*</span>', m.brand)}${inpT('amp', 'ขนาดของมิเตอร์ (กระแส แอมป์) <span class="text-red-600">*</span>', m.amp, 'mAmpList')}</div>
     <datalist id="mAmpList">${['5(15)', '5(33)', '15(45)', '30(100)', '50(150)', '5(100)', '10(100)'].map(x => `<option value="${x}">`).join('')}</datalist>
     <div class="grid grid-cols-2 gap-2">${inp('reading', 'หน่วยปัจจุบัน (kWh)', m.reading)}${inp('k', 'ค่าคงที่การหมุน (รอบ/kWh)', m.k)}</div>
-    <div data-phrows>${phaseRows(n, Object.assign(ph.slice(), { c093: m.c093 }), mt)}</div>
+    <div data-phrows>${phaseRows(n, phX(Object.assign({}, m, { mtype: mt })), mt)}</div>
     <div class="border-t border-amber-200 pt-2"><div class="text-[11px] text-zinc-600 mb-1">จับเวลาจานหมุน: กดเริ่มเมื่อจานผ่านเครื่องหมาย กดหยุดเมื่อครบจำนวนรอบที่นับ</div>
       <div class="flex flex-wrap items-center gap-2"><button type="button" class="btn btn-g btn-s" data-sw>▶ เริ่มจับเวลา</button><button type="button" class="btn btn-o btn-s" data-swr>รีเซ็ต</button>
         <span class="font-mono text-2xl tabular-nums" data-swt>${m.sec ? Number(m.sec).toFixed(1) : '0.0'}</span><span class="text-xs">วินาที</span></div></div>
@@ -1411,8 +1459,8 @@ function measBox(i, o) {
 function measText(m) {
   if (!m) return '';
   if (m.mtype || m.brand) return `${m.mtype && S.boot.meterTypes[m.mtype] ? esc(S.boot.meterTypes[m.mtype]) + ' · ' : ''}${m.brand ? esc(m.brand) + ' ' : ''}${m.amp ? esc(m.amp) + ' A · ' : ''}` + measText(Object.assign({}, m, { mtype: '', brand: '' }));
-  const ph = (m.phases || []).map((x, j, a) => `${a.length > 1 ? 'ABC'[j] + ': ' : ''}${fmtN(x.v)} V ${fmtN(x.i)} A ${m.mtype === '3P4W' ? 'cos θ' : 'PF'} ${fmtN(x.pf)}${x.clip !== undefined ? ' คลิปออน ' + fmtN(x.clip) + ' kW' : ''}`).join(' | ');
-  if (m.mtype === '3P4W') return `หน่วย ${fmtN(m.reading)} · ${ph} · K ${fmtN(m.k)} รอบ/kWh · ${fmtN(m.revs)} รอบ/${fmtN(m.sec, 1)} วิ${m.c093 !== '' && m.c093 != null ? ' · Code 093 ' + fmtN(m.c093) + ' kW' : ''} · kW มิเตอร์ <b>${fmtN(m.mkw)}</b> · คำนวณรวม <b>${fmtN(m.pkw)} kW</b> · คลิปออนรวม <b>${fmtN(m.ckw)} kW</b> · %Error <b>${m.err === '' || m.err == null ? '-' : fmtN(m.err, 2) + '%'}</b>`;
+  const ph = (m.phases || []).map((x, j, a) => `${a.length > 1 ? 'ABC'[j] + ': ' : ''}${fmtN(x.v)} V ${fmtN(x.i)} A ${isP3(m.mtype) ? 'cos θ' : 'PF'} ${fmtN(x.pf)}${x.clip !== undefined ? ' คลิปออน ' + fmtN(x.clip) + ' kW' : ''}`).join(' | ');
+  if (isP3(m.mtype) && m.mkw !== undefined) return `หน่วย ${fmtN(m.reading)} · ${ph} · K ${fmtN(m.k)} รอบ/kWh · ${fmtN(m.revs)} รอบ/${fmtN(m.sec, 1)} วิ${m.c093 !== '' && m.c093 != null ? ' · Code 093 ' + fmtN(m.c093) + ' kW' : ''} · kW มิเตอร์ <b>${fmtN(m.mkw)}</b> · คำนวณรวม <b>${fmtN(m.pkw)} kW</b> · คลิปออนรวม <b>${fmtN(m.ckw)} kW</b> · %Error <b>${m.err === '' || m.err == null ? '-' : fmtN(m.err, 2) + '%'}</b>`;
   return `หน่วย ${fmtN(m.reading)} · ${ph} · K ${fmtN(m.k)} รอบ/kWh · ${fmtN(m.revs)} รอบ/${fmtN(m.sec, 1)} วิ · จับรอบ <b>${m.kw === '' || m.kw == null ? '-' : fmtN(m.kw)} kW</b> · วัด <b>${m.pkw === '' || m.pkw == null ? '-' : fmtN(m.pkw)} kW</b> · %Error <b>${m.err === '' || m.err == null ? '-' : fmtN(m.err, 2) + '%'}</b>`;
 }
 /* ใบสั่งย่อยจากไฟล์ใบงานตรวจสอบมิเตอร์: เลขที่ใบงาน ที่อยู่ พิกัด (ลิงก์ Google Maps) สาเหตุ */
@@ -1435,12 +1483,15 @@ function itemView(i, o) {
     <span class="font-mono">${peaTxt(i.pea_no)}</span>${i.cust_name || i.cust_ca ? `<span class="text-xs text-zinc-600">${esc(i.cust_name || '')}${i.cust_ca ? (i.cust_name ? ' · ' : '') + 'CA <span class="font-mono">' + esc(i.cust_ca) + '</span>' : ''}</span>` : ''}
     ${i.result ? `<b class="${i.result === 'DONE' ? 'text-green-700' : 'text-red-700'}">${RES_LABEL[i.result]}</b>` : '<span class="text-xs text-zinc-400">ยังไม่บันทึกผล</span>'}
     ${i.inspect && b.inspect[i.inspect] ? `<span class="pill ${insCls[i.inspect]}">${esc(b.inspect[i.inspect])}${i.cause ? ': ' + esc(i.cause) : ''}</span>` : ''}
+    ${i.new_pea ? `<span class="text-xs">มิเตอร์ใหม่ <b class="font-mono">${esc(i.new_pea)}</b></span>` : ''}
     ${i.result_note ? `<span class="text-xs text-zinc-600">${esc(i.result_note)}</span>` : ''}
     ${o ? itemWlLine(i) : ''}
     ${i.result === 'DONE' && measOf(i) ? `<span class="text-[11px] text-amber-900 bg-amber-50 rounded px-1">${measText(measOf(i))}</span>` : ''}
     ${i.done_at ? `<span class="text-[11px] text-zinc-400">${esc(thStamp(i.done_at))} ${esc(i.done_by)}</span>` : ''}
     ${i.file_id ? `<div class="w-14 h-14 bg-zinc-100 rounded overflow-hidden text-[9px] text-zinc-400 flex items-center justify-center" data-photo="${esc(i.file_id)}">โหลด…</div>` : ''}
-    ${canMeterForm(o || S.curOrder, i) ? `<button type="button" class="btn btn-o btn-s" data-mform="${esc(i.pea_no || '')}">🖨️ แบบฟอร์มตรวจสอบมิเตอร์</button>` : ''}</div>
+    ${canMeterForm(o || S.curOrder, i) ? `<button type="button" class="btn btn-o btn-s" data-mform="${esc(i.pea_no || '')}">🖨️ แบบฟอร์มตรวจสอบมิเตอร์</button>` : ''}
+    ${i.result === 'DONE' ? Object.keys(RD_SETS).filter(w => readOf(i)[w]).map(w => `<button type="button" class="btn btn-o btn-s" data-rform="${w}" data-pea="${esc(i.pea_no)}">🖨️ ใบอ่านหน่วย ${RD_SETS[w]}</button>`).join('') : ''}</div>
+    ${o ? swBlock(o, i, false) : ''}
     ${o ? wsBlock(o, i.pea_no, false) : ''}</div>`;
 }
 /* แคชรูปในเครื่อง: เปิดใบเดิมซ้ำไม่ต้องโหลดรูปใหม่ */
@@ -1470,7 +1521,8 @@ function openOrder(wo) {
     const photosByKind = k => o.photos.filter(p => p.kind === k && !p.pea_no);
     const noMain = isInsp(o);   // งานตรวจสอบมิเตอร์ (4.5): ไม่ต้องแนบรูปหน้างาน ใช้ผลตรวจสอบ + รูปมิเตอร์แทน
     const ordIns = isInsp(o) && !o.items.length;   // ไม่มีใบสั่งย่อย: บันทึกผลตรวจสอบมิเตอร์ที่ใบสั่งงาน แบบเดียวกับใบสั่งย่อย
-    const photoGrid = (editable) => noMain ? '' : kinds.map(k => photoSlot(k, photosByKind(k.code), editable, k.code === 'OTHER' ? 1 : 3, '')).join('');
+    const swapO = !noMain && swapOrder(o);   // งานสับเปลี่ยนมิเตอร์: รูปอยู่ที่ใบสั่งย่อยแล้ว ไม่ต้องแนบที่ใบสั่งหลัก (รูปที่เคยแนบไว้ยังแสดง)
+    const photoGrid = (editable) => noMain || (swapO && !o.photos.some(p => !p.pea_no && kinds.some(k => k.code === p.kind))) ? '' : swapO ? kinds.filter(k => photosByKind(k.code).length).map(k => photoSlot(Object.assign({}, k, { required: false }), photosByKind(k.code), editable, 0, '')).join('') : kinds.map(k => photoSlot(k, photosByKind(k.code), editable, k.code === 'OTHER' ? 1 : 3, '')).join('');
     const pr = o.priority ? b.priorities[o.priority] : null;
     const el = modal(`${o.can.cancel ? `<div class="flex justify-end -mt-1 mb-1 pr-8"><button class="btn btn-r btn-s" id="bCancelTop">✕ ยกเลิกใบสั่งงานนี้</button></div>` : ''}<div class="pr-6">
       <div class="flex flex-wrap items-center gap-2"><span class="font-mono text-sm bg-[#f3edf8] px-2 py-0.5 rounded">${esc(o.wo_no)}</span>${stPill(o.status)}${prPill(o.priority)}</div>
@@ -1505,6 +1557,8 @@ function openOrder(wo) {
       <details class="mt-3"><summary class="text-sm text-zinc-500 cursor-pointer">ประวัติใบสั่งงาน (${o.events.length})</summary>
         <div class="text-xs mt-1 space-y-1">${o.events.map(e => `<div>${esc(thStamp(e.ts))} · <b>${esc(EV_LABEL[e.action] || e.action)}</b> · ${esc(e.by_name)}${e.note ? ' · ' + esc(e.note) : ''}</div>`).join('')}</div></details>`, { wide: true });
     const act = el.querySelector('#act');
+    el.addEventListener('click', e => { const rb = e.target.closest('[data-rform]'); if (!rb) return;
+      const it = o.items.find(x => x.pea_no === rb.dataset.pea); if (it) printReadForm(o, it, rb.dataset.rform); });
     el.addEventListener('click', e => { const bt = e.target.closest('[data-mform]'); if (!bt) return;
       const pea = bt.dataset.mform, it = pea ? o.items.find(x => x.pea_no === pea) : o.orderIns; if (it) printMeterForm(o, it); });
     const reload = () => { invalidate(); el.remove(); refreshCounts(); openOrder(wo); };
@@ -1529,7 +1583,7 @@ function openOrder(wo) {
     }
     if (o.can.report) {
       h += `<div class="border-2 border-[#2b8a3e] rounded-xl p-3"><div class="font-bold text-[#2b8a3e] mb-1">บันทึกผลการปฏิบัติงาน / ปิดงาน</div>
-        <p class="text-xs text-zinc-500 mb-2">${noMain ? 'งานตรวจสอบมิเตอร์: บันทึกผลการตรวจสอบและรูปมิเตอร์ (ของแต่ละหมายเลข หรือของใบสั่งงานถ้าไม่มีใบสั่งย่อย) ไม่ต้องแนบรูปหน้างาน' : 'แนบรูปให้ครบทั้ง 3 หัวข้อ (หัวข้อละ 1-3 รูป) และรูปอื่นๆ ได้ไม่เกิน 1 รูป'} · WeSafe เป็นทางเลือก · รูปจะถูกประทับวันเวลา พิกัด Lat/Long และชื่อผู้ถ่ายอัตโนมัติ (อนุญาตให้เบราว์เซอร์เข้าถึงตำแหน่ง)</p>
+        <p class="text-xs text-zinc-500 mb-2">${noMain ? 'งานตรวจสอบมิเตอร์: บันทึกผลการตรวจสอบและรูปมิเตอร์ (ของแต่ละหมายเลข หรือของใบสั่งงานถ้าไม่มีใบสั่งย่อย) ไม่ต้องแนบรูปหน้างาน' : swapO ? 'งานติดตั้ง/สับเปลี่ยน: ถ่ายรูปและบันทึกผลที่ใบสั่งย่อยของแต่ละเครื่อง ไม่ต้องแนบรูปที่ใบสั่งหลักอีก' : 'แนบรูปให้ครบทั้ง 3 หัวข้อ (หัวข้อละ 1-3 รูป) และรูปอื่นๆ ได้ไม่เกิน 1 รูป'} · WeSafe เป็นทางเลือก · รูปจะถูกประทับวันเวลา พิกัด Lat/Long และชื่อผู้ถ่ายอัตโนมัติ (อนุญาตให้เบราว์เซอร์เข้าถึงตำแหน่ง)</p>
         <div class="text-xs mb-2" id="locNote"></div>
         <div class="mb-3"><div class="flex items-center justify-between"><div class="font-semibold text-sm">ใบสั่งย่อย: บันทึกผลทีละรายการ <span id="iCnt"></span></div></div>
           <div class="bg-zinc-50 rounded-lg p-2 my-2"><label class="lb">เพิ่มใบสั่งย่อย (หมายเลข PEA มิเตอร์/หม้อแปลงที่ปฏิบัติงาน วางได้หลายหมายเลข)</label>
@@ -1603,7 +1657,7 @@ function openOrder(wo) {
       const locNote = el.querySelector('#locNote');
       const askLoc = () => getLocation().then(l => { loc = l; locNote.innerHTML = l ? `<span class="text-green-700">📍 พิกัดปัจจุบัน ${l.lat.toFixed(6)}, ${l.lng.toFixed(6)} (±${l.acc} ม.)</span>` : '<span class="text-amber-700">⚠ ยังไม่ได้รับพิกัด (ตรวจสอบการอนุญาตตำแหน่งในเบราว์เซอร์) รูปจะบันทึกเป็น "ไม่มีพิกัด"</span>'; });
       askLoc();
-      const allKinds = kinds.concat(b.wesafeKinds);
+      const allKinds = kinds.concat(b.wesafeKinds, b.swapKinds);
       const bindUp = root => {
       root.querySelectorAll('[data-wst]').forEach(bn => bn.onclick = () => {
         const box = bn.closest('[data-wsbox]').querySelector('[data-ws]'), on = box.classList.contains('hidden');
@@ -1623,7 +1677,7 @@ function openOrder(wo) {
           ]);
           const rec = await call('uploadPhoto', { wo_no: wo, pea_no: pea, kind: kind.code, dataUrl: dataUrl, taken_at: takenAt, lat: loc ? loc.lat : null, lng: loc ? loc.lng : null, acc: loc ? loc.acc : null });
           if (rec && rec.file_id) photoPut(rec.file_id, dataUrl);
-          if (pea) { o.photos.push(rec); invalidate(); redrawWs(pea); toast('บันทึกรูป ' + kind.label + ' แล้ว'); return; }
+          if (pea) { o.photos.push(rec); invalidate(); (/^SW_/.test(kind.code) ? redrawSw : redrawWs)(pea); toast('บันทึกรูป ' + kind.label + ' แล้ว'); return; }
           sessionStorage.setItem('rDet_' + wo, el.querySelector('#rDet').value);
           reload();
         } catch (x) { err(x); }
@@ -1633,10 +1687,15 @@ function openOrder(wo) {
         sessionStorage.setItem('rDet_' + wo, el.querySelector('#rDet').value);
         call('removePhoto', { photo_id: bn.dataset.rm }).then(() => {
           if (!pea) return reload();
-          o.photos = o.photos.filter(x => x.photo_id !== bn.dataset.rm); invalidate(); redrawWs(pea);
+          o.photos = o.photos.filter(x => x.photo_id !== bn.dataset.rm); invalidate(); (/^SW_/.test(ph.kind) ? redrawSw : redrawWs)(pea);
         }, err);
       });
       root.querySelectorAll('[data-rmi]').forEach(a => a.onclick = () => call('removeItem', { wo_no: wo, pea_no: a.dataset.rmi }).then(reload, err));
+      };
+      const redrawSw = pea => {   // วาดเฉพาะช่องรูป ค่าที่กรอกค้างไว้ในกรอบไม่หาย
+        const box = el.querySelector(`[data-item="${CSS.escape(pea)}"]`); if (!box) return reload();
+        const d = document.createElement('div'); d.innerHTML = swBlock(o, o.items.find(x => x.pea_no === pea), true);
+        const n = d.firstElementChild; box.querySelector('[data-swbox]').replaceWith(n); bindUp(n); showPhotos(n); if (box._paint) box._paint();
       };
       const redrawWs = pea => {
         const box = el.querySelector(`[data-item="${CSS.escape(pea)}"]`); if (!box) return reload();
@@ -1662,7 +1721,8 @@ function openOrder(wo) {
         const hd = box.querySelector('[data-ihead]');
         if (hd && !ord) hd.addEventListener('click', e => { if (e.target.closest('button,a,input,select,[data-photo]')) return; setOpen(box.querySelector('[data-ibody]').classList.contains('hidden')); });
         /* รูปมิเตอร์บังคับ: ต้องถ่ายรูปใหม่ ยกเว้นรูปเดิมบันทึกไว้กับผลตรวจสอบเดียวกัน */
-        const picOk = () => !!pic || (!!it.file_id && it.result === 'DONE' && it.inspect === ins);
+        const sw = isSwap(o, it);
+        const picOk = () => sw ? !swMiss(o, it).length : !!pic || (!!it.file_id && it.result === 'DONE' && it.inspect === ins);
         const paint = () => {
           box.querySelector('[data-res="DONE"]').className = 'btn btn-s ' + (res === 'DONE' ? 'btn-g' : 'btn-o');
           box.querySelector('[data-res="FAIL"]').className = 'btn btn-s ' + (res === 'FAIL' ? 'btn-r' : 'btn-o');
@@ -1674,14 +1734,20 @@ function openOrder(wo) {
           noteEl.placeholder = res === 'FAIL' ? 'สาเหตุที่ทำไม่ได้ *' : insp && res === 'DONE' && ins === 'VIOLATION' ? 'รายละเอียดการละเมิดการใช้ไฟฟ้า *' : 'หมายเหตุ';
           const needPic = insp && res === 'DONE' && !!ins, lack = needPic && !picOk();
           saveBn.disabled = lack; saveBn.classList.toggle('opacity-50', lack);
-          picMsg.innerHTML = lack ? '<span class="text-red-700">⚠ ต้องถ่ายรูปมิเตอร์ 1 รูปก่อน จึงจะบันทึกได้</span>' : pic ? '<span class="text-green-700">✓ แนบรูปแล้ว</span>' : '';
+          picMsg.innerHTML = lack && sw ? `<span class="text-red-700">⚠ ยังขาดรูป: ${esc(swMiss(o, it).join(', '))}</span>` : lack ? '<span class="text-red-700">⚠ ต้องถ่ายรูปมิเตอร์ 1 รูปก่อน จึงจะบันทึกได้</span>' : pic ? '<span class="text-green-700">✓ แนบรูปแล้ว</span>' : '';
         };
+        box._paint = paint;
+        const npea = box.querySelector('[data-npea]');
+        if (npea) box.querySelector('[data-npscan]').onclick = async () => { const c = await scanBarcode('สแกน PEA No. มิเตอร์ใหม่'); if (c) { npea.value = peaNo(c); dirty = true; } };
+        const readReadings = () => { const out = {}; box.querySelectorAll('[data-rdg]').forEach(g => { const v = {}; g.querySelectorAll('[data-rv]').forEach(x => { if (x.value.trim()) v[x.dataset.rv] = x.value.trim(); });
+          out[g.dataset.rdg] = { at: g.querySelector('[data-rat]').value.replace('T', ' '), method: g.querySelector('[data-rmd]').value.trim(), v: v,
+            err: [...g.querySelectorAll('[data-re]:checked')].map(x => x.dataset.re), warn: [...g.querySelectorAll('[data-rw]:checked')].map(x => x.dataset.rw) }; }); return out; };
         const mb = box.querySelector('[data-meas]');
         const readMeas = () => { if (!mb) return null; const g = k => { const x = mb.querySelector(`[data-m="${k}"]`); return x ? x.value.trim().replace(/,/g, '') : ''; };
           const gt = k => { const x = mb.querySelector(`[data-m="${k}"]`); return x ? x.value.trim() : ''; };
           return { brand: gt('brand'), model: gt('model'), amp: gt('amp'), volt: gt('volt'), seal1: gt('seal1'), seal1no: gt('seal1no'), seal1st: gt('seal1st'),
-            seal2: gt('seal2'), seal2no: gt('seal2no'), seal2st: gt('seal2st'), lag: gt('lag'), newseal: gt('newseal'), mtype: gt('mtype'), reading: g('reading'), k: g('k'), revs: g('revs'), sec: g('sec'), c093: g('c093'),
-            phases: Array.from({ length: nPhaseT(gt('mtype')) }, (_, j) => gt('mtype') === '3P4W' ? { v: g('v' + j), i: g('i' + j), pf: g('pf' + j), clip: g('clip' + j), lag: gt('lag' + j) } : { v: g('v' + j), i: g('i' + j), pf: g('pf' + j) }) }; };
+            seal2: gt('seal2'), seal2no: gt('seal2no'), seal2st: gt('seal2st'), lag: gt('lag'), newseal: gt('newseal'), mtype: gt('mtype'), reading: g('reading'), k: g('k'), revs: g('revs'), sec: g('sec'), c093: g('c093'), ct: gt('ct'), pt: gt('pt'), mult: gt('mult'), trva: gt('trva'), side: gt('side'),
+            phases: Array.from({ length: nPhaseT(gt('mtype')) }, (_, j) => isP3(gt('mtype')) ? { v: g('v' + j), i: g('i' + j), pf: g('pf' + j), clip: g('clip' + j), lag: gt('lag' + j) } : { v: g('v' + j), i: g('i' + j), pf: g('pf' + j) }) }; };
         const upKw = () => { if (!mb) return; const m = readMeas(), c = calcMeas(m), kw = c.kw, pkw = c.pkw, k3 = x => x == null ? '-' : x.toFixed(3);
           mb.querySelector('[data-kw]').textContent = kw == null ? '-' : kw.toFixed(3) + ' kW';
           mb.querySelector('[data-pkw]').textContent = pkw == null ? '-' : pkw.toFixed(3) + ' kW';
@@ -1700,7 +1766,7 @@ function openOrder(wo) {
           mb.querySelectorAll('[data-mtv]').forEach(bt => bt.onclick = () => {
             const cur = readMeas(); mb.querySelector('[data-m="mtype"]').value = bt.dataset.mtv; dirty = true;
             mb.querySelectorAll('[data-mtv]').forEach(x => x.className = 'btn btn-s ' + (x === bt ? 'btn-p' : 'btn-o'));
-            mb.querySelector('[data-phrows]').innerHTML = phaseRows(nPhaseT(bt.dataset.mtv), Object.assign(cur.phases.slice(), { c093: cur.c093 }), bt.dataset.mtv);
+            mb.querySelector('[data-phrows]').innerHTML = phaseRows(nPhaseT(bt.dataset.mtv), Object.assign(phX(Object.assign({}, cur, { mtype: '' })), isW3(cur.mtype) !== isW3(bt.dataset.mtv) ? cur.phases.map(x => ({ i: x.i })) : {}), bt.dataset.mtv);   // สลับ 3 สาย/4 สาย: แรงดันสายกับแรงดันเฟสใช้แทนกันไม่ได้
             mb.querySelector('[data-sum]').innerHTML = sumBox(bt.dataset.mtv); upKw();
           });
           let t0 = null, tm = null;
@@ -1718,7 +1784,7 @@ function openOrder(wo) {
         box.querySelectorAll('[data-res]').forEach(bn => bn.onclick = () => { res = bn.dataset.res; paint(); });
         if (ib) ib.querySelectorAll('[data-ins]').forEach(bn => bn.onclick = () => { ins = bn.dataset.ins; paint(); });
         paint();
-        box.querySelector('[data-iph]').onchange = async e => {
+        if (box.querySelector('[data-iph]')) box.querySelector('[data-iph]').onchange = async e => {
           const f = e.target.files[0]; if (!f) return;
           const msg = box.querySelector('[data-imsg]'); msg.textContent = 'กำลังเตรียมรูป…';
           if (!loc) await askLoc();
@@ -1730,7 +1796,7 @@ function openOrder(wo) {
         /* มีการแก้ไขในกรอบนี้ที่ยังไม่ได้กดบันทึก: ตอนกดบันทึกปิดงานจะบันทึกให้อัตโนมัติก่อน */
         let dirty = false;
         const body = box.querySelector('[data-ibody]');
-        if (body) { body.addEventListener('input', e => { if (e.target.closest('[data-note],[data-m],[data-cause],[data-iph]')) dirty = true; }); body.addEventListener('click', e => { if (e.target.closest('[data-res],[data-ins]')) dirty = true; }); }
+        if (body) { body.addEventListener('input', e => { if (e.target.closest('[data-note],[data-m],[data-cause],[data-iph],[data-npea],[data-rdg]')) dirty = true; }); body.addEventListener('change', e => { if (e.target.closest('[data-rdg]')) dirty = true; }); body.addEventListener('click', e => { if (e.target.closest('[data-res],[data-ins]')) dirty = true; }); }
         box._dirty = () => !!res && (dirty || res !== (it.result || ''));
         const label = ord ? 'ผลการตรวจสอบมิเตอร์ของใบสั่งงาน' : 'PEA ' + it.pea_no;
         const doSave = () => {
@@ -1742,9 +1808,10 @@ function openOrder(wo) {
             if (!ins) return bad('กรุณาเลือกผลการตรวจสอบมิเตอร์ (' + label + ')');
             if (ins === 'DAMAGED' && !cause) return bad('กรุณาเลือกสาเหตุการชำรุด (' + label + ')');
             if (ins === 'VIOLATION' && !note) return bad('กรุณาระบุรายละเอียดการละเมิดการใช้ไฟฟ้า (' + label + ')');
+            if (sw && !picOk()) return bad('ยังขาดรูป: ' + swMiss(o, it).join(', ') + ' (' + label + ')');
             if (!picOk()) return bad('กรุณาถ่ายรูปมิเตอร์ 1 รูป (' + label + ')');
             const mm = readMeas();
-            if (mm && cause !== 'มิเตอร์หาย') {
+            if (mm && (sw || cause !== 'มิเตอร์หาย')) {
               const miss = [!mm.mtype ? 'ประเภทมิเตอร์' : '', !mm.brand ? 'ผลิตภัณฑ์ของมิเตอร์' : '', !mm.amp ? 'ขนาดของมิเตอร์' : ''].filter(Boolean);
               if (miss.length) return bad('กรุณากรอก' + miss.join(' และ ') + ' (' + label + ')');
               if (mm.mtype === '3P4W') {
@@ -1754,7 +1821,7 @@ function openOrder(wo) {
               }
             }
           }
-          return call('recordItem', { wo_no: wo, pea_no: it.pea_no, order: ord, meas: res === 'DONE' ? readMeas() : null, result: res, note: note, inspect: insp && res === 'DONE' ? ins : '', cause: ins === 'DAMAGED' ? cause : '', dataUrl: pic ? pic.dataUrl : '', lat: pic ? pic.lat : null, lng: pic ? pic.lng : null })
+          return call('recordItem', { wo_no: wo, pea_no: it.pea_no, order: ord, meas: res === 'DONE' ? readMeas() : null, readings: sw && res === 'DONE' ? readReadings() : null, new_pea: npea ? npea.value.trim() : '', result: res, note: note, inspect: insp && res === 'DONE' ? ins : '', cause: ins === 'DAMAGED' ? cause : '', dataUrl: pic ? pic.dataUrl : '', lat: pic ? pic.lat : null, lng: pic ? pic.lng : null })
             .then(r => {
               if (pic && r.file_id) photoPut(r.file_id, pic.dataUrl);
               Object.assign(it, r); invalidate();
@@ -1900,7 +1967,9 @@ function renderStats(s) {
 /* ===================== แบบฟอร์มการตรวจสอบมิเตอร์ ชนิด 1 เฟส 2 สาย (มต.ทม.5/1 ป.58) =====================
    จัดตำแหน่งตามแบบฟอร์ม PDF ต้นฉบับ (A4 595 x 842 pt) ข้อความที่กรอกอยู่บนเส้นประ พิมพ์/บันทึกเป็น PDF ผ่านหน้าต่างพิมพ์ของเบราว์เซอร์ */
 const PEA_LOGO = 'data:image/png;base64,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';
-const canMeterForm = (o, i) => !!(o && i && i.result === 'DONE' && isInsp(o) && ['1P2W', '3P4W'].indexOf(mtypeOf(i, o)) >= 0);
+const canMeterForm = (o, i) => !!(o && i && i.result === 'DONE' && (isInsp(o) || isSwapForm(o, i)) && measOf(i) && mtypeOf(i, o) && (!isW3(mtypeOf(i, o)) || measOf(i).w3));   // 3 สายที่บันทึกก่อน 22.3 (แรงดันเฟส): แก้ไขผลก่อนจึงพิมพ์ได้
+/* PEA ที่พิมพ์ในแบบฟอร์ม: มิเตอร์ใหม่ที่ติดตั้ง (งานสับเปลี่ยน) ถ้าไม่มีใช้ PEA ของใบสั่งย่อย รหัสชั่วคราว CA-… เว้นว่าง */
+const formPea = (o, i) => i.new_pea || (peaTmp(i.pea_no) ? '' : i.pea_no || o.cust_pea || '');
 const thNum = s => String(s).replace(/[0-9]/g, d => '๐๑๒๓๔๕๖๗๘๙'[d]);
 function meterFormHtml(o, i, cust) {
   const m = measOf(i) || {}, ph = (m.phases || [])[0] || {}, b = S.boot;
@@ -1910,7 +1979,7 @@ function meterFormHtml(o, i, cust) {
   // แถวที่ยาวถึงขอบขวา: กำหนดความกว้างแถว เส้นประหดลงได้ จึงไม่ล้นกระดาษแม้ฟอนต์ในเครื่องต่างกัน
   const r = (y, x, html, full) => `<div class="mf-r" style="top:${y - 3}pt;left:${x}pt${full ? ';width:' + (full - x) + 'pt' : ''}">${html}</div>`;
   const seal = st => `${ck(st === 'NORMAL')} ปกติ&nbsp;&nbsp;${ck(st === 'ABNORMAL')} ไม่ปกติ&nbsp;&nbsp;${ck(st === 'NONE')} ไม่มี`;
-  const pea = i.pea_no || o.cust_pea || '';
+  const pea = formPea(o, i);
   const name = cust ? cust.name : o.cust_name, ca = cust ? cust.ca : o.cust_ca;
   const at = i.done_at || i.ins_at || '';
   const ins = i.inspect || '', insLab = b.inspect[ins] || '';
@@ -1950,6 +2019,7 @@ function meterFormHtml(o, i, cust) {
 }
 /* แบบฟอร์มการตรวจสอบมิเตอร์ 3 เฟส 4 สาย (มต.ทม.5 ป.58) ตำแหน่งเป็น pt จากไฟล์ PDF ต้นฉบับ */
 function meterForm3Html(o, i, cust) {
+  const mt = mtypeOf(i, o), w3 = isW3(mt), ELS = w3 ? [0, 2] : [0, 1, 2];
   const m = measOf(i) || {}, b = S.boot, ph = [0, 1, 2].map(j => (m.phases || [])[j] || {});
   const n = (v, d) => v === '' || v == null || !isFinite(+v) ? '' : Number(v).toLocaleString('en-US', { minimumFractionDigits: d == null ? 0 : d, maximumFractionDigits: d == null ? 3 : d });
   const t = (x, y, h, st) => `<div class="mf-t" style="left:${x}pt;top:${y}pt${st ? ';' + st : ''}">${h}</div>`;
@@ -1960,17 +2030,20 @@ function meterForm3Html(o, i, cust) {
   const pk = (x, y, on, w) => t(x, y, `(<span class="mf-pk" style="width:${w || 9}pt">${on ? '✓' : ''}</span>)`);
   const ok = v => v !== '' && v != null && isFinite(+v);
   // ค่าที่คำนวณได้ต่อเฟส: kW = V·I·cos θ, sin θ, kVAr = V·I·sin θ, มุม θ
+  // 3 เฟส 3 สาย: ชุด ab และ cb ; เครื่องหมาย kVAr ตาม Lag/Lead (ไม่ระบุ = ไม่คำนวณ)
+  const sg = x => !w3 ? 1 : x.lag === 'LAG' ? 1 : x.lag === 'LEAD' ? -1 : null;
   const cal = ph.map(x => { const c = ok(x.pf) && Math.abs(x.pf) <= 1 ? +x.pf : null, s = c == null ? null : Math.sqrt(1 - c * c);
     const full = ok(x.v) && ok(x.i) && c != null;
-    return { s, ang: c == null ? null : Math.acos(c) * 180 / Math.PI, kw: full ? x.v * x.i * c / 1000 : null, kvar: full ? x.v * x.i * s / 1000 : null }; });
-  const all = k => cal.every(c => c[k] != null) ? cal.reduce((a, c) => a + c[k], 0) : null;
-  const tkw = all('kw'), tkvar = all('kvar'), clipT = ph.every(x => ok(x.clip)) ? ph.reduce((a, x) => a + +x.clip, 0) : null;
+    return { s, ang: c == null ? null : Math.acos(c) * 180 / Math.PI, kw: full ? x.v * x.i * c / 1000 : null, kvar: full && sg(x) != null ? sg(x) * x.v * x.i * s / 1000 : null }; });
+  const all = k => ELS.every(j => cal[j][k] != null) ? ELS.reduce((a, j) => a + cal[j][k], 0) : null;
+  const tkw = all('kw'), tkvar = all('kvar'), clipT = ELS.every(j => ok(ph[j].clip)) ? ELS.reduce((a, j) => a + +ph[j].clip, 0) : null;
   const pfAvg = tkw != null && tkvar != null && (tkw || tkvar) ? tkw / Math.sqrt(tkw * tkw + tkvar * tkvar) : null;
   const angAvg = tkw ? Math.atan(tkvar / tkw) * 180 / Math.PI : null;
-  const lagAll = ph.every(x => x.lag === 'LAG') ? 'LAG' : ph.every(x => x.lag === 'LEAD') ? 'LEAD' : '';
-  const pea = i.pea_no || o.cust_pea || '', name = cust ? cust.name : o.cust_name, ca = cust ? cust.ca : o.cust_ca;
+  const lagAll = w3 ? (tkvar == null ? '' : tkvar >= 0 ? 'LAG' : 'LEAD') : ph.every(x => x.lag === 'LAG') ? 'LAG' : ph.every(x => x.lag === 'LEAD') ? 'LEAD' : '';
+  const pea = formPea(o, i), name = cust ? cust.name : o.cust_name, ca = cust ? cust.ca : o.cust_ca;
   const at = i.done_at || i.ins_at || '', ins = i.inspect || '', insLab = b.inspect[ins] || '';
   const signers = o.signers || [o.supervisor_name].filter(Boolean);   // ผู้ควบคุมงาน + ผู้ปฏิบัติงานที่เป็นพนักงาน/ลูกจ้าง ไม่เกิน 2 คน (จากเซิร์ฟเวอร์)
+  const pt = String(m.pt || '').split('/').map(x => x.trim()), P = w3 ? [{}, {}, {}] : ph, L = w3 ? ph : [{}, {}, {}];   // P = ค่าต่อเฟส (4 สาย), L = ค่าต่อสาย (3 สาย)
   const src = m.ksrc === 'C093' ? 'Code 093' : 'การจับรอบ';
   const lines = [insLab ? insLab + (i.cause ? ' : ' + i.cause : '') : '', i.result_note || '',
     ok(m.err) ? `ความคลาดเคลื่อน ${(m.err > 0 ? '+' : '') + n(m.err, 2)} % (kW มิเตอร์จาก ${src} ${n(m.mkw, 3)} kW เทียบคลิปออนรวม ${n(m.ckw, 3)} kW · คำนวณรวม ${n(m.pkw, 3)} kW)` : '',
@@ -1985,16 +2058,16 @@ function meterForm3Html(o, i, cust) {
     <img src="${PEA_LOGO}" class="mf-logo" style="left:36pt;top:44pt;width:60pt;height:56pt" alt="">
     ${t(251, 44, '<b><u>การไฟฟ้าส่วนภูมิภาค</u></b>', 'font-size:10.3pt')}
     ${t(153, 64, 'แบบฟอร์มการตรวจสอบมิเตอร์&nbsp;&nbsp;อัตรา')}${oc(343, 72, false)}${t(357, 64, 'TOU')}${oc(404, 72, false)}${t(434, 64, 'TOD')}${hl(78, 153.5, 454.5)}
-    ${t(150, 82, 'ลักษณะการติดตั้ง')}${oc(231, 90, true)}${t(254, 82, thNum('3 เฟส 4 สาย'))}${oc(326, 90, false)}${t(347, 82, 'CT.แรงต่ำ')}${oc(411, 90, false)}${t(430, 82, 'CT.PT')}${hl(96.5, 150, 458)}
+    ${t(150, 82, 'ลักษณะการติดตั้ง')}${oc(231, 90, mt === '3P4W')}${t(254, 82, thNum('3 เฟส 4 สาย'))}${oc(326, 90, mt === '3P4W_CT')}${t(347, 82, 'CT.แรงต่ำ')}${oc(411, 90, w3)}${t(430, 82, 'CT.PT')}${hl(96.5, 150, 458)}
     ${hl(130.5, 32.5, 557)}
     ${t(34, 115, 'ชื่อผู้ใช้ไฟ')}${fd(70, 284, 115, name)}${t(286, 115, 'หมายเลขผู้ใช้ไฟ')}${fd(346, 430, 115, ca)}${t(433, 115, 'การไฟฟ้า')}${fd(469, 557, 115, b.peaOffice || '')}
     ${t(34, 132, 'kWh-Meter ผลิตภัณฑ์')}${fd(120, 182, 132, m.brand)}${t(184, 132, 'แบบ')}${fd(203, 260, 132, m.model)}${t(262, 132, 'กระแส')}${fd(289, 329, 132, m.amp)}
-    ${t(331, 132, 'แอมป์&nbsp;&nbsp;แรงดัน')}${fd(392, 430, 132, m.volt)}${t(432, 132, 'โวลท์&nbsp;&nbsp;มิเตอร์')}${fd(487, 501, 132, '3')}${t(503, 132, 'เฟส')}${fd(520, 537, 132, '4')}${t(539, 132, 'สาย')}
+    ${t(331, 132, 'แอมป์&nbsp;&nbsp;แรงดัน')}${fd(392, 430, 132, m.volt)}${t(432, 132, 'โวลท์&nbsp;&nbsp;มิเตอร์')}${fd(487, 501, 132, '3')}${t(503, 132, 'เฟส')}${fd(520, 537, 132, w3 ? '3' : '4')}${t(539, 132, 'สาย')}
     ${fd(34, 104, 148, n(m.k))}${t(106, 148, 'รอบ/กิโลวัตต์-ชั่วโมง')}${t(190, 148, 'PEA.NO')}${fd(223, 284, 148, pea)}${t(286, 148, 'SER.NO')}${fd(318, 386, 148, '')}
-    ${t(388, 148, 'kWh.คูณ')}${fd(423, 464, 148, '')}${t(466, 148, 'kW.SUM.คูณ')}${fd(517, 557, 148, '')}
+    ${t(388, 148, 'kWh.คูณ')}${fd(423, 464, 148, m.mult)}${t(466, 148, 'kW.SUM.คูณ')}${fd(517, 557, 148, '')}
     ${hl(163.5, 32.5, 557)}
-    ${t(34, 165, 'อุปกรณ์ประกอบ&nbsp;&nbsp;CT. ratio')}${fd(138, 215, 165, '')}${t(217, 165, 'A.&nbsp;&nbsp;PT.ratio')}${fd(264, 353, 165, '')}${t(355, 165, '/')}${fd(360, 428, 165, '')}
-    ${t(430, 165, 'V.&nbsp;&nbsp;หม้อแปลง')}${fd(483, 530, 165, '')}${t(532, 165, 'VA')}
+    ${t(34, 165, 'อุปกรณ์ประกอบ&nbsp;&nbsp;CT. ratio')}${fd(138, 215, 165, m.ct)}${t(217, 165, 'A.&nbsp;&nbsp;PT.ratio')}${fd(264, 353, 165, pt[0])}${t(355, 165, '/')}${fd(360, 428, 165, pt[1])}
+    ${t(430, 165, 'V.&nbsp;&nbsp;หม้อแปลง')}${fd(483, 530, 165, m.trva)}${t(532, 165, 'VA')}
     ${hl(182, 32.5, 557)}
     ${seal(183, 'ตราตะกั่วตู้มิเตอร์', '', '', '')}${seal(199, 'ตราตะกั่วฝาครอบที่ต่อสาย', m.seal1, m.seal1no, m.seal1st)}${seal(214, 'ตราตะกั่วฝาครอบตัวมิเตอร์', m.seal2, m.seal2no, m.seal2st)}
     ${hl(231, 32.5, 557)}
@@ -2009,25 +2082,25 @@ function meterForm3Html(o, i, cust) {
     ${fd(318, 375, 333, n(m.kw, 3))}${t(376, 333, 'kW. (ที่ code ' + thNum('093,097') + ' )=')}${fd(483, 537, 333, n(m.c093, 3))}${t(538, 333, 'kW')}
     ${t(244, 348, 'Reactive Power =')}${fd(318, 375, 348, '')}${t(376, 348, 'kW.(ที่ code ' + thNum('193') + ')=')}${fd(456, 531, 348, '')}${t(532, 348, 'kVar')}
     ${hl(380, 32.5, 557)}
-    ${t(34, 382, 'วัดโหลดโดยการวัดและคำนวณ')}${oc(174, 390, false)}${t(185, 382, 'วัดแบบ ' + thNum('3 เฟส 3 สาย'))}${oc(296, 390, true)}${t(309, 382, 'วัดแบบ ' + thNum('3 เฟส 4 สาย'))}
+    ${t(34, 382, 'วัดโหลดโดยการวัดและคำนวณ')}${oc(174, 390, w3)}${t(185, 382, 'วัดแบบ ' + thNum('3 เฟส 3 สาย'))}${oc(296, 390, !w3)}${t(309, 382, 'วัดแบบ ' + thNum('3 เฟส 4 สาย'))}
     ${[397.5, 430, 446.5, 532.5, 548.5, 565, 581.5, 597.5].map(y => hl(y, 28.5, 565.5)).join('')}${[414, 480.5, 498.5].map(y => hl(y, 28.5, 457.5)).join('')}
     ${C.concat([28.5]).map(x => vl(x, 397.5, 597.5)).join('')}
-    ${t(29, 398, 'แรงดันสาย', 'width:85pt;text-align:center')}${t(131, 398, 'Vab =')}${fd(156, 209, 398, '')}${t(210, 398, 'V')}${t(249, 398, 'Vca =')}${fd(274, 323, 398, '')}${t(324, 398, 'V')}${t(360, 398, 'Vcb =')}${fd(385, 438, 398, '')}${t(439, 398, 'V')}
+    ${t(29, 398, 'แรงดันสาย', 'width:85pt;text-align:center')}${t(131, 398, 'Vab =')}${fd(156, 209, 398, n(L[0].v))}${t(210, 398, 'V')}${t(249, 398, 'Vca =')}${fd(274, 323, 398, n(L[1].v))}${t(324, 398, 'V')}${t(360, 398, 'Vcb =')}${fd(385, 438, 398, n(L[2].v))}${t(439, 398, 'V')}
     ${pk(483, 398, false, 27)}${t(522, 398, 'RST')}
-    ${t(29, 415, 'แรงดันเฟส', 'width:85pt;text-align:center')}${[['Van', 132], ['Vbn', 250], ['Vcn', 361]].map(([s, x], j) => t(x, 415, s + ' =') + fd(x + 26, C[j + 1] - 20, 415, n(ph[j].v)) + t(C[j + 1] - 19, 415, 'V')).join('')}
+    ${t(29, 415, 'แรงดันเฟส', 'width:85pt;text-align:center')}${[['Van', 132], ['Vbn', 250], ['Vcn', 361]].map(([s, x], j) => t(x, 415, s + ' =') + fd(x + 26, C[j + 1] - 20, 415, n(P[j].v)) + t(C[j + 1] - 19, 415, 'V')).join('')}
     ${pk(483, 415, false, 27)}${t(522, 415, 'TSR')}
     ${t(29, 431, 'กระแสเฟส', 'width:85pt;text-align:center')}${[['Ia', 137], ['Ib', 253], ['Ic', 364]].map(([s, x], j) => t(x, 431, s + '&nbsp;&nbsp;=') + fd(x + 19, C[j + 1] - 26, 431, n(ph[j].i)) + t(C[j + 1] - 25, 431, 'A')).join('')}
-    ${pk(476, 431, false, 12)}${t(496, 431, 'Pri')}${pk(513, 431, false, 12)}${t(533, 431, 'Sec')}
+    ${pk(476, 431, m.side === 'PRI', 12)}${t(496, 431, 'Pri')}${pk(513, 431, m.side === 'SEC', 12)}${t(533, 431, 'Sec')}
     ${t(34, 449, 'cos θ ระหว่าง V')}${t(35, 465, 'phase กับ I phase')}
-    ${[0, 1, 2].map(j => t(cx[j], 449, 'cos θ ' + 'abc'[j] + ' =') + fd(cx[j] + 44, C[j + 1] - 6, 449, n(ph[j].pf)) + lagRow(465, j, ph[j].lag, cal[j].ang)).join('')}
+    ${[0, 1, 2].map(j => t(cx[j], 449, 'cos θ ' + 'abc'[j] + ' =') + fd(cx[j] + 44, C[j + 1] - 6, 449, n(P[j].pf)) + lagRow(465, j, P[j].lag, w3 ? null : cal[j].ang)).join('')}
     ${t(462, 449, 'cos θ&nbsp;&nbsp;หรือ')}${t(462, 465, 'PF.เฉลี่ย =')}${fd(503, 555, 465, n(pfAvg, 3))}
     ${pk(462, 481, lagAll === 'LAG', 12)}${t(482, 481, 'Lag')}${pk(509, 481, lagAll === 'LEAD', 12)}${t(529, 481, 'Lead')}
     ${t(462, 496, 'มุม')}${fd(476, 555, 496, angAvg == null ? '' : n(angAvg, 1) + '°')}${t(462, 512, 'θ = TAN<sup>-1</sup>(kVar/kW)')}
-    ${t(34, 483, 'SIN θ แต่ละเฟส')}${[0, 1, 2].map(j => t(cx[j], 483, 'sin θ ' + 'abc'[j] + ' =') + fd(cx[j] + 40, C[j + 1] - 6, 483, n(cal[j].s, 3))).join('')}
+    ${t(34, 483, 'SIN θ แต่ละเฟส')}${[0, 1, 2].map(j => t(cx[j], 483, 'sin θ ' + 'abc'[j] + ' =') + fd(cx[j] + 40, C[j + 1] - 6, 483, w3 ? '' : n(cal[j].s, 3))).join('')}
     ${t(34, 501, 'cos θ ระหว่าง V')}${t(34, 517, 'Line กับ I phase')}
-    ${t(120, 501, 'cos θ ab =')}${fd(168, 226, 501, '')}${t(353, 501, 'cos θ cb=')}${fd(399, 450, 501, '')}
-    ${pk(120, 517, false)}${t(137, 517, 'Lag')}${pk(154, 517, false)}${t(172, 517, 'Lead มุม')}${fd(206, 226, 517, '')}
-    ${pk(353, 517, false)}${t(370, 517, 'Lag')}${pk(387, 517, false)}${t(405, 517, 'Lead มุม')}${fd(439, 452, 517, '')}
+    ${t(120, 501, 'cos θ ab =')}${fd(168, 226, 501, n(L[0].pf))}${t(353, 501, 'cos θ cb=')}${fd(399, 450, 501, n(L[2].pf))}
+    ${pk(120, 517, L[0].lag === 'LAG')}${t(137, 517, 'Lag')}${pk(154, 517, L[0].lag === 'LEAD')}${t(172, 517, 'Lead มุม')}${fd(206, 226, 517, w3 ? n(cal[0].ang, 1) : '')}
+    ${pk(353, 517, L[2].lag === 'LAG')}${t(370, 517, 'Lag')}${pk(387, 517, L[2].lag === 'LEAD')}${t(405, 517, 'Lead มุม')}${fd(436, 456, 517, w3 ? n(cal[2].ang, 1) : '')}
     ${sumRow(533, 'กิโลวัตต์', cal.map(c => n(c.kw, 3)), 'kW.', n(tkw != null ? tkw : m.pkw, 3))}
     ${sumRow(550, 'กิโลวาร์', cal.map(c => n(c.kvar, 3)), 'kVAr.', n(tkvar, 3))}
     ${sumRow(566, 'คลิปออนกิโลวัตต์', ph.map(x => n(x.clip, 3)), 'kW.', n(clipT != null ? clipT : m.ckw, 3))}
@@ -2045,10 +2118,55 @@ function meterForm3Html(o, i, cust) {
   </div>`;
 }
 function printMeterForm(o, i) {
+  const p3 = isP3(mtypeOf(i, o));
+  showForm(o, i, 'แบบฟอร์มการตรวจสอบมิเตอร์ ' + (p3 ? S.boot.meterTypes[mtypeOf(i, o)] : 'ชนิด 1 เฟส 2 สาย'), formPea(o, i), cust => p3 ? meterForm3Html(o, i, cust) : meterFormHtml(o, i, cust));
+}
+/* PEA ของใบอ่านหน่วย: มิเตอร์เดิม = PEA ของใบสั่งย่อย, มิเตอร์ใหม่ = PEA ใหม่ที่ติดตั้ง */
+const readPea = (o, i, w) => w === 'new' ? formPea(o, i) : peaTmp(i.pea_no) ? '' : i.pea_no;
+function printReadForm(o, i, w) {
+  showForm(o, i, 'แบบฟอร์มการอ่านหน่วยมิเตอร์ AMR ผลิตภัณฑ์ EDMI · ' + RD_SETS[w], readPea(o, i, w), cust => readFormHtml(o, i, w, cust));
+}
+/* แบบฟอร์มการอ่านหน่วยมิเตอร์ AMR ผลิตภัณฑ์ EDMI (FM-AMR-05 ป.58) ตำแหน่งเป็น pt จากไฟล์ PDF ต้นฉบับ */
+function readFormHtml(o, i, w, cust) {
+  const b = S.boot, r = readOf(i)[w] || {}, vals = r.v || {};
+  const t = (x, y, h, st) => `<div class="mf-t" style="left:${x}pt;top:${y}pt${st ? ';' + st : ''}">${h}</div>`;
+  const ct = (x0, x1, y, h) => t(x0, y, h, `width:${x1 - x0}pt;text-align:center`);
+  const fd = (x0, x1, y, v) => `<div class="mf-fd" style="left:${x0}pt;top:${y}pt;width:${x1 - x0}pt">${v == null || v === '' ? '' : esc(v)}</div>`;
+  const hl = (y, x0, x1) => `<div class="mf-hl" style="top:${y}pt;left:${x0}pt;width:${x1 - x0}pt"></div>`;
+  const vl = (x, y0, y1) => `<div class="mf-vl" style="left:${x}pt;top:${y0}pt;height:${y1 - y0}pt"></div>`;
+  const val = (x0, x1, y, h, v) => v ? `<div class="mf-rv${String(v).length > 10 ? ' sm' : ''}" style="left:${x0 + 1}pt;top:${y}pt;width:${x1 - x0 - 2}pt;height:${h}pt">${esc(v)}</div>` : '';
+  const at = r.at || i.done_at || '', dm = at.match(/^(\d{4})-(\d{2})-(\d{2})/) || [], dd = dm[3] ? String(+dm[3]) : '', mo = dm[2] ? TH_MF[+dm[2] - 1] : '', yy = dm[1] ? String(+dm[1] + 543) : '';
+  const name = cust ? cust.name : o.cust_name, ca = cust ? cust.ca : o.cust_ca, signer = (o.signers || [o.supervisor_name])[0] || '';
+  const X = [14, 54, 231, 288, 331, 508, 566], T0 = 306, TH = 21, RH = 19.6, rowY = k => T0 + TH + k * RH, T1 = rowY(9);
+  const E = [14, 239, 281, 318, 481, 523, 566], U0 = 537, UH = 20, uY = k => U0 + 2 * UH + k * 19.2, U1 = uY(7);
+  return `<div class="mf-page mf3 mfr">
+    <img src="${PEA_LOGO}" class="mf-logo" style="left:256pt;top:51pt;width:62pt;height:60pt" alt="">
+    ${ct(0, 574, 121, '<b>การไฟฟ้าส่วนภูมิภาค</b>')}${ct(0, 574, 144, '<b><u>แบบฟอร์มการอ่านหน่วยมิเตอร์ AMR ผลิตภัณฑ์ EDMI</u></b>')}
+    ${t(150, 167, '<b>อ่านวันที่</b>')}${fd(195, 219, 167, dd)}${t(221, 167, '<b>เดือน</b>')}${fd(249, 314, 167, mo)}${t(316, 167, '<b>ปี</b>')}${fd(327, 358, 167, yy)}${t(360, 167, '<b>เวลา</b>')}${fd(384, 420, 167, thTime(at))}${t(422, 167, '<b>น.</b>')}
+    ${t(31, 189, '<b>1. รายละเอียดผู้ใช้ไฟ</b>')}
+    ${t(48, 210, 'ชื่อผู้ใช้ไฟฟ้า')}${fd(110, 278, 210, name)}${t(281, 210, 'สาย-หมายเลขผู้ใช้ไฟ')}${fd(379, 545, 210, [i.cust_mru, ca].filter(Boolean).join(' - '))}
+    ${t(48, 232, 'ชื่อการไฟฟ้า')}${fd(110, 278, 232, b.peaOffice || '')}${t(281, 232, 'มิเตอร์ PEA NO.')}${fd(360, 545, 232, readPea(o, i, w))}
+    ${t(48, 254, 'วิธีคิดเงิน')}${fd(98, 278, 254, r.method)}
+    ${t(41, 285, '<b>2. ค่าที่แสดงผลใน Set C</b>')}
+    ${[0, 3].map(k => ct(X[k], X[k + 1], T0 + 2, '<b>รหัส</b>') + ct(X[k + 1], X[k + 2], T0 + 2, '<b>ความหมาย</b>') + ct(X[k + 2], X[k + 3], T0 + 2, '<b>ค่าที่อ่านได้</b>')).join('')}
+    ${hl(T0, X[0], X[6])}${Array.from({ length: 10 }, (_, k) => hl(rowY(k), X[0], X[6])).join('')}${X.map(x => vl(x, T0, T1)).join('')}
+    ${b.readCodes.map(([c, lb], n) => { const k = n < 9 ? 0 : 3, y = rowY(n % 9); return ct(X[k], X[k + 1], y + 1, c) + t(X[k + 1] + 4, y + 1, esc(lb), 'font-size:9pt') + val(X[k + 2], X[k + 3], y, RH, vals[c]); }).join('')}
+    ${t(31, 515, '<b>3. Error และ Warning ของมิเตอร์</b>')}
+    ${ct(E[0], E[3], U0 + 1, '<b>Error</b>')}${ct(E[3], E[6], U0 + 1, '<b>Warning</b>')}
+    ${[0, 3].map(k => ct(E[k], E[k + 1], U0 + UH + 1, '<b>รายละเอียด</b>') + ct(E[k + 1], E[k + 2], U0 + UH + 1, '<b>Code</b>') + ct(E[k + 2], E[k + 3], U0 + UH + 1, '<b>มี</b>')).join('')}
+    ${hl(U0, E[0], E[6])}${hl(U0 + UH, E[0], E[6])}${Array.from({ length: 8 }, (_, k) => hl(uY(k), E[0], E[6])).join('')}${E.map((x, k) => vl(x, k % 3 ? U0 + UH : U0, U1)).join('')}
+    ${[[b.readErr, r.err, 0], [b.readWarn, r.warn, 3]].map(([l, on, k]) => l.map(([c, lb], n) => t(E[k] + 5, uY(n) + 1, `${n + 1}. ${esc(lb)}`) + ct(E[k + 1], E[k + 2], uY(n) + 1, c) + ((on || []).includes(c) ? ct(E[k + 2], E[k + 3], uY(n) + 1, '<b>✓</b>') : '')).join('')).join('')}
+    ${t(286, 733, 'ลงชื่อ')}${fd(312, 484, 733, '')}${t(487, 733, 'ผู้ตรวจสอบ')}${t(300, 754, '(')}${fd(305, 491, 754, signer)}${t(493, 754, ')')}
+    ${fd(300, 360, 775, dd)}${t(362, 775, '/')}${fd(367, 432, 775, mo)}${t(434, 775, '/')}${fd(439, 497, 775, yy)}
+    ${t(31, 800, 'FM-AMR-' + thNum('05 ป.58'))}
+  </div>`;
+}
+/* แสดงแบบฟอร์มก่อนพิมพ์ (ใช้ร่วมกันทุกแบบฟอร์ม) */
+function showForm(o, i, title, pea, build) {
   const go2 = cust => {
-    const p3 = mtypeOf(i, o) === '3P4W', html = p3 ? meterForm3Html(o, i, cust) : meterFormHtml(o, i, cust);
-    const el = modal(`<h3 class="font-bold text-lg pr-6">แบบฟอร์มการตรวจสอบมิเตอร์ ${p3 ? '3 เฟส 4 สาย' : 'ชนิด 1 เฟส 2 สาย'}</h3>
-      <div class="text-xs text-zinc-500 mb-2">${esc(o.wo_no)} · PEA ${esc(i.pea_no || o.cust_pea || '-')} · กด "พิมพ์ / บันทึก PDF" แล้วเลือกเครื่องพิมพ์ หรือ "บันทึกเป็น PDF" (กระดาษ A4)</div>
+    const html = build(cust);
+    const el = modal(`<h3 class="font-bold text-lg pr-6">${esc(title)}</h3>
+      <div class="text-xs text-zinc-500 mb-2">${esc(o.wo_no)} · PEA ${esc(pea || '-')} · กด "พิมพ์ / บันทึก PDF" แล้วเลือกเครื่องพิมพ์ หรือ "บันทึกเป็น PDF" (กระดาษ A4)</div>
       <div class="mf-prev bg-zinc-200 rounded-lg p-2 overflow-auto"><div class="mf-scale">${html}</div></div>
       <div class="flex justify-end gap-2 mt-3"><button class="btn btn-o" data-x2>ปิด</button><button class="btn btn-p" data-pr>🖨️ พิมพ์ / บันทึก PDF</button></div>`, { wide: true });
     const fit = () => { const box = el.querySelector('.mf-prev'), sc = el.querySelector('.mf-scale'); if (!box) return; const s = Math.min(1, (box.clientWidth - 16) / 794);
@@ -2075,7 +2193,7 @@ function openReqMeterForm(wo, pea) {
   call('crMeterForm', { wo_no: wo }).then(o => {
     const it = pea ? o.items.find(x => x.pea_no === pea) : o.orderIns;
     if (!it || it.result !== 'DONE') return toast('ไม่พบผลการตรวจสอบมิเตอร์ของ ' + wo + (pea ? ' PEA ' + pea : ''), 'err');
-    if (!canMeterForm(o, it)) return toast('มิเตอร์ประเภท ' + (S.boot.meterTypes[mtypeOf(it, o)] || '-') + ' ยังไม่มีแบบฟอร์มตรวจสอบ (มีเฉพาะ 1 เฟส 2 สาย และ 3 เฟส 4 สาย)', 'warn');
+    if (!canMeterForm(o, it)) return toast('มิเตอร์ประเภท ' + (S.boot.meterTypes[mtypeOf(it, o)] || '-') + ' ยังพิมพ์แบบฟอร์มไม่ได้ กรุณาเปิดใบสั่งงานแล้วแก้ไขผลการตรวจสอบก่อน', 'warn');
     printMeterForm(o, it);
   }, err);
 }
