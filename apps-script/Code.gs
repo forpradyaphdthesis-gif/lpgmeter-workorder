@@ -995,7 +995,7 @@ function confirmEmail_(user, p) {
 }
 
 // ===================== ข้อมูลเริ่มต้นของหน้าเว็บ =====================
-const APP_VERSION = '2026-12-22.6';
+const APP_VERSION = '2026-12-22.8';
 function bootstrap_(user) {
   const staff = table_('Staff').rows.filter(s => String(s.active).toUpperCase() !== 'FALSE').map(strip_);
   const vehicles = table_('Vehicles').rows.filter(v => String(v.active).toUpperCase() !== 'FALSE').map(strip_);
@@ -1042,6 +1042,7 @@ function menuCounts_(user) {
     myOpen: orders.filter(o => mine(o) && [ST.RETURNED, ST.APPROVED, ST.REWORK].indexOf(o.status) >= 0).length
   };
   if (isPmt_(user)) {
+    try { sweepDue_(); } catch (e) { console.warn('ปรับกำหนดเสร็จที่ค้าง: ' + e); }
     try { sweepReqs_(); } catch (e) { console.warn('ยกเลิกใบเบิกที่ค้าง: ' + e); }
     try { Object.assign(res, inv_().cr.counts()); } catch (e) { console.warn('นับคำร้อง: ' + e); }
   }
@@ -1146,6 +1147,7 @@ function getOrder_(user, p) {
       x.items.forEach(i => { const r = !String(i.cust_ca || '').trim() && byPea[custKey_(i.pea_no)]; if (r) { i.cust_ca = r[0]; if (!i.cust_name) i.cust_name = r[1]; if (!i.cust_addr) i.cust_addr = r[2]; } });
     } catch (e) {}
   }
+  x.items = sortItemsByArea_(x.items || []);
   x.can = {
     edit: canEditOrder_(user, o),
     requestEdit: [ST.PENDING, ST.APPROVED, ST.REWORK].indexOf(o.status) >= 0 && isSupervisor_(user, o) && !canEditOrder_(user, o),
@@ -1156,6 +1158,26 @@ function getOrder_(user, p) {
     sendBack: o.status === ST.APPROVED && canApprove_(user, o)
   };
   return x;
+}
+/** ตำบล / หมู่ / อำเภอ จากที่อยู่ เช่น "60 ถ.บ้านฝายน้อย ม.9 ต.พิชัย อ.เมืองลำปาง" → { tb: 'พิชัย', moo: 9, ap: 'เมืองลำปาง' } */
+function areaOf_(addr) {
+  const s = String(addr || '').replace(/[๐-๙]/g, c => '๐๑๒๓๔๕๖๗๘๙'.indexOf(c)).replace(/\s+/g, ' ');
+  const name = re => (s.match(re) || [])[1] || '';
+  return {
+    tb: name(/(?:^|[^ก-๙])(?:ตำบล|ต\.) ?([ก-๙]+?)(?=อำเภอ|อ\.|จังหวัด|จ\.|[^ก-๙]|$)/),
+    ap: name(/(?:อำเภอ|อ\.) ?([ก-๙]+?)(?=จังหวัด|จ\.|[^ก-๙]|$)/),
+    moo: +name(/(?:^|[^ก-๙])(?:หมู่ที่|หมู่|ม\.) ?(\d{1,2})(?!\d)/) || 0
+  };
+}
+/** 2026-12-22.8: เรียงใบสั่งย่อยให้พื้นที่เดียวกันอยู่ติดกัน: ตำบล → หมู่ (ไม่ระบุหมู่อยู่ท้ายตำบล, ไม่ทราบตำบลอยู่ท้ายสุด)
+    พื้นที่เดียวกันคงลำดับเดิม ; เรียงตอนแสดงผล ไม่แก้ลำดับในชีต จึงมีผลกับใบที่เปิดไว้แล้วด้วย */
+function sortItemsByArea_(items) {
+  const L = items.map((i, k) => Object.assign(areaOf_(i.cust_addr), { i: i, k: k }));
+  // ที่อยู่ที่ถูกตัดท้ายจนไม่มีอำเภอ: ใช้อำเภอของรายอื่นที่ตำบลเดียวกัน ไม่ให้แยกกลุ่ม
+  const ap = {}; L.forEach(x => { if (x.ap && !ap[x.tb]) ap[x.tb] = x.ap; });
+  L.forEach(x => { if (!x.ap) x.ap = ap[x.tb] || ''; });
+  const cmp = (a, b) => a === b ? 0 : !a ? 1 : !b ? -1 : typeof a === 'number' ? a - b : a.localeCompare(b, 'th');
+  return L.sort((a, b) => cmp(a.tb, b.tb) || cmp(a.ap, b.ap) || cmp(a.moo, b.moo) || a.k - b.k).map(x => x.i);
 }
 /** รายการใบสั่งงานตามมุมมอง: mine | approve | review | all */
 function listOrders_(user, p) {
@@ -1381,11 +1403,17 @@ function saveOrder_(user, p) {
       if (keep) rec.status = existing.status;
       // ใบที่อนุมัติแล้ว: ประเภทงานที่แก้ไขใช้เป็นหมวดหมู่ของใบสั่งงานทันที (รูปแบบการบันทึกผลเปลี่ยนตาม เช่น 4.5 ตรวจสอบมิเตอร์)
       if (keep && rec.sug_category) rec.category = rec.sug_category;
+      // กำหนดแล้วเสร็จที่ใช้คิดความล่าช้าคือ due_date (ตั้งตอนอนุมัติ) → ต้องเปลี่ยนตามกำหนดการที่แก้ไข (ตั้งแต่ 2026-12-22.7)
+      let dueNote = '';
+      if (keep) {
+        rec.due_date = PRIORITY[existing.priority] ? dueFor_(startAt, existing.priority, dueReq) : dueReq;
+        if (rec.due_date !== existing.due_date) dueNote = 'กำหนดเสร็จ ' + (existing.due_date || '-') + ' → ' + rec.due_date;
+      }
       if (existing.edit_req !== undefined) rec.edit_req = '';
       update_('Orders', existing._row, rec);
       // ใบสั่งย่อย: คงรายการเดิม (และผลที่บันทึกแล้ว) ที่ยังอยู่ในฟอร์ม ลบที่เอาออก เพิ่มที่เพิ่มใหม่
       const gone = mergeItems_(wo, itemType, peas, user, custMap);
-      event_(wo, existing.status === ST.RETURNED ? 'RESUBMIT' : 'EDIT', user, dupNote);
+      event_(wo, existing.status === ST.RETURNED ? 'RESUBMIT' : 'EDIT', user, [dueNote, dupNote].filter(Boolean).join(' · '));
       const invReq = gone.length ? dropReqs_(user, wo, gone, 'ลบใบสั่งย่อยออกจากใบสั่งงาน ' + wo) : null;
       if (keep) return { wo_no: wo, invReq: invReq };
       notifyOrder_(wo, 'มีใบสั่งงานรออนุมัติ', '*');
@@ -1654,6 +1682,23 @@ function sweepReqs_() {
       if (d.cancelled.length) event_(r.wo_no, 'INV_CANCEL', sys, 'ยกเลิกใบเบิกพัสดุ ' + d.cancelled.join(', ') + ' อัตโนมัติ');
     });
     P.setProperty('REQ_SWEEP_22_6', now_());
+  });
+}
+
+/** ครั้งเดียว (2026-12-22.7): ใบที่แก้กำหนดการหลังอนุมัติก่อนอัปเดต กำหนดเสร็จยังเป็นค่าเดิมซึ่งอยู่ก่อนวันเริ่มงาน → ใช้กำหนดการที่แก้ไขล่าสุด */
+function sweepDue_() {
+  const P = PropertiesService.getScriptProperties();
+  if (P.getProperty('DUE_SWEEP_22_7')) return;
+  withLock_(() => {
+    if (P.getProperty('DUE_SWEEP_22_7')) return;
+    MEMO_ = {};
+    table_('Orders').rows.forEach(o => {
+      if ([ST.APPROVED, ST.REWORK].indexOf(o.status) < 0 || !o.due_date || !o.due_req) return;
+      if (!(dayNum_(o.due_date) < dayNum_(o.start_at)) || !(dayNum_(o.due_req) >= dayNum_(o.start_at))) return;
+      update_('Orders', o._row, { due_date: o.due_req, updated_at: now_() });
+      event_(o.wo_no, 'EDIT', { id: '', name: 'ระบบอัตโนมัติ' }, 'ปรับกำหนดเสร็จตามกำหนดการที่แก้ไข ' + o.due_date + ' → ' + o.due_req);
+    });
+    P.setProperty('DUE_SWEEP_22_7', now_());
   });
 }
 
