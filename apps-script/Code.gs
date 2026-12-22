@@ -73,7 +73,53 @@ const WESAFE_KINDS = [
   { code: 'WS_RISK', label: 'รูปจุดเสี่ยงในการปฏิบัติงาน', required: true },
   { code: 'WS_OTHER', label: 'รูปอื่นๆ (WeSafe)', required: false }
 ];
-const MAX_PHOTOS_PER_KIND = { BEFORE: 3, DURING: 3, AFTER: 3, OTHER: 1, WS_AREA: 1, WS_PLAN: 1, WS_RISK: 1, WS_OTHER: 1 };
+const MAX_PHOTOS_PER_KIND = { BEFORE: 3, DURING: 3, AFTER: 3, OTHER: 1, WS_AREA: 1, WS_PLAN: 1, WS_RISK: 1, WS_OTHER: 1,
+  SW_BEFORE: 1, SW_AFTER: 1, SW_AMP: 1, SW_EXTRA: 1 };
+/** งานติดตั้ง/สับเปลี่ยนมิเตอร์ (2026-12-22.1): ใบสั่งย่อยประเภท "มิเตอร์" ในหมวด 4.2 และ 4.4 เก็บรูปที่ใบสั่งย่อย + ค่าตรวจสอบมิเตอร์ + ใบอ่านหน่วย · หมวด 4.6 เก็บเฉพาะรูป
+ *  ใบสั่งหลักไม่ต้องแนบรูปอีก · เปลี่ยนหมวดได้ที่ Config METER_SWAP_CATS · ตั้งชื่อรูปที่ 4 ที่ Config SWAP_PHOTO4 (ตั้งชื่อแล้ว = บังคับ, ว่าง = ไม่บังคับ) */
+const SWAP_CATS_DEFAULT = '4.2,4.4';
+const SWAP_PHOTO_CATS = ['4.6'];   // งานหม้อแปลง: ใช้เฉพาะรูปที่ใบสั่งย่อย (ทุกประเภทใบสั่งย่อย) ยังไม่มีแบบฟอร์ม
+const SWAP_PHOTO4_BLANK = 'ภาพที่ 4 (อื่นๆ)';
+function swapCats_() { return String(config_().METER_SWAP_CATS || SWAP_CATS_DEFAULT).split(/[\s,]+/).filter(Boolean); }
+function swapKinds_() {
+  const n4 = clean_(config_().SWAP_PHOTO4);
+  return [
+    { code: 'SW_BEFORE', label: 'ภาพก่อนติดตั้ง', required: true },
+    { code: 'SW_AFTER', label: 'ภาพหลังติดตั้ง', required: true },
+    { code: 'SW_AMP', label: 'ภาพการวัดค่ากระแสรวม (คล้องคู่)', required: true },
+    { code: 'SW_EXTRA', label: n4 || SWAP_PHOTO4_BLANK, required: !!n4 }
+  ];
+}
+function isSwapPhotoOnly_(o) { return SWAP_PHOTO_CATS.indexOf(o.category || o.sug_category) >= 0; }
+function isSwapForm_(o, it) { return !isSwapPhotoOnly_(o) && swapCats_().indexOf(o.category || o.sug_category) >= 0 && (it.item_type || o.item_type) === 'METER'; }
+function isSwapItem_(o, it) { return isSwapPhotoOnly_(o) || isSwapForm_(o, it); }
+const PHOTO_ONLY_MARK = '{"photo":1}';   // readings ของงานที่เก็บเฉพาะรูป: แยกจากผลที่บันทึกแบบเดิม
+/** ผลที่บันทึกก่อนเวอร์ชันนี้ (ไม่มีทั้ง meas และ readings): ใบนั้นใช้รูปหน้างานของใบสั่งหลักแบบเดิม */
+function swapOrder_(o, items) { return items.length > 0 && items.every(i => isSwapItem_(o, i) && !(i.result === 'DONE' && !i.meas && !i.readings)); }
+function swapMissing_(o, pea, photos) {
+  return swapKinds_().filter(k => k.required && !photos.some(f => f.wo_no === o.wo_no && f.pea_no === pea && f.kind === k.code && f.active !== 'FALSE')).map(k => k.label);
+}
+/** ใบอ่านหน่วยมิเตอร์ AMR EDMI (FM-AMR-05 ป.58): รหัสที่แสดงใน Set C, Error, Warning */
+const READ_CODES = [['888', 'ตรวจสอบ LCD'], ['090', 'วัน-เดือน-ปี ปัจจุบัน'], ['091', 'เวลาปัจจุบัน'], ['095', 'วัน-เดือน-ปี และเวลา ที่ Reset ครั้งสุดท้าย'], ['096', 'จำนวนครั้งที่ Reset'],
+  ['111', 'กิโลวัตต์-ชั่วโมง รวม Reset ครั้งสุดท้าย'], ['010', 'กิโลวัตต์-ชั่วโมง Rate A Reset ครั้งสุดท้าย'], ['020', 'กิโลวัตต์-ชั่วโมง Rate B Reset ครั้งสุดท้าย'], ['030', 'กิโลวัตต์-ชั่วโมง Rate C Reset ครั้งสุดท้าย'],
+  ['050', 'กิโลวัตต์สูงสุด Rate A Reset ครั้งสุดท้าย'], ['060', 'กิโลวัตต์สูงสุด Rate B Reset ครั้งสุดท้าย'], ['070', 'กิโลวัตต์สูงสุด Rate C Reset ครั้งสุดท้าย'],
+  ['015', 'กิโลวัตต์สะสม Rate A ปัจจุบัน'], ['016', 'กิโลวัตต์สะสม Rate B ปัจจุบัน'], ['017', 'กิโลวัตต์สะสม Rate C ปัจจุบัน'],
+  ['222', 'กิโลวาร์-ชั่วโมงรวม Reset ครั้งสุดท้าย'], ['280', 'กิโลวาร์สูงสุด Reset ครั้งสุดท้าย'], ['118', 'กิโลวาร์สะสม Reset ครั้งสุดท้าย']];
+const READ_ERR = [['F', 'VT Failure'], ['C', 'Clock Failure'], ['L', 'Calibration Data Lost'], ['Y', 'Program Flash Failure'], ['Z', 'Data Flash Failure'], ['X', 'RAM/LCD Failure']];
+const READ_WARN = [['V', 'Voltage Tolerance'], ['S', 'Asymmetrical Power'], ['R', 'Incorrect Phase Rotation'], ['H', 'Modem Fail'], ['N', 'Pulsing Output Overflow'], ['D', 'Battery Failure'], ['M', 'Reverse Power']];
+/** ใบอ่านหน่วย 2 ชุด: old = มิเตอร์เดิม, new = มิเตอร์ใหม่ (ชุดที่ไม่ได้กรอกไม่เก็บ) */
+function parseReadings_(raw) {
+  raw = typeof raw === 'string' ? parseJson_(raw, {}) : (raw || {});
+  const out = {}, txt = (v, n) => String(v == null ? '' : v).replace(/\s+/g, ' ').trim().slice(0, n);
+  ['old', 'new'].forEach(w => {
+    const x = raw[w] || {}, r = { at: (normDT_(x.at) || '').slice(0, 16), method: txt(x.method, 60), v: {} };
+    READ_CODES.forEach(c => { const t = txt((x.v || {})[c[0]], 30); if (t) r.v[c[0]] = t; });
+    const pick = (list, def) => def.map(c => c[0]).filter(c => (Array.isArray(list) ? list : []).indexOf(c) >= 0);
+    r.err = pick(x.err, READ_ERR); r.warn = pick(x.warn, READ_WARN);
+    if (r.at || r.method || Object.keys(r.v).length || r.err.length || r.warn.length) out[w] = r;
+  });
+  return Object.keys(out).length ? JSON.stringify(out) : '';
+}
 /** งานตรวจสอบมิเตอร์รายย่อย: ใบสั่งย่อยที่ปฏิบัติงานแล้วเสร็จต้องระบุผลการตรวจสอบ */
 const INSPECT_CATS = ['4.5'];
 const INSPECT = { NORMAL: 'มิเตอร์ทำงานปกติ', DAMAGED: 'มิเตอร์ชำรุด', VIOLATION: 'ละเมิดการใช้ไฟฟ้า' };
@@ -91,17 +137,20 @@ function parseMeas_(o, p, required) {
   const num = v => { const s = String(v == null ? '' : v).replace(/,/g, '').trim(); if (s === '') return ''; const n = Number(s); if (!isFinite(n)) throw new Error('ค่าที่วัดต้องเป็นตัวเลข: ' + v); return n; };
   const mtype = METER_TYPES[raw.mtype] ? String(raw.mtype) : (METER_TYPES[o.meter_type] ? o.meter_type : '');
   const n = phaseCount_({ meter_type: mtype }), ph = [];
-  const p3 = mtype === '3P4W';   // 3 เฟส 4 สาย: เพิ่มคลิปออน kW และ Lag/Lead ต่อเฟส, kW ที่ Code 093
+  // ทุกประเภท 3 เฟสใช้แบบฟอร์ม มต.ทม.5 เดียวกัน (2026-12-22.3) ; 3 เฟส 3 สาย (CT/VT) วัด 2 ชุด: เฟส A = Vab·Ia·cos θab, เฟส C = Vcb·Ic·cos θcb (ช่อง B เก็บ Vca และ Ib)
+  const w3 = mtype === '3P3W_CTVT', el = x => w3 ? [x[0], x[2]] : x;
+  const p3 = n === 3 && !!mtype;   // 3 เฟส: เพิ่มคลิปออน kW และ Lag/Lead ต่อเฟส, kW ที่ Code 093
   for (let i = 0; i < n; i++) { const x = (raw.phases || [])[i] || {}, y = { v: num(x.v), i: num(x.i), pf: num(x.pf) };
     if (p3) { y.clip = num(x.clip); y.lag = ['LAG', 'LEAD'].indexOf(String(x.lag || '')) >= 0 ? String(x.lag) : ''; }
     ph.push(y); }
   const m = { mtype: mtype, reading: num(raw.reading), phases: ph, k: num(raw.k), revs: num(raw.revs), sec: num(raw.sec) };
   if (p3) m.c093 = num(raw.c093);
+  if (w3) m.w3 = true;
   // ข้อมูลเพิ่มเติมสำหรับแบบฟอร์มการตรวจสอบมิเตอร์ (ไม่บังคับ): ผลิตภัณฑ์/แบบ/พิกัด, ตราตะกั่ว 2 จุด, Lag/Lead, ตราตะกั่วที่ตีใหม่
   const txt = k => String(raw[k] == null ? '' : raw[k]).replace(/\s+/g, ' ').trim().slice(0, 60);
   const opt = (k, list) => list.indexOf(String(raw[k] || '')) >= 0 ? String(raw[k]) : '';
   METER_FORM_TEXT.forEach(k => { m[k] = txt(k); });
-  m.seal1st = opt('seal1st', SEAL_ST); m.seal2st = opt('seal2st', SEAL_ST); m.lag = opt('lag', ['LAG', 'LEAD']);
+  m.seal1st = opt('seal1st', SEAL_ST); m.seal2st = opt('seal2st', SEAL_ST); m.lag = opt('lag', ['LAG', 'LEAD']); if (/_CT/.test(mtype)) m.side = opt('side', ['PRI', 'SEC']);
   ph.forEach(x => { if (x.pf !== '' && (x.pf < -1 || x.pf > 1)) throw new Error('ค่า PF ต้องอยู่ระหว่าง -1 ถึง 1'); });
   if (required) {
     const miss = [];
@@ -112,15 +161,15 @@ function parseMeas_(o, p, required) {
   }
   m.kw = m.k > 0 && m.sec > 0 && m.revs !== '' ? Math.round(m.revs / m.k / (m.sec / 3600) * 1000) / 1000 : '';
   // kW จากการวัด = ผลรวมของ แรงดันเฟส x กระแสเฟส x PF ทุกเฟส / 1000 ; %Error = (kW จับรอบ / kW วัด - 1) x 100
-  const full = ph.every(x => x.v !== '' && x.i !== '' && x.pf !== '');
-  const pw = full ? ph.reduce((t, x) => t + x.v * x.i * x.pf, 0) / 1000 : 0, kwRaw = m.kw !== '' ? m.revs / m.k / (m.sec / 3600) : 0;
+  const full = el(ph).every(x => x.v !== '' && x.i !== '' && x.pf !== '');
+  const pw = full ? el(ph).reduce((t, x) => t + x.v * x.i * x.pf, 0) / 1000 : 0, kwRaw = m.kw !== '' ? m.revs / m.k / (m.sec / 3600) : 0;
   m.pkw = full ? Math.round(pw * 1000) / 1000 : '';
   m.err = m.kw !== '' && pw ? Math.round((kwRaw / pw - 1) * 10000) / 100 : '';
   if (p3) {
     // กิโลวัตต์แต่ละเฟส = Van x Ia x cos θ / 1000 ; รวม = A + B + C (m.pkw) ; คลิปออนรวม = ผลรวมคลิปออนทุกเฟส
     // kW มิเตอร์ = Code 093 ถ้ากรอก ไม่เช่นนั้นจากการจับรอบ ; %Error = (kW มิเตอร์ / kW คลิปออนรวม - 1) x 100
     ph.forEach(x => { x.kw = x.v !== '' && x.i !== '' && x.pf !== '' ? Math.round(x.v * x.i * x.pf) / 1000 : ''; });
-    const cfull = ph.every(x => x.clip !== ''), cw = cfull ? ph.reduce((t, x) => t + x.clip, 0) : 0;
+    const cfull = el(ph).every(x => x.clip !== ''), cw = cfull ? el(ph).reduce((t, x) => t + x.clip, 0) : 0;
     m.ckw = cfull ? Math.round(cw * 1000) / 1000 : '';
     const mk = m.c093 !== '' ? m.c093 : (m.kw !== '' ? kwRaw : '');
     m.ksrc = m.c093 !== '' ? 'C093' : m.kw !== '' ? 'REV' : '';
@@ -130,7 +179,7 @@ function parseMeas_(o, p, required) {
   const any = !!raw.mtype || (p3 && (m.c093 !== '' || ph.some(x => x.clip !== ''))) || METER_FORM_TEXT.some(k => m[k]) || m.seal1st || m.seal2st || m.lag || m.reading !== '' || m.k !== '' || m.revs !== '' || m.sec !== '' || ph.some(x => x.v !== '' || x.i !== '' || x.pf !== '');
   return any ? m : null;
 }
-const METER_FORM_TEXT = ['brand', 'model', 'amp', 'volt', 'seal1', 'seal1no', 'seal2', 'seal2no', 'newseal'];
+const METER_FORM_TEXT = ['brand', 'model', 'amp', 'volt', 'seal1', 'seal1no', 'seal2', 'seal2no', 'newseal', 'ct', 'pt', 'mult', 'trva'];   // ct/pt/mult/trva: อัตราส่วน CT, PT, ตัวคูณ, หม้อแปลง (มิเตอร์ประกอบ CT)
 const SEAL_ST = ['NORMAL', 'ABNORMAL', 'NONE'];
 const METER_LOST = 'มิเตอร์หาย';
 const SIGNER_GROUPS = ['พนักงาน', 'ลูกจ้าง'];
@@ -150,7 +199,7 @@ const SHEETS = {
     'cust_ca', 'cust_name', 'cust_addr', 'cust_pea', 'meter_type', 'job_detail', 'note', 'cr_order_no'],
   OrderItems: ['wo_no', 'seq', 'item_type', 'pea_no', 'note', 'added_by', 'added_at',
     'result', 'result_note', 'done_at', 'done_by', 'file_id', 'latitude', 'longitude', 'inspect', 'cause', 'meas',
-    'cust_ca', 'cust_name', 'cust_addr'],
+    'cust_ca', 'cust_name', 'cust_addr', 'cust_lat', 'cust_lng', 'req_no', 'req_date', 'req_note', 'cust_mru', 'new_pea', 'readings'],
   Photos: ['photo_id', 'wo_no', 'kind', 'round', 'taken_at', 'latitude', 'longitude', 'accuracy_m', 'taken_by',
     'file_id', 'file_url', 'file_name', 'active', 'uploaded_at', 'pea_no'],
   Events: ['ts', 'wo_no', 'action', 'by_id', 'by_name', 'note'],
@@ -178,6 +227,8 @@ function setup() {
     ['PUBLIC_URL', '', 'URL หน้าเว็บ (เว้นว่าง = URL /exec ของสคริปต์นี้)'],
     ['FRONTEND_URL', '', 'URL หน้าเว็บบน GitHub Pages (ถ้าตั้ง ลิงก์ /exec จะพาไปหน้านี้)'],
     ['PEA_OFFICE', 'กฟจ.ลำปาง', 'ชื่อการไฟฟ้าที่พิมพ์ในแบบฟอร์มการตรวจสอบมิเตอร์'],
+    ['METER_SWAP_CATS', SWAP_CATS_DEFAULT, 'หมวดงานที่ใบสั่งย่อยมิเตอร์ใช้หน้าบันทึกผลแบบสับเปลี่ยนมิเตอร์ (คั่นด้วย , และจัดรูปแบบช่องเป็นข้อความ)'],
+    ['SWAP_PHOTO4', '', 'ชื่อรูปที่ 4 ของงานสับเปลี่ยนมิเตอร์ (ตั้งชื่อแล้ว = บังคับถ่าย, เว้นว่าง = ไม่บังคับ)'],
     ['INV_SHEET_ID', INV_SHEET_DEFAULT, 'ไฟล์ฐานข้อมูลเบิกจ่ายพัสดุ ผมต. (เมนูระบบเบิกจ่ายพัสดุ + คำร้องงานจ้างเหมา ใช้ไฟล์นี้เป็นฐานข้อมูล)'],
     ['WORKORDER_USERS', '', 'รหัสพนักงาน/Username ผู้ปฏิบัติงาน (ไม่ใช่ผู้อนุมัติ) ที่ยังใช้เมนูใบสั่งงานได้ คั่นด้วย , (เว้นว่าง = เฉพาะผู้อนุมัติ)']
   ];
@@ -318,8 +369,10 @@ const ACTIONS = {
   returnOrder: returnOrder_,
   addItems: addItems_,
   dupCheck: dupCheck_,
+  worklistCheck: worklistCheck_,
   mergeDup: mergeDup_,
   lookupCustomer: lookupCustomer_,
+  lookupCustomers: lookupCustomers_,
   customerData: customerData_,
   listTransformers: listTransformers_,
   saveTransformer: saveTransformer_,
@@ -528,6 +581,9 @@ function normDT_(s) {
   return m ? `${m[1]}-${m[2]}-${m[3]} ${m[4]}:${m[5]}` : '';
 }
 function normDate_(s) { const m = String(s || '').trim().match(/^(\d{4})-(\d{2})-(\d{2})/); return m ? `${m[1]}-${m[2]}-${m[3]}` : ''; }
+/** กำหนดแล้วเสร็จ: 'yyyy-MM-dd HH:mm' (ตั้งแต่ 2026-12-21.9) หรือ 'yyyy-MM-dd' (ใบเดิม) */
+const DUE_TIME = '16:30';
+function normDue_(s) { return normDT_(s) || normDate_(s); }
 function nameKey_(s) {
   return clean_(s).replace(/^(นางสาว|นาง|นาย|น\.ส\.|ว่าที่\s*ร\.ต\.)\s*/, '').replace(/\s/g, '').toLowerCase();
 }
@@ -928,7 +984,7 @@ function confirmEmail_(user, p) {
 }
 
 // ===================== ข้อมูลเริ่มต้นของหน้าเว็บ =====================
-const APP_VERSION = '2026-12-21.1';
+const APP_VERSION = '2026-12-22.3';
 function bootstrap_(user) {
   const staff = table_('Staff').rows.filter(s => String(s.active).toUpperCase() !== 'FALSE').map(strip_);
   const vehicles = table_('Vehicles').rows.filter(v => String(v.active).toUpperCase() !== 'FALSE').map(strip_);
@@ -938,6 +994,7 @@ function bootstrap_(user) {
     staff: staff, vehicles: vehicles, approvers: approverList_(),
     priorities: PRIORITY, categories: CATEGORIES, itemTypes: ITEM_TYPES, photoKinds: PHOTO_KINDS,
     wesafeKinds: WESAFE_KINDS, meterTypes: METER_TYPES, inspectCats: INSPECT_CATS, inspect: INSPECT, damageCauses: DAMAGE_CAUSES,
+    swapCats: swapCats_(), swapPhotoCats: SWAP_PHOTO_CATS, swapKinds: swapKinds_(), readCodes: READ_CODES, readErr: READ_ERR, readWarn: READ_WARN,
     statusLabel: ST_LABEL, counts: menuCounts_(user), today: todayStr_(), version: APP_VERSION,
     peaOffice: config_().PEA_OFFICE || 'กฟจ.ลำปาง',
     crTypes: CR_TYPES, crOther: CR_OTHER, crStatus: CR_ST_LABEL, pmt: isPmt_(user), invRole: invRoleOf_(user),
@@ -1006,7 +1063,7 @@ function orderOut_(o, items, full) {
   x.itemCount = its.length;
   x.pieces = pieces_(o, its.length);
   const t = timing_(o);
-  x.lateDays = t.lateDays; x.workDays = t.workDays; x.overdue = t.overdue;
+  x.lateDays = t.lateDays; x.lateHrs = t.lateHrs; x.workDays = t.workDays; x.overdue = t.overdue;
   if (full) x.items = its.map(strip_);
   return x;
 }
@@ -1018,13 +1075,17 @@ function pieces_(o, itemCount) {
 /** ระยะเวลา: นับจากวันเริ่มดำเนินงานถึงวันที่ผู้ปฏิบัติงานบันทึกปิดงาน (ครั้งล่าสุด รวมช่วงที่ถูกตีกลับ)
  *  ล่าช้า = วันที่บันทึกปิดงาน − กำหนดแล้วเสร็จ (ยังไม่ปิด = นับถึงวันนี้) */
 function timing_(o) {
-  const res = { lateDays: 0, workDays: 0, overdue: false };
+  const res = { lateDays: 0, lateHrs: 0, workDays: 0, overdue: false };
   if (CAL_ST.indexOf(o.status) < 0 || !o.due_date) return res;
   const done = o.status === ST.SUBMITTED || o.status === ST.CLOSED;
-  const endDay = done && o.submitted_at ? dayNum_(o.submitted_at) : dayNum_(todayStr_());
+  const endAt = done && o.submitted_at ? o.submitted_at : now_();
+  const endDay = dayNum_(endAt);
   res.workDays = Math.max(0, endDay - dayNum_(o.start_at) + 1);
   res.lateDays = Math.max(0, endDay - dayNum_(o.due_date));
-  res.overdue = !done && res.lateDays > 0;
+  // กำหนดแล้วเสร็จมีเวลา: เลยเวลาในวันเดียวกัน → ล่าช้าเป็นชั่วโมง
+  const dueMs = ms_(o.due_date), endMs = ms_(endAt);
+  if (!res.lateDays && !isNaN(dueMs) && endMs > dueMs) res.lateHrs = Math.ceil((endMs - dueMs) / 3600000);
+  res.overdue = !done && (res.lateDays > 0 || res.lateHrs > 0);
   return res;
 }
 function canView_(user, o) {
@@ -1066,6 +1127,13 @@ function getOrder_(user, p) {
   x.photos = table_('Photos').rows.filter(f => f.wo_no === o.wo_no && f.active !== 'FALSE').map(strip_);
   x.events = table_('Events').rows.filter(e => e.wo_no === o.wo_no).map(strip_);
   x.orderIns = orderIns_(o);
+  // ใบสั่งย่อยที่ยังไม่มี CA (เช่น เปิดจากไฟล์ใบงานก่อน 2026-12-21.4): แสดง CA จากไฟล์ข้อมูลผู้ใช้ไฟฟ้าตามหมายเลข PEA
+  if ((x.items || []).some(i => !String(i.cust_ca || '').trim() && i.pea_no)) {
+    try {
+      const byPea = custLookup_(x.items.filter(i => !String(i.cust_ca || '').trim()).map(i => i.pea_no), []).pea;
+      x.items.forEach(i => { const r = !String(i.cust_ca || '').trim() && byPea[custKey_(i.pea_no)]; if (r) { i.cust_ca = r[0]; if (!i.cust_name) i.cust_name = r[1]; if (!i.cust_addr) i.cust_addr = r[2]; } });
+    } catch (e) {}
+  }
   x.can = {
     edit: canEditOrder_(user, o),
     requestEdit: [ST.PENDING, ST.APPROVED, ST.REWORK].indexOf(o.status) >= 0 && isSupervisor_(user, o) && !canEditOrder_(user, o),
@@ -1201,12 +1269,13 @@ function saveOrder_(user, p) {
     // ประเภทมิเตอร์เลือกตอนบันทึกผล (ตั้งแต่ 2026-12-16.4) ใบเดิมที่ระบุไว้แล้วยังเก็บไว้
     detail = ['ผู้ใช้ไฟ CA ' + (cust.cust_ca || '-'), cust.cust_name, cust.cust_addr, 'PEA No. ' + (cust.cust_pea || '-'), cust.meter_type ? 'มิเตอร์ ' + METER_TYPES[cust.meter_type] : ''].filter(Boolean).join(' · ');
   }
-  const startAt = normDT_(p.start_at), endAt = normDT_(p.end_at), dueReq = normDate_(p.due_req);
+  const startAt = normDT_(p.start_at), endAt = normDT_(p.end_at), dueReq = normDue_(p.due_req);
   if (!title) throw new Error('กรุณากรอกชื่องาน');
   if (!startAt) throw new Error('กรุณาระบุวัน-เวลาเริ่มปฏิบัติงาน');
   if (endAt && ms_(endAt) <= ms_(startAt)) throw new Error('เวลาสิ้นสุดต้องหลังเวลาเริ่ม');
   if (!dueReq) throw new Error('กรุณาระบุกำหนดการแล้วเสร็จ');
   if (dayNum_(dueReq) < dayNum_(startAt)) throw new Error('กำหนดแล้วเสร็จต้องไม่ก่อนวันเริ่มงาน');
+  if (dueReq.length > 10 && ms_(dueReq) <= ms_(startAt)) throw new Error('เวลากำหนดแล้วเสร็จต้องหลังเวลาเริ่มปฏิบัติงาน');
   if (p.sug_category === '4.12' && !clean_(p.category_other)) throw new Error('งานอื่นๆ (4.12) กรุณาระบุรายละเอียดประเภทงาน');
 
   const staff = table_('Staff').rows;
@@ -1318,17 +1387,27 @@ function splitPea_(s) {
 /** ข้อมูลผู้ใช้ไฟของใบสั่งย่อย: จากหน้าเว็บ (items_cust) หรือค้นจากไฟล์ข้อมูลผู้ใช้ไฟฟ้าตามหมายเลข PEA */
 function itemCustMap_(list) {
   const m = {};
-  (Array.isArray(list) ? list : []).forEach(x => { const k = custKey_(x && x.pea); if (k) m[k] = { cust_ca: clean_(x.ca), cust_name: clean_(x.name), cust_addr: clean_(x.addr) }; });
+  (Array.isArray(list) ? list : []).forEach(x => {
+    const k = custKey_(x && x.pea); if (!k) return;
+    m[k] = { cust_ca: clean_(x.ca), cust_name: clean_(x.name), cust_addr: clean_(x.addr) };
+    // 2026-12-21.2 นำเข้าจากไฟล์ใบงานตรวจสอบมิเตอร์ (WorklistCheckMeter): พิกัดจุดติดตั้ง + เลขที่ใบงาน (REQ_NO) + รายละเอียด
+    const lat = llNum_(x.lat, 90), lng = llNum_(x.lng, 180);
+    if (lat !== '' && lng !== '') { m[k].cust_lat = lat; m[k].cust_lng = lng; }
+    if (x.mru) m[k].cust_mru = clean_(x.mru).slice(0, 20);
+    if (x.req) { m[k].req_no = clean_(x.req).slice(0, 40); m[k].req_date = normDate_(x.jdate) || ''; m[k].req_note = String(x.rnote || '').trim().slice(0, 500); }
+  });
   return m;
 }
 function itemCust_(pea, map) {
   const k = custKey_(pea);
-  if (map && map[k] && (map[k].cust_ca || map[k].cust_name)) return map[k];
+  const own = map && map[k] && (map[k].cust_ca || map[k].cust_name) ? Object.assign({}, map[k]) : null;
+  // 2026-12-21.4: ไม่มี CA (เช่น นำเข้าจากไฟล์ใบงานตรวจสอบมิเตอร์) → ค้น CA จากไฟล์ข้อมูลผู้ใช้ไฟฟ้าตามหมายเลข PEA
+  if (own && own.cust_ca) return own;
   try {
-    const r = customers_().rows.find(x => custKey_(x[3]) === k);
-    if (r) return { cust_ca: r[0], cust_name: r[1], cust_addr: r[2] };
+    const r = custLookup_([k], []).pea[k];
+    if (r) return own ? Object.assign(own, { cust_ca: r[0], cust_name: own.cust_name || r[1], cust_addr: own.cust_addr || r[2] }) : { cust_ca: r[0], cust_name: r[1], cust_addr: r[2] };
   } catch (e) {}
-  return { cust_ca: '', cust_name: '', cust_addr: '' };
+  return own || { cust_ca: '', cust_name: '', cust_addr: '' };
 }
 function replaceItems_(wo, itemType, peas, user, custMap) {
   const t = table_('OrderItems');
@@ -1339,6 +1418,14 @@ function mergeItems_(wo, itemType, peas, user, custMap) {
   const cur = table_('OrderItems').rows.filter(i => i.wo_no === wo), want = {};
   peas.forEach(x => { want[x.toUpperCase()] = 1; });
   cur.filter(i => !want[i.pea_no.toUpperCase()]).map(i => i._row).sort((a, b) => b - a).forEach(r => deleteRow_('OrderItems', r));
+  // รายการเดิมที่ยังอยู่: เติมข้อมูลที่ยังว่าง (เช่น นำเข้าไฟล์ใบงานตรวจสอบมิเตอร์ในหน้าแก้ไข → MRU พิกัด เลขที่ใบงาน)
+  const FILL = ['cust_ca', 'cust_name', 'cust_addr', 'cust_lat', 'cust_lng', 'cust_mru', 'req_no', 'req_date', 'req_note'];
+  cur.filter(i => want[i.pea_no.toUpperCase()]).forEach(i => {
+    if (!(custMap && custMap[custKey_(i.pea_no)]) && String(i.cust_ca || '').trim()) return;
+    const c = itemCust_(i.pea_no, custMap);   // รวม CA ที่ค้นจากไฟล์ข้อมูลผู้ใช้ไฟฟ้า
+    const patch = {}; FILL.forEach(f => { if (c[f] && !String(i[f] || '').trim()) patch[f] = c[f]; });
+    if (Object.keys(patch).length) update_('OrderItems', i._row, patch);
+  });
   const have = {}; cur.forEach(i => { have[i.pea_no.toUpperCase()] = 1; });
   let seq = cur.reduce((m, i) => Math.max(m, +i.seq || 0), 0);
   appendMany_('OrderItems', peas.filter(x => !have[x.toUpperCase()]).map(pea => Object.assign({ wo_no: wo, seq: ++seq, item_type: itemType, pea_no: pea, added_by: user.name, added_at: now_() }, itemCust_(pea, custMap))));
@@ -1380,6 +1467,24 @@ function dupOrders_(cas, startAt, excludeWo) {
         : [{ ca: o.cust_ca, name: o.cust_name, pea: o.cust_pea, done: !!o.ins_result }],
       open: OPEN_ST.indexOf(o.status) >= 0,
       whole: its.length ? hit.length === its.length : true });
+  });
+  return out;
+}
+function llNum_(v, lim) { const n = parseFloat(v); return isFinite(n) && n !== 0 && Math.abs(n) <= lim ? String(Math.round(n * 1e7) / 1e7) : ''; }
+/** ไฟล์ใบงานตรวจสอบมิเตอร์: เลขที่ใบงาน (REQ_NO) ที่เปิดใบสั่งงานแล้ว และ PEA ที่อยู่ในใบสั่งงานที่ยังไม่ปิด */
+function worklistCheck_(user, p) {
+  const reqs = {}, peas = {};
+  [].concat(p.reqs || []).forEach(r => { const k = String(r || '').trim().toUpperCase(); if (k) reqs[k] = 1; });
+  [].concat(p.peas || []).forEach(x => { const k = custKey_(x); if (k) peas[k] = 1; });
+  const orders = {}; table_('Orders').rows.forEach(o => { orders[o.wo_no] = o; });
+  const out = { reqs: {}, peas: {} };
+  table_('OrderItems').rows.forEach(i => {
+    const o = orders[i.wo_no]; if (!o || o.status === ST.CANCELLED) return;
+    const info = { wo_no: o.wo_no, status: o.status, title: o.title, done: !!i.result };
+    const rk = String(i.req_no || '').trim().toUpperCase();
+    if (rk && reqs[rk] && !out.reqs[rk]) out.reqs[rk] = info;
+    const pk = custKey_(i.pea_no);
+    if (pk && peas[pk] && !i.result && OPEN_ST.indexOf(o.status) >= 0 && !out.peas[pk]) out.peas[pk] = info;
   });
   return out;
 }
@@ -1512,9 +1617,11 @@ function dueFor_(startAt, priority, chosen) {
     if (isNaN(c)) throw new Error('กำหนดแล้วเสร็จไม่ถูกต้อง');
     if (c < s) throw new Error('กำหนดแล้วเสร็จต้องไม่ก่อนวันเริ่มงาน');
     if (c > maxDue) throw new Error(pr.label + ' ต้องแล้วเสร็จภายใน ' + pr.max + ' วัน (ไม่เกิน ' + thD_(dayStr_(maxDue)) + ')');
-    return dayStr_(c);
+    const t = normDT_(chosen);   // มีเวลา → ใช้เวลาที่เลือก ไม่มี → 16.30 น.
+    if (t && ms_(t) <= ms_(startAt)) throw new Error('เวลากำหนดแล้วเสร็จต้องหลังเวลาเริ่มปฏิบัติงาน');
+    return t || dayStr_(c) + ' ' + DUE_TIME;
   }
-  return dayStr_(maxDue);
+  return dayStr_(maxDue) + ' ' + DUE_TIME;
 }
 function approveOrder_(user, p) {
   if (!PRIORITY[p.priority]) throw new Error('กรุณากำหนดลำดับความสำคัญของงาน');
@@ -1528,7 +1635,7 @@ function approveOrder_(user, p) {
     if (!o.supervisor_id) throw new Error('ใบสั่งงานนี้ยังไม่ได้มอบหมายผู้ควบคุมงาน กรุณากด "แก้ไขใบสั่งงาน" เพื่อเลือกผู้ควบคุมงาน/ผู้ปฏิบัติงาน แล้วอนุมัติ');
     const other = clean_(p.category_other || o.category_other);
     if (cat.other && !other) throw new Error('งานอื่นๆ (4.12) ต้องมีรายละเอียดประเภทงาน');
-    const due = dueFor_(o.start_at, p.priority, normDate_(p.due_date));
+    const due = dueFor_(o.start_at, p.priority, normDue_(p.due_date));
     update_('Orders', o._row, {
       status: ST.APPROVED, priority: p.priority, category: cat.code, category_other: other, due_date: due,
       approved_at: now_(), approved_by: user.name, approver_id: user.id, approver_name: user.name,
@@ -1597,16 +1704,18 @@ function recordItem_(user, p) {
   const o = findOrder_(p.wo_no);
   if ([ST.APPROVED, ST.REWORK].indexOf(o.status) < 0) throw new Error('บันทึกได้เมื่อใบสั่งงานอนุมัติแล้วและยังไม่ส่งปิดงาน');
   if (!isSupervisor_(user, o) && user.role !== ROLE.HEAD) throw new Error('เฉพาะผู้ควบคุมงานของใบสั่งงานนี้');
-  let inspect = '', cause = '', meas = '';
+  let inspect = '', cause = '', meas = '', readings = '', newPea = '';
+  const swap = !byOrder && isSwapItem_(o, table_('OrderItems').rows.find(i => i.wo_no === o.wo_no && i.pea_no === String(p.pea_no)) || {}), swapForm = swap && !isSwapPhotoOnly_(o);   // งานติดตั้ง/สับเปลี่ยนมิเตอร์
   if (result === 'DONE') {   // ใบสั่งย่อยทุกหมวด: ต้องระบุผลตรวจสอบมิเตอร์
     inspect = INSPECT[p.inspect] ? p.inspect : '';
     if (!inspect) throw new Error('กรุณาเลือกผลการตรวจสอบ: มิเตอร์ทำงานปกติ / ชำรุด / ละเมิดการใช้ไฟฟ้า');
     if (inspect === 'DAMAGED') { cause = DAMAGE_CAUSES.indexOf(p.cause) >= 0 ? p.cause : ''; if (!cause) throw new Error('กรุณาเลือกสาเหตุการชำรุด'); }
     if (inspect === 'VIOLATION' && !clean_(p.note)) throw new Error('กรุณาระบุรายละเอียดการละเมิดการใช้ไฟฟ้า');
-    if (isInspect_(o)) {
+    if (swapForm) { readings = parseReadings_(p.readings); newPea = peaNo_(p.new_pea); } else if (swap) readings = PHOTO_ONLY_MARK;
+    if (isInspect_(o) || swapForm) {
       // ตั้งแต่ 2026-12-16.4: บังคับเฉพาะประเภท ผลิตภัณฑ์ และขนาดมิเตอร์ (ทุกผล ยกเว้นมิเตอร์หาย) ค่าการวัดอื่นกรอกเท่าที่มี
       const m = parseMeas_(o, p, false); meas = m ? JSON.stringify(m) : '';
-      if (cause !== METER_LOST) {
+      if (swapForm || cause !== METER_LOST) {
         const miss = [!(m && m.mtype) ? 'ประเภทมิเตอร์' : '',   // ใบเดิมที่เลือกประเภทไว้ตอนเปิดใบ ใช้ค่านั้น
           !(m && m.brand) ? 'ผลิตภัณฑ์ของมิเตอร์' : '', !(m && m.amp) ? 'ขนาดของมิเตอร์ (กระแส)' : ''].filter(Boolean);
         if (miss.length) throw new Error('กรุณากรอก' + miss.join(' และ '));
@@ -1618,8 +1727,12 @@ function recordItem_(user, p) {
         }
       }
     }
+    if (swap) {   // รูปของงานสับเปลี่ยนมิเตอร์อัปโหลดแยกเป็นหัวข้อ (uploadPhoto) แทนรูปมิเตอร์ 1 รูป
+      const ms = swapMissing_(o, String(p.pea_no), table_('Photos').rows);
+      if (ms.length) throw new Error('PEA ' + p.pea_no + ' ยังขาดรูป: ' + ms.join(', '));
+    }
     const prev = byOrder ? orderIns_(o) : table_('OrderItems').rows.find(i => i.wo_no === o.wo_no && i.pea_no === String(p.pea_no));
-    if (!p.dataUrl && !(prev && prev.file_id && prev.result === 'DONE' && prev.inspect === inspect)) throw new Error('กรุณาถ่ายรูปมิเตอร์ 1 รูป');
+    if (!swap && !p.dataUrl && !(prev && prev.file_id && prev.result === 'DONE' && prev.inspect === inspect)) throw new Error('กรุณาถ่ายรูปมิเตอร์ 1 รูป');
   }
   let fileId = null;
   if (p.dataUrl) {
@@ -1643,6 +1756,7 @@ function recordItem_(user, p) {
     const it = table_('OrderItems').rows.find(i => i.wo_no === o.wo_no && i.pea_no === String(p.pea_no));
     if (!it) throw new Error('ไม่พบรายการ ' + p.pea_no);
     const patch = { result: result, result_note: clean_(p.note), done_at: now_(), done_by: user.name, inspect: inspect, cause: cause, meas: meas };
+    if (swap) { patch.readings = readings; patch.new_pea = newPea; }
     if (fileId) {
       if (it.file_id) { try { DriveApp.getFileById(it.file_id).setTrashed(true); } catch (e) {} }
       Object.assign(patch, { file_id: fileId, latitude: p.lat == null ? '' : p.lat, longitude: p.lng == null ? '' : p.lng });
@@ -1684,12 +1798,16 @@ function crMeterForm_(user, p) {
 /** รูปถูกย่อและประทับ วันเวลา/พิกัด/ชื่อผู้ใช้ จากหน้าเว็บแล้ว (แบบเดียวกับระบบตรวจนับพัสดุ) */
 function uploadPhoto_(user, p) {
   const pea = clean_(p.pea_no);
-  const kind = (pea ? [] : PHOTO_KINDS).concat(WESAFE_KINDS).find(k => k.code === p.kind);
+  const kind = (pea ? swapKinds_() : PHOTO_KINDS).concat(WESAFE_KINDS).find(k => k.code === p.kind);
   if (!kind) throw new Error('ประเภทรูปไม่ถูกต้อง');
   ensureCols_('Photos', SHEETS.Photos);
   const m = decodeImage_(p.dataUrl);
   const o = findOrder_(p.wo_no);
-  if (pea && !table_('OrderItems').rows.some(i => i.wo_no === o.wo_no && i.pea_no === pea)) throw new Error('ไม่พบใบสั่งย่อย ' + pea);
+  if (pea) {
+    const it = table_('OrderItems').rows.find(i => i.wo_no === o.wo_no && i.pea_no === pea);
+    if (!it) throw new Error('ไม่พบใบสั่งย่อย ' + pea);
+    if (/^SW_/.test(kind.code) && !isSwapItem_(o, it)) throw new Error('ประเภทรูปไม่ถูกต้อง');
+  }
   if ([ST.APPROVED, ST.REWORK].indexOf(o.status) < 0) throw new Error('แนบรูปได้เมื่อใบสั่งงานอนุมัติแล้วและยังไม่ส่งปิดงาน');
   if (!isSupervisor_(user, o) && user.role !== ROLE.HEAD) throw new Error('เฉพาะผู้ควบคุมงานของใบสั่งงานนี้');
   const countActive = () => table_('Photos').rows.filter(f => f.wo_no === o.wo_no && (f.pea_no || '') === pea && f.kind === kind.code && f.active !== 'FALSE').length;
@@ -1765,7 +1883,10 @@ function submitResult_(user, p) {
       if (!oi.result) throw new Error('ยังไม่ได้บันทึกผลการตรวจสอบมิเตอร์ของใบสั่งงานนี้');
       if (oi.result === 'DONE' && !INSPECT[oi.inspect]) throw new Error('ยังไม่ได้ระบุผลการตรวจสอบมิเตอร์');
     }
-    const missing = isInspect_(o) ? [] : PHOTO_KINDS.filter(k => k.required && !main.some(f => f.kind === k.code)).map(k => k.label);
+    // งานติดตั้ง/สับเปลี่ยนมิเตอร์ที่มีใบสั่งย่อย: รูปอยู่ที่ใบสั่งย่อยครบแล้ว ไม่ต้องแนบที่ใบสั่งหลักอีก
+    const swapO = swapOrder_(o, items0);
+    if (swapO) items0.filter(i => i.result === 'DONE').forEach(i => { const ms = swapMissing_(o, i.pea_no, ph); if (ms.length) throw new Error('PEA ' + i.pea_no + ' ยังขาดรูป: ' + ms.join(', ')); });
+    const missing = isInspect_(o) || swapO ? [] : PHOTO_KINDS.filter(k => k.required && !main.some(f => f.kind === k.code)).map(k => k.label);
     if (missing.length) throw new Error('ยังขาดรูป: ' + missing.join(', '));
     if (main.filter(f => f.kind === 'OTHER').length > 1) throw new Error('รูปอื่นๆ แนบได้ไม่เกิน 1 รูป');
     // WeSafe: ขอบเขตใดที่เริ่มบันทึก WeSafe แล้ว ต้องมีรูปบังคับครบ
@@ -1822,8 +1943,9 @@ function woFromRequest_(user, r) {
     const ca = clean_(r.ca_no).replace(/\s/g, ''), dmg = String(r.source_key || '').indexOf('DMG:') === 0, dpea = dmg ? peaNo_(r.wo_pea) : '';
     let c = null;
     try {
-      if (ca) c = customers_().rows.find(x => custKey_(x[0]) === custKey_(ca)) || null;
-      if (!c && dpea) c = customers_().rows.find(x => custKey_(x[3]) === custKey_(dpea)) || null;
+      const lk = custLookup_(dpea ? [dpea] : [], ca ? [ca] : []);
+      if (ca) c = (lk.ca[custKey_(ca)] || [])[0] || null;
+      if (!c && dpea) c = lk.pea[custKey_(dpea)] || null;
     } catch (e) { console.warn('ค้นผู้ใช้ไฟจากคำร้อง: ' + e); }
     const type = clean_(r.req_type_other ? r.petition_type + ' ' + r.req_type_other : r.petition_type) || 'คำร้อง';
     const name = clean_(r.customer_name);
@@ -1838,7 +1960,7 @@ function woFromRequest_(user, r) {
     SHEETS.Orders.forEach(k => { rec[k] = ''; });
     Object.assign(rec, cust, {
       wo_no: wo, status: ST.PENDING, created_at: t, created_by_id: user.id, created_by_name: user.name,
-      title: type + (name ? ' - ' + name : ''), detail: detail, start_at: day + ' 08:30', due_req: day,
+      title: type + (name ? ' - ' + name : ''), detail: detail, start_at: day + ' 08:30', due_req: day + ' ' + DUE_TIME,
       workers: '[]', vehicles: '[]', sug_category: '4.4', item_type: 'NONE', rework_count: '0', updated_at: t,
       note: [phone ? 'เบอร์โทรผู้ยื่นคำร้อง ' + phone : '', dmg && r.wo_no ? 'เปลี่ยนมิเตอร์ชำรุดจากผลตรวจสอบใบสั่งงาน ' + r.wo_no : ''].filter(Boolean).join(' · '), cr_order_no: r.order_no
     });
@@ -1874,7 +1996,7 @@ function carryOver_(user, o, pend) {
     result_detail: '', first_submitted_at: '', submitted_at: '', rework_count: '0', closed_at: '', closed_by: '', return_note: '', updated_at: t, edit_req: '',
     ins_result: '', ins_note: '', ins_at: '', ins_by: '', ins_inspect: '', ins_cause: '', ins_file_id: '', ins_lat: '', ins_lng: '', ins_meas: ''
   });
-  if (!rec.due_req) rec.due_req = rec.due_date || start.slice(0, 10);
+  if (!rec.due_req) rec.due_req = rec.due_date || start.slice(0, 10) + ' ' + DUE_TIME;
   append_('Orders', rec);
   pend.forEach((i, k) => update_('OrderItems', i._row, { wo_no: wo, seq: k + 1 }));
   const peas = {}; pend.forEach(i => { peas[i.pea_no] = 1; });
@@ -1952,7 +2074,7 @@ function stats_(user, p) {   /* ทุกบัญชีที่เห็นเ
     const t = timing_(o);
     s.jobs++; s.pieces += pieces_(o, cnt[o.wo_no] || 0); s.rework += +o.rework_count || 0;
     if (o.status === ST.SUBMITTED || o.status === ST.CLOSED) { s.done++; s.workSum += t.workDays; }
-    if (t.lateDays > 0) { s.lateJobs++; s.lateSum += t.lateDays; }
+    if (t.lateDays > 0 || t.lateHrs > 0) { s.lateJobs++; s.lateSum += t.lateDays; }
     if (t.overdue) s.overdue++;
   });
   const supervisors = Object.keys(sup).map(k => {
@@ -2079,7 +2201,7 @@ function saveVehicle_(user, p) {
 // ===================== ข้อมูลผู้ใช้ไฟฟ้า (ค้นจาก CA / PEA No.) =====================
 /* อ่านไฟล์ล่าสุดในโฟลเดอร์ CUSTOMER_FOLDER_ID (XLSX ที่ export จากระบบ, Google Sheet หรือ CSV)
  * หัวตารางที่ใช้: หมายเลขผู้ใช้ไฟ, ชื่อ, ที่อยู่, หมายเลข PEA  อัปโหลดไฟล์ใหม่ทับ/เพิ่มในโฟลเดอร์ ระบบใช้ไฟล์ที่แก้ไขล่าสุด */
-const CUSTOMER_FOLDER_DEFAULT = '1hXHM4P72D5GQhQbjfQF7iVhr7cj0K0vj';
+const CUSTOMER_FOLDER_DEFAULT = '1iueAoQAQC-iuc0NVVLhm_XdofAkosT4r';   // 2026-12-21.5: โฟลเดอร์ไฟล์ TXT (เดิม 1hXHM4P72D5GQhQbjfQF7iVhr7cj0K0vj = EXPORT.XLSX)
 const METER_TYPES = { '1P2W': '1 เฟส 2 สาย', '3P4W': '3 เฟส 4 สาย', '3P4W_CT': '3 เฟส 4 สาย ประกอบ CT แรงต่ำ', '3P3W_CTVT': '3 เฟส 3 สาย ประกอบ CT/VT แรงสูง' };
 const CUST_TTL = 6 * 60 * 60, CUST_VER = 'v2';   // เปลี่ยน CUST_VER เมื่อรูปแบบข้อมูลเปลี่ยน
 function peaNo_(s) { const t = clean_(s).replace(/\s+/g, ''); return /^\d+$/.test(t) ? t.replace(/^0+(?=\d)/, '') : t; }
@@ -2119,7 +2241,7 @@ function readXlsx_(blob) {
   return rows;
 }
 function custFile_() {
-  const id = config_().CUSTOMER_FOLDER_ID || CUSTOMER_FOLDER_DEFAULT;
+  const id = custFolderId_();
   let folder;
   try { folder = DriveApp.getFolderById(id); } catch (e) { throw new Error('เปิดโฟลเดอร์ข้อมูลผู้ใช้ไฟฟ้าไม่ได้ (ตรวจสอบ CUSTOMER_FOLDER_ID ในชีต Config และสิทธิ์ของบัญชีที่ Deploy)'); }
   const it = folder.getFiles(); let best = null;
@@ -2131,6 +2253,210 @@ function custFile_() {
   }
   if (!best) throw new Error('ไม่พบไฟล์ข้อมูลผู้ใช้ไฟฟ้า (XLSX/Google Sheet/CSV) ในโฟลเดอร์');
   return best;
+}
+/* ===================== ฐานข้อมูลผู้ใช้ไฟฟ้าจากไฟล์ TXT (รายงาน ZDMR101 หลายไฟล์ในโฟลเดอร์) — 2026-12-21.5 =====================
+ * โฟลเดอร์ CUSTOMER_FOLDER_ID มีไฟล์ .txt (001.txt, 002.txt, …) → ระบบอ่านทุกไฟล์ แปลงเป็นตารางดัชนีใน Google Sheet
+ * "ฐานข้อมูลผู้ใช้ไฟฟ้า (ระบบสร้างจากไฟล์ TXT)" ในโฟลเดอร์เดียวกัน (สร้างครั้งแรกด้วยฟังก์ชัน rebuildCustomerIndex)
+ * ข้อมูลมีราวแสนราย จึงไม่ส่งทั้งชุดให้หน้าเว็บ ค้นที่ server ทีละหมายเลข/ทีละชุด (แคชเป็นกลุ่มตามเลข 2 หลักท้าย)
+ * ถ้าโฟลเดอร์ไม่มี .txt ใช้แบบเดิม (ไฟล์ XLSX/Google Sheet/CSV ล่าสุด ไฟล์เดียว) */
+const CIX_HEAD = ['bucket', 'pea_key', 'ca_key', 'ca', 'name', 'addr', 'pea', 'mru', 'meter'];
+/* กลุ่ม = เลข 2 หลักท้ายของหมายเลข (00-99, ไม่มีตัวเลข = '--') ตารางดัชนีเรียงตามกลุ่ม → ค้นแต่ละครั้งอ่านแค่ช่วงแถวของกลุ่มนั้น (~1,000 แถว) */
+const CIX_B = k => { const d = String(k || '').replace(/\D/g, ''); return d ? ('0' + d).slice(-2) : '--'; };
+/** โฟลเดอร์ข้อมูลผู้ใช้ไฟ: Config CUSTOMER_FOLDER_ID ; ค่าเดิม (โฟลเดอร์ EXPORT.XLSX) เปลี่ยนเป็นโฟลเดอร์ไฟล์ TXT ให้อัตโนมัติ (prad 2026-12-21) */
+function custFolderId_() { const v = String(config_().CUSTOMER_FOLDER_ID || '').trim(); return !v || v === '1hXHM4P72D5GQhQbjfQF7iVhr7cj0K0vj' ? CUSTOMER_FOLDER_DEFAULT : v; }
+function custTxtFiles_() {
+  const c = CacheService.getScriptCache(), k = 'CTXT_LIST';
+  const got = c.get(k); if (got) return JSON.parse(got);
+  const id = custFolderId_();
+  let folder; try { folder = DriveApp.getFolderById(id); } catch (e) { return []; }
+  const it = folder.getFiles(), out = [];
+  while (it.hasNext()) {
+    const f = it.next(), nm = f.getName();
+    if (f.isTrashed && f.isTrashed()) continue;
+    if (/\.txt$/i.test(nm)) out.push({ id: f.getId(), name: nm, t: f.getLastUpdated().getTime() });
+  }
+  out.sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
+  c.put(k, JSON.stringify(out), 10 * 60);
+  return out;
+}
+function custTxtMode_() { return custTxtFiles_().length > 0; }
+function custTxtSig_(files) { return Utilities.base64EncodeWebSafe(Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, files.map(f => f.id + ':' + f.t).join('|'))).slice(0, 16); }
+/** อ่านข้อความไฟล์: UTF-8 ถ้าอ่านได้ ไม่งั้นภาษาไทย TIS-620 / windows-874 (ไฟล์จาก SAP) */
+function custTxtText_(blob) {
+  let s = blob.getDataAsString('UTF-8');
+  if (s.charCodeAt(0) === 0xFEFF) s = s.slice(1);
+  if ((s.slice(0, 50000).match(/\uFFFD/g) || []).length > 3) {
+    for (const cs of ['TIS-620', 'windows-874', 'x-windows-874']) { try { s = blob.getDataAsString(cs); break; } catch (e) {} }
+  }
+  return s;
+}
+/** แยกรายงานเป็นแถว [pea_key, ca_key, ca, name, addr, pea, mru, meter]
+ *  บรรทัดหลัก: ลำดับ MRU ลำดับในสาย CA เลขที่สัญญา ชื่อ ที่อยู่ PEA ยี่ห้อ ผลิตภัณฑ์ METER … ; บรรทัดต่อ (ไม่มีลำดับ) = มิเตอร์ตัวที่ 2 ของรายเดิม (CT/VT ข้าม) */
+function custTxtParse_(text, stat) {
+  const rows = []; let last = null;
+  // 2026-12-21.6: หา PEA จากคำที่มีตัวเลข (ยาว 5 ตัวขึ้นไป) ที่ตามด้วยชื่อยี่ห้อภาษาอังกฤษ (MAHAJAK, K.Y., TC KAIFA…) หรือคำว่า มิเตอร์
+  // ไม่พึ่งคำว่า METER เพราะรายงานตัดท้ายบรรทัดตามความกว้างคอลัมน์ (METE, MET, มิเตอร์ Elect…) และมีคำอังกฤษ Electronic คั่น
+  const isPea = w => /\d/.test(w) && /^[0-9A-Z\-]{5,14}$/i.test(w);
+  const afterPea = w => /^[A-Za-z]/.test(w || '') || /^มิเตอร/.test(w || '');
+  const findPea = (toks, from) => { for (let i = from; i < toks.length - 1; i++) if (isPea(toks[i]) && afterPea(toks[i + 1])) return i; return -1; };
+  const isCtVt = toks => toks.some(w => /^(CT|VT)\.?$/i.test(w)) || toks.some(w => /^หม้อแปลง/.test(w));
+  const ADDR_START = /^(\d|ม\.|หมู่|ซ\.|ซอย|ถ\.|ถนน|ต\.|ตำบล|อ\.|อำเภอ|จ\.|เลขที่|บ้านเลขที่)/;
+  String(text).split(/\r?\n/).forEach(line => {
+    const t = line.replace(/\t/g, ' ').trim(); if (!t) return;
+    const m = t.match(/^(\d{1,7})\s+([A-Z]{2,6}\d{2,6})\s+(\d{3,8})\s+(\d{9,13})\s+(\d{6,13})\s+(.+)$/);
+    if (m) {
+      stat.lines++;
+      const toks = m[6].split(/\s+/), pi = findPea(toks, 1);
+      if (pi < 0) stat.failed++;   // ไม่พบ PEA: เก็บไว้ค้นตาม CA ได้ และเก็บตัวอย่างไว้ตรวจรูปแบบ
+      if (pi < 0 && stat.sample.length < 5) stat.sample.push(t.slice(0, 160));
+      const na = pi >= 0 ? toks.slice(0, pi) : toks;
+      let ai = na.findIndex((w, k) => k > 0 && ADDR_START.test(w)); if (ai < 0) ai = na.length;
+      const ad = na.slice(ai); if (pi >= 0 && ad.length > 1 && /^\d{1,4}$/.test(ad[ad.length - 1])) ad.pop();   // รหัสไปรษณีย์ที่ถูกตัด (52, 521)
+      const r = { ca: m[4], name: na.slice(0, ai).join(' '), addr: ad.join(' '), mru: m[2], meter: pi >= 0 ? toks.slice(pi + 1).join(' ') : '' };
+      rows.push([pi >= 0 ? custKey_(toks[pi]) : '', custKey_(r.ca), r.ca, r.name, r.addr, pi >= 0 ? peaNo_(toks[pi]) : '', r.mru, r.meter]);
+      last = r; last.peas = pi >= 0 ? [custKey_(toks[pi])] : [];
+      return;
+    }
+    if (!last) return;
+    const toks = t.split(/\s+/);   // บรรทัดต่อ: มิเตอร์ตัวเพิ่มของผู้ใช้ไฟรายเดิม (CT/VT ข้าม)
+    if (!isPea(toks[0]) || !afterPea(toks[1]) || isCtVt(toks)) return;
+    const k = custKey_(toks[0]); if (last.peas.indexOf(k) >= 0) return;
+    last.peas.push(k);
+    rows.push([k, custKey_(last.ca), last.ca, last.name, last.addr, peaNo_(toks[0]), last.mru, toks.slice(1).join(' ')]);
+  });
+  return rows;
+}
+function custIdxBook_(create) {
+  const P = PropertiesService.getScriptProperties();
+  let id = P.getProperty('CUST_IDX_ID'), ss = null;
+  if (id) { try { ss = SpreadsheetApp.openById(id); } catch (e) { ss = null; } }
+  if (!ss && create) {
+    ss = SpreadsheetApp.create('ฐานข้อมูลผู้ใช้ไฟฟ้า (ระบบสร้างจากไฟล์ TXT ห้ามแก้ไข)');
+    P.setProperty('CUST_IDX_ID', ss.getId());
+    try { DriveApp.getFileById(ss.getId()).moveTo(DriveApp.getFolderById(custFolderId_())); } catch (e) { console.warn('ย้ายไฟล์ดัชนีเข้าโฟลเดอร์ไม่ได้: ' + e); }
+  }
+  return ss;
+}
+/** สร้าง/อัปเดตดัชนีผู้ใช้ไฟจากไฟล์ TXT ทั้งหมด (รันเองจากเมนู Run ครั้งแรก หลังจากนั้นระบบรันต่อเองเมื่อไฟล์ในโฟลเดอร์เปลี่ยน)
+ *  ทำต่อจากที่ค้างได้: ถ้าใกล้หมดเวลา 6 นาที จะตั้ง Trigger ให้รันต่อใน 1 นาที */
+function rebuildCustomerIndex() { MEMO_ = {}; CacheService.getScriptCache().remove('CTXT_LIST'); const r = custIdxBuild_(true); console.log(JSON.stringify(r)); return r; }
+function custIndexContinue() {
+  try { ScriptApp.getProjectTriggers().filter(t => t.getHandlerFunction && t.getHandlerFunction() === 'custIndexContinue').forEach(t => ScriptApp.deleteTrigger(t)); } catch (e) {}
+  MEMO_ = {}; custIdxBuild_(false);
+}
+function custIdxBuild_(fresh) {
+  const P = PropertiesService.getScriptProperties(), files = custTxtFiles_(), t0 = Date.now();
+  if (!files.length) return { ok: false, msg: 'โฟลเดอร์ข้อมูลผู้ใช้ไฟฟ้าไม่มีไฟล์ .txt' };
+  const sig = custTxtSig_(files);
+  let st = JSON.parse(P.getProperty('CUST_BUILD') || 'null');
+  if (fresh || !st || st.sig !== sig) st = { sig: sig, i: 0, rows: 0, failed: 0, lines: 0, sample: [] };
+  const ss = custIdxBook_(true);
+  // build = เรียงตามกลุ่ม PEA (ค้นตาม PEA) ; buildc = เรียงตามกลุ่ม CA (ค้นตาม CA)
+  let sh = ss.getSheetByName('build'), shc = ss.getSheetByName('buildc');
+  if (st.i === 0 || !sh || !shc) {
+    st.i = 0; st.rows = 0; st.failed = 0; st.lines = 0; st.sample = [];
+    [sh, shc].forEach(x => { if (x) ss.deleteSheet(x); });
+    sh = ss.insertSheet('build'); shc = ss.insertSheet('buildc');
+    [sh, shc].forEach(x => x.getRange(1, 1, 1, CIX_HEAD.length).setValues([CIX_HEAD]));
+  }
+  const put = (x, rows) => { for (let k = 0; k < rows.length; k += 5000) { const part = rows.slice(k, k + 5000), at = x.getLastRow() + 1; x.getRange(at, 1, part.length, CIX_HEAD.length).setNumberFormat('@').setValues(part); } };
+  for (; st.i < files.length; st.i++) {
+    if (Date.now() - t0 > 4 * 60 * 1000) {
+      P.setProperty('CUST_BUILD', JSON.stringify(st));
+      try { ScriptApp.newTrigger('custIndexContinue').timeBased().after(60 * 1000).create(); } catch (e) { console.warn(e); }
+      return { ok: false, partial: true, done: st.i, files: files.length, rows: st.rows };
+    }
+    const stat = { lines: 0, failed: 0, sample: st.sample };
+    const rows = custTxtParse_(custTxtText_(DriveApp.getFileById(files[st.i].id).getBlob()), stat);
+    st.lines += stat.lines; st.failed += stat.failed;
+    put(sh, rows.filter(r => r[0]).map(r => [CIX_B(r[0])].concat(r)));
+    put(shc, rows.filter(r => r[1]).map(r => [CIX_B(r[1])].concat(r)));
+    st.rows += rows.length;
+  }
+  // เรียงตามกลุ่ม แล้วจำช่วงแถวของแต่ละกลุ่ม
+  const ranges = { P: {}, C: {} };
+  [[sh, 'P'], [shc, 'C']].forEach(([x, kind]) => {
+    const n = x.getLastRow() - 1; if (n <= 0) return;
+    x.getRange(2, 1, n, CIX_HEAD.length).sort({ column: 1, ascending: true });
+    const col = x.getRange(2, 1, n, 1).getDisplayValues();
+    let cur = null, start = 0;
+    for (let i = 0; i <= n; i++) { const b = i < n ? String(col[i][0]) : null; if (b !== cur) { if (cur !== null) ranges[kind][cur] = [start + 2, i - start]; cur = b; start = i; } }
+  });
+  ['idx', 'cax'].forEach(nm => { const old = ss.getSheetByName(nm); if (old) ss.deleteSheet(old); });
+  sh.setName('idx'); shc.setName('cax');
+  P.deleteProperty('CUST_BUILD');
+  P.setProperty('CUST_IDX_RANGES', JSON.stringify(ranges));
+  const info = { sig: sig, rows: st.rows, lines: st.lines, failed: st.failed, sample: st.sample.slice(0, 5), files: files.map(f => f.name).join(', '), built: now_() };
+  P.setProperty('CUST_IDX_INFO', JSON.stringify(info));
+  P.deleteProperty('CUST_IDX_KICK');
+  // อุ่นแคชทุกกลุ่มไว้ล่วงหน้า (ไม่ให้ผู้ใช้คนแรกรอ)
+  try { MEMO_ = {}; custWarmAll_(info); } catch (e) { console.warn('อุ่นแคช: ' + e); }
+  return Object.assign({ ok: true, sec: Math.round((Date.now() - t0) / 1000) }, info);
+}
+function custIdxInfo_() { try { return JSON.parse(PropertiesService.getScriptProperties().getProperty('CUST_IDX_INFO') || 'null'); } catch (e) { return null; } }
+/** ไฟล์ในโฟลเดอร์เปลี่ยน → ใช้ดัชนีเดิมไปก่อน แล้วตั้ง Trigger ให้สร้างใหม่เบื้องหลัง (ครั้งเดียว) */
+function custIdxKick_(info) {
+  const files = custTxtFiles_(); if (!files.length) return;
+  const sig = custTxtSig_(files), P = PropertiesService.getScriptProperties();
+  if (info && info.sig === sig) return;
+  if (P.getProperty('CUST_IDX_KICK') === sig || (JSON.parse(P.getProperty('CUST_BUILD') || 'null') || {}).sig === sig) return;
+  P.setProperty('CUST_IDX_KICK', sig);
+  try { ScriptApp.newTrigger('custIndexContinue').timeBased().after(30 * 1000).create(); } catch (e) { console.warn('ตั้ง Trigger สร้างดัชนีไม่ได้: ' + e); }
+}
+/** แถวของกลุ่มหนึ่ง (kind P = ตาม PEA, C = ตาม CA) → {key: row | [rows]} : หน่วยความจำ → CacheService → อ่านเฉพาะช่วงแถวของกลุ่มในชีต */
+function custBucket_(info, kind, b) {
+  MEMO_.__cix = MEMO_.__cix || {};
+  const id = kind + b; if (MEMO_.__cix[id]) return MEMO_.__cix[id];
+  const key = 'CIX_' + info.sig + String(info.built || '').replace(/\D/g, '') + '_' + id;
+  let m = cacheGetBig_(key);
+  if (!m) {
+    if (!MEMO_.__cixR) MEMO_.__cixR = JSON.parse(PropertiesService.getScriptProperties().getProperty('CUST_IDX_RANGES') || '{"P":{},"C":{}}');
+    const rg = (MEMO_.__cixR[kind] || {})[b];
+    m = {};
+    if (rg && rg[1] > 0) {
+      if (!MEMO_.__cixS) { const ss = custIdxBook_(false); MEMO_.__cixS = { P: ss && ss.getSheetByName('idx'), C: ss && ss.getSheetByName('cax') }; }
+      const sh = MEMO_.__cixS[kind];
+      if (!sh) throw new Error('ไม่พบตารางดัชนีผู้ใช้ไฟฟ้า ให้ผู้ดูแลรันฟังก์ชัน rebuildCustomerIndex');
+      sh.getRange(rg[0], 1, rg[1], CIX_HEAD.length).getDisplayValues().forEach(r => {
+        const row = [r[3], r[4], r[5], r[6], r[7], r[8]];
+        if (kind === 'P') { if (r[1] && !m[r[1]]) m[r[1]] = row; } else if (r[2]) (m[r[2]] = m[r[2]] || []).push(row);
+      });
+    }
+    cachePutBig_(key, m, CUST_TTL);
+  }
+  return (MEMO_.__cix[id] = m);
+}
+/** อุ่นแคชทุกกลุ่ม: หลังสร้างดัชนี และ Trigger warmCustomerCache (แนะนำทุก 5 ชม. แคชอยู่ได้ 6 ชม.) */
+function custWarmAll_(info) {
+  const R = JSON.parse(PropertiesService.getScriptProperties().getProperty('CUST_IDX_RANGES') || '{"P":{},"C":{}}');
+  ['P', 'C'].forEach(kind => Object.keys(R[kind] || {}).forEach(b => custBucket_(info, kind, b)));
+}
+/** ค้นผู้ใช้ไฟชุดหนึ่ง → { pea: {key: row}, ca: {key: [rows]} } row = [ca, name, addr, pea, mru, meter] */
+function custLookup_(peas, cas) {
+  const P = [].concat(peas || []).map(custKey_).filter(Boolean), C = [].concat(cas || []).map(custKey_).filter(Boolean);
+  const out = { pea: {}, ca: {} };
+  if (!P.length && !C.length) return out;
+  if (!custTxtMode_()) {
+    const d = customers_(), ps = {}, cs = {}; P.forEach(k => { ps[k] = 1; }); C.forEach(k => { cs[k] = 1; });
+    d.rows.forEach(r => { const pk = custKey_(r[3]), ck = custKey_(r[0]);
+      if (ps[pk] && !out.pea[pk]) out.pea[pk] = [r[0], r[1], r[2], r[3], '', ''];
+      if (cs[ck]) (out.ca[ck] = out.ca[ck] || []).push([r[0], r[1], r[2], r[3], '', '']); });
+    return out;
+  }
+  const info = custIdxInfo_();
+  custIdxKick_(info);
+  if (!info) throw new Error('ฐานข้อมูลผู้ใช้ไฟฟ้า (ไฟล์ TXT) ยังไม่ได้สร้างดัชนี ให้ผู้ดูแลรันฟังก์ชัน rebuildCustomerIndex ใน Apps Script หนึ่งครั้ง');
+  P.forEach(k => { const r = custBucket_(info, 'P', CIX_B(k))[k]; if (r) out.pea[k] = r; });
+  C.forEach(k => { const r = custBucket_(info, 'C', CIX_B(k))[k]; if (r) out.ca[k] = r; });
+  return out;
+}
+/** ค้นทีละชุดจากหน้าเว็บ (เช่น นำเข้าไฟล์ใบงาน): {peas:[…]} → {map: {pea_key: {ca,name,addr,pea,mru,meter}}} */
+function lookupCustomers_(user, p) {
+  const r = custLookup_([].concat(p.peas || []).slice(0, 2000), [].concat(p.cas || []).slice(0, 2000)), map = {}, byCa = {};
+  const o = x => ({ ca: x[0], name: x[1], addr: x[2], pea: x[3], mru: x[4], meter: x[5] });
+  Object.keys(r.pea).forEach(k => { map[k] = o(r.pea[k]); });
+  Object.keys(r.ca).forEach(k => { byCa[k] = r.ca[k].map(o); });
+  return { map: map, byCa: byCa };
 }
 /** ตารางผู้ใช้ไฟ [ca, name, addr, pea] แคชไว้ 6 ชม. เปลี่ยนไฟล์ในโฟลเดอร์แล้วจะอ่านใหม่อัตโนมัติ (เช็กทุก 10 นาที) */
 function customers_() {
@@ -2163,6 +2489,13 @@ function customers_() {
 function lookupCustomer_(user, p) {
   const ca = custKey_(p.ca), pea = custKey_(p.pea);
   if (!ca && !pea) throw new Error('กรุณากรอกหมายเลขผู้ใช้ไฟฟ้า (CA) หรือหมายเลขมิเตอร์ (PEA No.)');
+  if (custTxtMode_()) {
+    const r = custLookup_(pea ? [pea] : [], ca ? [ca] : []), info = custIdxInfo_() || {};
+    const byCa = ca ? r.ca[ca] || [] : [], byPea = pea && r.pea[pea] ? [r.pea[pea]] : [];
+    let rows = ca && pea ? byCa.filter(x => custKey_(x[3]) === pea) : ca ? byCa : byPea, partial = false;
+    if (!rows.length && ca && pea) { rows = byCa.concat(byPea); partial = rows.length > 0; }
+    return { matches: rows.slice(0, 20).map(x => ({ ca: x[0], name: x[1], addr: x[2], pea: x[3], mru: x[4] })), partial: partial, file: 'ไฟล์ TXT ' + (info.files || ''), updated: info.built || '', total: info.rows || 0 };
+  }
   const d = customers_();
   const hit = r => (!ca || custKey_(r[0]) === ca) && (!pea || custKey_(r[3]) === pea);
   let rows = d.rows.filter(hit), partial = false;
@@ -2172,14 +2505,16 @@ function lookupCustomer_(user, p) {
 /** ส่งข้อมูลผู้ใช้ไฟทั้งชุดให้หน้าเว็บเก็บไว้ในเครื่อง (ค้นหาได้ทันทีโดยไม่ต้องเรียก server ทุกครั้ง)
  *  ถ้าหน้าเว็บมีชุดเดิมอยู่แล้ว (sig ตรงกัน) ตอบแค่ same:true */
 function customerData_(user, p) {
+  // ฐานข้อมูลจากไฟล์ TXT มีราวแสนราย: ไม่ส่งทั้งชุด หน้าเว็บค้นที่ server (big:true)
+  if (custTxtMode_()) { const info = custIdxInfo_() || {}; custIdxKick_(info.sig ? info : null); return { big: true, sig: 'TXT_' + (info.sig || ''), file: 'ไฟล์ TXT ' + (info.files || ''), updated: info.built || '', total: info.rows || 0 }; }
   const d = customers_();
   if (p && p.sig && p.sig === d.sig) return { same: true, sig: d.sig };
   return { sig: d.sig, file: d.file, updated: d.updated, rows: d.rows };
 }
 /** ตั้ง Trigger รายชั่วโมงให้ฟังก์ชันนี้ เพื่อให้แคชข้อมูลผู้ใช้ไฟพร้อมเสมอ (ไม่ต้องรออ่านไฟล์ตอนมีคนค้นครั้งแรก) */
-function warmCustomerCache() { MEMO_ = {}; const d = customers_(); console.log('ข้อมูลผู้ใช้ไฟ ' + d.rows.length + ' ราย จาก ' + d.file); }
+function warmCustomerCache() { MEMO_ = {}; if (custTxtMode_()) { const t = Date.now(), info = custIdxInfo_(); if (info) custWarmAll_(info); console.log('อุ่นแคชดัชนีผู้ใช้ไฟ ' + (Date.now() - t) + ' ms'); console.log('ดัชนีผู้ใช้ไฟ (TXT) ' + JSON.stringify(custIdxInfo_())); return; } const d = customers_(); console.log('ข้อมูลผู้ใช้ไฟ ' + d.rows.length + ' ราย จาก ' + d.file); }
 /** รันเองหลังอัปโหลดไฟล์ข้อมูลผู้ใช้ไฟใหม่ ถ้าต้องการให้ใช้ทันที */
-function clearCustomerCache() { CacheService.getScriptCache().remove('CUST_SIG'); console.log('ล้างแคชข้อมูลผู้ใช้ไฟแล้ว'); }
+function clearCustomerCache() { CacheService.getScriptCache().remove('CUST_SIG'); CacheService.getScriptCache().remove('CTXT_LIST'); console.log('ล้างแคชข้อมูลผู้ใช้ไฟแล้ว'); }
 
 // ===================== บันทึกผลการวัดโหลดหม้อแปลง =====================
 /* ข้อมูลหม้อแปลง (Transformers): สร้างทีละเครื่อง หรือนำเข้าจาก Excel (หน้าเว็บอ่านไฟล์แล้วส่งเป็นแถว)
