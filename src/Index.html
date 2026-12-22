@@ -124,6 +124,8 @@
     body.printing { background: #fff !important; }
     body.printing #printArea { display: block !important; }
     body.printing .mf-page { box-shadow: none; }
+    body.printing .mf-page + .mf-page { break-before: page; page-break-before: always; }
+    body.printing .mf-page { height: 841pt; }
   }
   .bar { height: 10px; border-radius: 99px; background: var(--p); }
 </style>
@@ -180,7 +182,7 @@ window.addEventListener('error', function (e) {
 const START_PAGE = (function () {   /* GitHub Pages อ่านจาก ?page=register (Apps Script ดูท้ายไฟล์) */
   try { return new URLSearchParams(location.search).get('page') || ''; } catch (e) { return ''; }
 })();
-const APP_VERSION = '2026-12-22.5';
+const APP_VERSION = '2026-12-22.6';
 try { document.getElementById('verTxt').textContent = 'เวอร์ชัน ' + APP_VERSION; } catch (e) {}   // เลขบนหน้า login มาจากตัวแปรนี้เสมอ (กันลืมแก้ในสองที่)
 // Apps Script ตัดข้อความระหว่างเครื่องหมายคอมเมนต์ออกจากสคริปต์ จึงห้ามมีสแลชตามด้วยดอกจันในสตริง (เช่น image/ดอกจัน) ต้องต่อสตริงแบบนี้แทน
 const IMG_ACCEPT = 'image/' + '*';
@@ -1264,10 +1266,11 @@ function canCancelRow(o) {
   if (!['PENDING', 'RETURNED'].includes(o.status)) return isHead() && !['CLOSED', 'CANCELLED'].includes(o.status);
   return o.created_by_id === S.user.id || (S.user.staffId && o.supervisor_id === S.user.staffId) || isHead();
 }
+const invTxt = r => r && r.invReq && r.invReq.text ? ' · ' + r.invReq.text : '';   // ใบเบิกพัสดุที่ถูกยกเลิกตามใบสั่งงาน/ใบสั่งย่อย
 async function cancelOrder(wo, after) {
-  const note = await ask('ยกเลิกใบสั่งงาน ' + esc(wo), '<p class="mb-2">ใบสั่งงานที่ยกเลิกแล้วจะไม่ถูกนำไปนับสถิติ และคน/รถในใบนี้จะว่างทันที</p><label class="lb">เหตุผล</label><textarea class="inp" rows="2"></textarea>', 'ยืนยันยกเลิก', 'btn-r');
+  const note = await ask('ยกเลิกใบสั่งงาน ' + esc(wo), '<p class="mb-2">ใบสั่งงานที่ยกเลิกแล้วจะไม่ถูกนำไปนับสถิติ และคน/รถในใบนี้จะว่างทันที ใบเบิกพัสดุจากผลมิเตอร์ชำรุดที่ยังไม่จ่ายของจะถูกยกเลิกด้วย</p><label class="lb">เหตุผล</label><textarea class="inp" rows="2"></textarea>', 'ยืนยันยกเลิก', 'btn-r');
   if (note === null) return;
-  call('cancelOrder', { wo_no: wo, note: note }).then(() => { invalidate(); toast('ยกเลิกใบสั่งงาน ' + wo + ' แล้ว'); if (after) after(); refreshCounts(); go(S.view); }, err);
+  call('cancelOrder', { wo_no: wo, note: note }).then(r => { invalidate(); toast('ยกเลิกใบสั่งงาน ' + wo + ' แล้ว' + invTxt(r)); if (after) after(); refreshCounts(); go(S.view); }, err);
 }
 function viewList(view) {
   const title = view === 'mine' ? 'ใบงานของฉัน' : 'ใบงานทั้งหมด';
@@ -1292,7 +1295,7 @@ function viewApprove() {
 
 /* ===================== รายละเอียดใบสั่งงาน ===================== */
 const EV_LABEL = { CREATE: 'เปิดใบสั่งงาน', EDIT: 'แก้ไขใบสั่งงาน', RESUBMIT: 'แก้ไขและส่งขออนุมัติอีกครั้ง', APPROVE: 'อนุมัติใบสั่งงาน', RETURN: 'ส่งกลับแก้ไขใบสั่งงาน',
-  SUBMIT: 'บันทึกปิดงาน (ส่งตรวจ)', EDIT_REQ: 'ขอให้ผู้อนุมัติแก้ไขใบสั่งงาน', CLOSE: 'ปิดงาน', REWORK: 'ตีกลับให้แก้ไขงาน', CANCEL: 'ยกเลิก', ADD_ITEMS: 'เพิ่มหมายเลข PEA', MERGE: 'เพิ่มงานซ้ำผู้ใช้ไฟรายเดียวกัน', TRANSFER: 'โอนงานให้ทีมอื่น' };
+  INV_CANCEL: 'ใบเบิกพัสดุ', SUBMIT: 'บันทึกปิดงาน (ส่งตรวจ)', EDIT_REQ: 'ขอให้ผู้อนุมัติแก้ไขใบสั่งงาน', CLOSE: 'ปิดงาน', REWORK: 'ตีกลับให้แก้ไขงาน', CANCEL: 'ยกเลิก', ADD_ITEMS: 'เพิ่มหมายเลข PEA', MERGE: 'เพิ่มงานซ้ำผู้ใช้ไฟรายเดียวกัน', TRANSFER: 'โอนงานให้ทีมอื่น' };
 /* ช่องรูป 1 หัวข้อ (ใช้ทั้งรูปปิดงานและรูป WeSafe) */
 function photoSlot(k, ph, editable, max, pea) {
   return `<div class="slot ${ph.length ? 'okk' : ''}" data-kind="${k.code}" data-pea="${esc(pea)}">
@@ -1621,7 +1624,8 @@ function openOrder(wo) {
           ${row('ผู้อนุมัติงาน', esc(o.approver_name) + (o.approved_by ? `<br><span class="text-xs text-zinc-500">อนุมัติโดย ${esc(o.approved_by)} ${thDT(o.approved_at)}</span>` : ''))}
           ${row('เปิดโดย', esc(o.created_by_name) + ' · ' + thDT(o.created_at))}</div>
       </div>
-      ${o.item_type && o.item_type !== 'NONE' ? `<div class="mt-3 border-t pt-2"><div class="font-semibold text-sm">ใบสั่งย่อย: ${esc(b.itemTypes[o.item_type])} จำนวน ${esc(o.item_qty || o.itemCount)} เครื่อง · นับเป็น ${o.pieces} ชิ้นงาน</div>
+      ${o.item_type && o.item_type !== 'NONE' ? `<div class="mt-3 border-t pt-2"><div class="flex flex-wrap items-center justify-between gap-2"><div class="font-semibold text-sm">ใบสั่งย่อย: ${esc(b.itemTypes[o.item_type])} จำนวน ${esc(o.item_qty || o.itemCount)} เครื่อง · นับเป็น ${o.pieces} ชิ้นงาน</div>
+          ${o.items.length > 1 && (isInsp(o) || o.items.some(i => isSwapForm(o, i))) ? '<button type="button" class="btn btn-o btn-s" data-mformall>🖨️ Export แบบฟอร์มตรวจสอบมิเตอร์ทุกใบ</button>' : ''}</div>
         ${o.can.report ? '' : `<div class="mt-1 space-y-1">${o.items.map(i => itemView(i, o)).join('') || '<span class="text-xs text-zinc-400">ยังไม่ระบุหมายเลข PEA</span>'}</div>`}</div>` : ''}
       ${o.result_detail || o.photos.length || (ordIns && o.orderIns.result && !o.can.report) ? `<div class="mt-3 border-t pt-2"><div class="font-semibold">ผลการปฏิบัติงาน</div>
         ${ordIns && o.orderIns.result && !o.can.report ? `<div class="mt-1"><div class="text-xs text-zinc-500">ผลการตรวจสอบมิเตอร์</div>${itemView(o.orderIns, null)}</div>` : ''}${o.result_detail ? `<div class="text-sm whitespace-pre-line bg-zinc-50 rounded p-2 my-1">${esc(o.result_detail)}</div><div class="text-xs text-zinc-500">ส่งปิดงานล่าสุด ${thDT(o.submitted_at)}</div>` : ''}
@@ -1634,6 +1638,7 @@ function openOrder(wo) {
       const it = o.items.find(x => x.pea_no === rb.dataset.pea); if (it) printReadForm(o, it, rb.dataset.rform); });
     el.addEventListener('click', e => { const bt = e.target.closest('[data-mform]'); if (!bt) return;
       const pea = bt.dataset.mform, it = pea ? o.items.find(x => x.pea_no === pea) : o.orderIns; if (it) printMeterForm(o, it); });
+    el.addEventListener('click', e => { if (e.target.closest('[data-mformall]')) printAllMeterForms(o); });
     const reload = () => { invalidate(); el.remove(); refreshCounts(); openOrder(wo); };
     const after = (msg) => { invalidate(); toast(msg); el.remove(); refreshCounts(); go(S.view); };
     let h = '';
@@ -1763,7 +1768,7 @@ function openOrder(wo) {
           o.photos = o.photos.filter(x => x.photo_id !== bn.dataset.rm); invalidate(); (/^SW_/.test(ph.kind) ? redrawSw : redrawWs)(pea);
         }, err);
       });
-      root.querySelectorAll('[data-rmi]').forEach(a => a.onclick = () => call('removeItem', { wo_no: wo, pea_no: a.dataset.rmi }).then(reload, err));
+      root.querySelectorAll('[data-rmi]').forEach(a => a.onclick = () => call('removeItem', { wo_no: wo, pea_no: a.dataset.rmi }).then(r => { if (invTxt(r)) toast('ลบหมายเลข ' + a.dataset.rmi + ' แล้ว' + invTxt(r)); reload(); }, err));
       };
       const redrawSw = pea => {   // วาดเฉพาะช่องรูป ค่าที่กรอกค้างไว้ในกรอบไม่หาย
         const box = el.querySelector(`[data-item="${CSS.escape(pea)}"]`); if (!box) return reload();
@@ -1954,7 +1959,7 @@ function openOrder(wo) {
     if (o.can.cancel) el.querySelector('#bCancelTop').onclick = () => el.querySelector('#bCancel').click();
     if (o.can.cancel) el.querySelector('#bCancel').onclick = async () => {
       const note = await ask('ยกเลิกใบสั่งงาน ' + esc(wo), '<label class="lb">เหตุผล</label><textarea class="inp" rows="2"></textarea>', 'ยืนยันยกเลิก', 'btn-r');
-      if (note === null) return; call('cancelOrder', { wo_no: wo, note: note }).then(() => after('ยกเลิกใบสั่งงานแล้ว'), err);
+      if (note === null) return; call('cancelOrder', { wo_no: wo, note: note }).then(r => after('ยกเลิกใบสั่งงานแล้ว' + invTxt(r)), err);
     };
   }, err);
 }
@@ -2205,7 +2210,7 @@ function meterForm3Html(o, i, cust) {
 }
 function printMeterForm(o, i) {
   const p3 = isP3(mtypeOf(i, o));
-  showForm(o, i, 'แบบฟอร์มการตรวจสอบมิเตอร์ ' + (p3 ? S.boot.meterTypes[mtypeOf(i, o)] : 'ชนิด 1 เฟส 2 สาย'), formPea(o, i), cust => p3 ? meterForm3Html(o, i, cust) : meterFormHtml(o, i, cust));
+  showForm(o, i, 'แบบฟอร์มการตรวจสอบมิเตอร์ ' + (p3 ? S.boot.meterTypes[mtypeOf(i, o)] : 'ชนิด 1 เฟส 2 สาย'), formPea(o, i), cust => meterFormOf(o, i, cust));
 }
 /* PEA ของใบอ่านหน่วย: มิเตอร์เดิม = PEA ของใบสั่งย่อย, มิเตอร์ใหม่ = PEA ใหม่ที่ติดตั้ง */
 const readPea = (o, i, w) => w === 'new' ? formPea(o, i) : peaTmp(i.pea_no) ? '' : i.pea_no;
@@ -2249,29 +2254,43 @@ function readFormHtml(o, i, w, cust) {
 }
 /* แสดงแบบฟอร์มก่อนพิมพ์ (ใช้ร่วมกันทุกแบบฟอร์ม) */
 function showForm(o, i, title, pea, build) {
-  const go2 = cust => {
-    const html = build(cust);
-    const el = modal(`<h3 class="font-bold text-lg pr-6">${esc(title)}</h3>
-      <div class="text-xs text-zinc-500 mb-2">${esc(o.wo_no)} · PEA ${esc(pea || '-')} · กด "พิมพ์ / บันทึก PDF" แล้วเลือกเครื่องพิมพ์ หรือ "บันทึกเป็น PDF" (กระดาษ A4)</div>
-      <div class="mf-prev bg-zinc-200 rounded-lg p-2 overflow-auto"><div class="mf-scale">${html}</div></div>
-      <div class="flex justify-end gap-2 mt-3"><button class="btn btn-o" data-x2>ปิด</button><button class="btn btn-p" data-pr>🖨️ พิมพ์ / บันทึก PDF</button></div>`, { wide: true });
-    const fit = () => { const box = el.querySelector('.mf-prev'), sc = el.querySelector('.mf-scale'); if (!box) return; const s = Math.min(1, (box.clientWidth - 16) / 794);
-      sc.style.transform = `scale(${s})`; sc.style.height = (1123 * s) + 'px'; };
-    fit(); setTimeout(fit, 50);
-    el.querySelector('[data-x2]').onclick = () => el.remove();
-    el.querySelector('[data-pr]').onclick = () => {
-      let pa = document.getElementById('printArea');
-      if (!pa) { pa = document.createElement('div'); pa.id = 'printArea'; document.body.appendChild(pa); }
-      pa.innerHTML = html; document.body.classList.add('printing');
-      const done = () => { document.body.classList.remove('printing'); pa.innerHTML = ''; window.removeEventListener('afterprint', done); };
-      window.addEventListener('afterprint', done);
-      setTimeout(() => { window.print(); setTimeout(done, 1000); }, 100);
-    };
-  };
+  const go2 = cust => showPages(title, `${esc(o.wo_no)} · PEA ${esc(pea || '-')}`, build(cust), 1);
   // ใบสั่งย่อย: ชื่อ/หมายเลขผู้ใช้ไฟของ PEA นั้นค้นจากข้อมูลผู้ใช้ไฟฟ้าในเครื่อง (ถ้าไม่พบ เว้นว่าง)
-  if (i.pea_no && (i.cust_name || i.cust_ca)) go2({ name: i.cust_name, ca: i.cust_ca, addr: i.cust_addr });
-  else if (i.pea_no && ckey(i.pea_no) !== ckey(o.cust_pea)) custFind('', i.pea_no).then(r => go2(r.matches[0] || { name: '', ca: '', addr: '' }), () => go2({ name: '', ca: '', addr: '' }));
-  else go2(null);
+  if (needCust(o, i)) custFind('', i.pea_no).then(r => go2(r.matches[0] || NO_CUST), () => go2(NO_CUST));
+  else go2(ownCust(i));
+}
+const NO_CUST = { name: '', ca: '', addr: '' };
+const ownCust = i => i.pea_no && (i.cust_name || i.cust_ca) ? { name: i.cust_name, ca: i.cust_ca, addr: i.cust_addr } : null;   // null = ใช้ข้อมูลของใบสั่งหลัก
+const needCust = (o, i) => !!i.pea_no && !ownCust(i) && ckey(i.pea_no) !== ckey(o.cust_pea);
+/* หน้าต่างแสดงตัวอย่างและพิมพ์ html = หน้า A4 (.mf-page) จำนวน n หน้า */
+function showPages(title, sub, html, n) {
+  const el = modal(`<h3 class="font-bold text-lg pr-6">${esc(title)}</h3>
+      <div class="text-xs text-zinc-500 mb-2">${sub} · กด "พิมพ์ / บันทึก PDF" แล้วเลือกเครื่องพิมพ์ หรือ "บันทึกเป็น PDF" (กระดาษ A4)</div>
+      <div class="mf-prev bg-zinc-200 rounded-lg p-2 overflow-auto" style="max-height:75vh"><div class="mf-scale">${html}</div></div>
+      <div class="flex justify-end gap-2 mt-3"><button class="btn btn-o" data-x2>ปิด</button><button class="btn btn-p" data-pr>🖨️ พิมพ์ / บันทึก PDF${n > 1 ? ' (' + n + ' หน้า)' : ''}</button></div>`, { wide: true });
+  const fit = () => { const box = el.querySelector('.mf-prev'), sc = el.querySelector('.mf-scale'); if (!box) return; const s = Math.min(1, (box.clientWidth - 16) / 794);
+    sc.style.transform = `scale(${s})`; sc.style.height = (1123 * n * s) + 'px'; };
+  fit(); setTimeout(fit, 50);
+  el.querySelector('[data-x2]').onclick = () => el.remove();
+  el.querySelector('[data-pr]').onclick = () => {
+    let pa = document.getElementById('printArea');
+    if (!pa) { pa = document.createElement('div'); pa.id = 'printArea'; document.body.appendChild(pa); }
+    pa.innerHTML = html; document.body.classList.add('printing');
+    const done = () => { document.body.classList.remove('printing'); pa.innerHTML = ''; window.removeEventListener('afterprint', done); };
+    window.addEventListener('afterprint', done);
+    setTimeout(() => { window.print(); setTimeout(done, 1000); }, 100);
+  };
+}
+const meterFormOf = (o, i, cust) => isP3(mtypeOf(i, o)) ? meterForm3Html(o, i, cust) : meterFormHtml(o, i, cust);
+/** พิมพ์/บันทึก PDF แบบฟอร์มตรวจสอบมิเตอร์ของใบสั่งย่อยทุกใบที่บันทึกผลแล้วในครั้งเดียว (1 ใบต่อ 1 หน้า ตามลำดับใบสั่งย่อย) 2026-12-22.6 */
+async function printAllMeterForms(o) {
+  const ok = o.items.filter(i => canMeterForm(o, i)), skip = o.items.filter(i => !canMeterForm(o, i));
+  if (!ok.length) return toast('ยังไม่มีใบสั่งย่อยที่พิมพ์แบบฟอร์มได้ ต้องบันทึกผลการตรวจสอบมิเตอร์ก่อน', 'warn');
+  const found = {}, find = ok.filter(i => needCust(o, i)).map(i => i.pea_no);
+  if (find.length) try { (await custFindMany([], find)).forEach(x => { found[ckey(x.key)] = x.rec; }); } catch (e) {}
+  const html = ok.map(i => meterFormOf(o, i, needCust(o, i) ? found[ckey(i.pea_no)] || NO_CUST : ownCust(i))).join('');
+  const miss = skip.length ? ` · <span class="text-amber-700">ไม่รวม ${skip.length} ใบที่ยังไม่มีผลพร้อมพิมพ์: ${skip.slice(0, 10).map(i => esc(i.pea_no)).join(', ')}${skip.length > 10 ? ' …' : ''}</span>` : '';
+  showPages('แบบฟอร์มการตรวจสอบมิเตอร์ทุกใบสั่งย่อย', `${esc(o.wo_no)} · ${ok.length} จาก ${o.items.length} ใบ${miss}`, html, ok.length);
 }
 
 /** แบบฟอร์มตรวจสอบมิเตอร์ที่แนบในใบสั่งเบิกอุปกรณ์ (สร้างอัตโนมัติเมื่อผลตรวจสอบเป็นชำรุด) 2026-12-19.5 */

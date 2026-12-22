@@ -1602,7 +1602,7 @@ PAGES.bulk = async function () {
 PAGES.order = async function (no, pre) {
   if (!pre) V(H('ใบสั่ง ' + esc(no)) + '<div class="text-zinc-400">กำลังโหลด…</div>');
   const [d] = pre ? [pre] : await Promise.all([call('getOrder', { order_no: no }, { silent: true }), Stock.get().catch(() => null)]);
-  const o = d.order, waiting = o.status === 'WAITING' && !has('VIEWER');   /* ผบส. ดูอย่างเดียว */
+  const o = d.order, isDmg = String(o.source_key || '').indexOf('DMG:') === 0, waiting = o.status === 'WAITING' && !has('VIEWER');   /* ผบส. ดูอย่างเดียว */
   V(H(esc(o.customer_name || o.ca_no || o.order_no), badge(ORDER_TH, o.status)) +
     `<div class="grid md:grid-cols-2 gap-4"><div class="card p-4">
       ${orderInfoRow('เลขใบสั่ง', esc(o.order_no))}${orderInfoRow('หมายเลขผู้ใช้ไฟ', esc(o.ca_no))}${orderInfoRow('ชื่อผู้ใช้ไฟ', esc(o.customer_name))}
@@ -1641,7 +1641,7 @@ PAGES.order = async function (no, pre) {
       ${waiting ? `<div class="w-full card p-4 border-2 border-violet-200"><h3 class="font-semibold">เลือกจ่ายงาน เพื่อบันทึกจ่ายของ</h3>
         <div class="text-xs text-zinc-500 mb-2">เลือกแล้วระบบจะตัดพัสดุออกจากคงคลัง เปลี่ยนสถานะเป็น "ดำเนินการจ่ายพัสดุแล้วเสร็จ"${o.source === 'ผบส.' ? ' และอัปเดตสถานะในชีต ผบส.' : ''}</div>
         <div class="grid md:grid-cols-2 gap-2"><button class="btn btn-p" data-done="SELF" ${d.lines.length ? '' : 'disabled'}>🛠 จ่ายงานให้ ผมต. ดำเนินการเอง</button><button class="btn btn-p" data-done="CONTRACTOR" ${d.lines.length ? '' : 'disabled'}>👷 จ่ายงานให้ผู้รับเหมาดำเนินการ</button></div>
-        ${d.lines.length ? '' : '<div class="text-xs text-amber-700 mt-1">เพิ่มพัสดุก่อน</div>'}</div><button class="btn btn-o !border-red-600 !text-red-600" id="oCancel" ${d.lines.length ? '' : 'disabled'}>ยกเลิกใบสั่ง (คืนพัสดุ)</button>` : ''}
+        ${d.lines.length ? '' : '<div class="text-xs text-amber-700 mt-1">เพิ่มพัสดุก่อน</div>'}</div><button class="btn btn-o !border-red-600 !text-red-600" id="oCancel" ${d.lines.length || isDmg ? '' : 'disabled'}>${isDmg ? 'ยกเลิกใบเบิกนี้' : 'ยกเลิกใบสั่ง (คืนพัสดุ)'}</button>` : ''}
       ${o.status === 'ISSUED' && has('ISSUER', 'APPROVER') && !o.ct_done_at ? '<button class="btn btn-o !border-red-600 !text-red-600" id="oUndo">↩ ยกเลิกการจ่าย (คืนคงคลัง)</button>' : ''}
       ${o.status === 'CANCELLED' && !has('VIEWER') ? '<button class="btn btn-o" id="oReopen">กลับเป็นรอจ่ายของ</button>' : ''}
       ${has('VIEWER') && o.status === 'WAITING' ? '<div class="w-full text-sm text-zinc-500">⏳ รอ ผมต. จ่ายพัสดุและจ่ายงาน (ดูสถานะได้อย่างเดียว)</div>' : ''}
@@ -1669,8 +1669,8 @@ PAGES.order = async function (no, pre) {
     toast(`ดำเนินการจ่ายพัสดุแล้วเสร็จ ${r.issued} รายการ` + (r.written ? ' · อัปเดตชีต ผบส. ' + r.written : '') + (r.wo && r.wo.text ? ' · ' + r.wo.text : '')); Stock.rows = null; toParent({ inv: 'counts' }); reload();
   });
   if ($('#oCancel')) $('#oCancel').onclick = async () => {
-    const reason = prompt('ยกเลิกใบสั่ง: พัสดุที่เพิ่มไว้ทั้งหมดจะกลับเป็นคงคลัง ใบสั่งยังคงอยู่ในสถานะ "รอจ่ายของ" และบันทึกประวัติไว้ในหมายเหตุ\nระบุเหตุผล'); if (reason === null) return;
-    const r = await call('orderCancel', { order_no: no, reason: reason }); toast(`ยกเลิกแล้ว คืนพัสดุ ${r.returned} รายการ`); Stock.rows = null; reload();
+    const reason = prompt(isDmg ? 'ยกเลิกใบเบิกจากมิเตอร์ชำรุด: พัสดุที่จองไว้กลับเป็นคงคลัง และใบเบิกย้ายไปแท็บ "ยกเลิก"\nระบุเหตุผล' : 'ยกเลิกใบสั่ง: พัสดุที่เพิ่มไว้ทั้งหมดจะกลับเป็นคงคลัง ใบสั่งยังคงอยู่ในสถานะ "รอจ่ายของ" และบันทึกประวัติไว้ในหมายเหตุ\nระบุเหตุผล'); if (reason === null) return;
+    const r = await call('orderCancel', { order_no: no, reason: reason }); toast(`ยกเลิกแล้ว คืนพัสดุ ${r.returned} รายการ`); Stock.rows = null; if (isDmg) toParent({ inv: 'counts' }); reload();
   };
   if ($('#oUndo')) $('#oUndo').onclick = async () => {
     const reason = prompt('ยกเลิกการจ่าย: พัสดุทุกชิ้นจะกลับเข้าคงคลัง และใบสั่งกลับเป็น "รอจ่ายของ"\nระบุเหตุผล'); if (reason === null) return;
