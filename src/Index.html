@@ -182,7 +182,7 @@ window.addEventListener('error', function (e) {
 const START_PAGE = (function () {   /* GitHub Pages อ่านจาก ?page=register (Apps Script ดูท้ายไฟล์) */
   try { return new URLSearchParams(location.search).get('page') || ''; } catch (e) { return ''; }
 })();
-const APP_VERSION = '2026-12-22.6';
+const APP_VERSION = '2026-12-22.7';
 try { document.getElementById('verTxt').textContent = 'เวอร์ชัน ' + APP_VERSION; } catch (e) {}   // เลขบนหน้า login มาจากตัวแปรนี้เสมอ (กันลืมแก้ในสองที่)
 // Apps Script ตัดข้อความระหว่างเครื่องหมายคอมเมนต์ออกจากสคริปต์ จึงห้ามมีสแลชตามด้วยดอกจันในสตริง (เช่น image/ดอกจัน) ต้องต่อสตริงแบบนี้แทน
 const IMG_ACCEPT = 'image/' + '*';
@@ -868,7 +868,7 @@ function viewOrderForm(arg) {
       <div><label class="lb">หมวดหมู่งาน (เสนอ)</label><select id="oCat" class="inp">${catOpts}</select></div>
       <div id="oOtherBox" class="hidden"><label class="lb">ระบุรายละเอียดงานอื่นๆ (4.12) *</label><input id="oOther" class="inp" value="${val('category_other')}"></div>
       <div><label class="lb">วัน-เวลาเริ่มปฏิบัติงาน *</label><input id="oStart" type="datetime-local" class="inp" value="${o ? val('start_at').replace(' ', 'T') : day + 'T08:30'}"></div>
-      <div><label class="lb">กำหนดการแล้วเสร็จ *</label><input id="oDue" type="datetime-local" class="inp" value="${o ? dueIn(o.due_req) : day + 'T' + DUE_T}"></div>
+      <div><label class="lb">กำหนดการแล้วเสร็จ *</label><input id="oDue" type="datetime-local" class="inp" value="${o ? dueIn(['APPROVED', 'REWORK'].includes(o.status) && o.due_date || o.due_req) : day + 'T' + DUE_T}"></div>
       <div class="text-xs text-zinc-500 self-end pb-2">ไม่ต้องเลือกผู้อนุมัติ: ผู้มีสิทธิ์อนุมัติทุกท่านจะเห็นใบสั่งงานนี้ และผู้ที่กดอนุมัติจะเป็นผู้ติดตามงานใบนี้</div>
       <div class="sm:col-span-2"><label class="lb">ช่างผู้ควบคุมงาน *</label><select id="oSup" class="inp"><option value="">— เลือก —</option>${staffOpts}</select></div>
     </div>
