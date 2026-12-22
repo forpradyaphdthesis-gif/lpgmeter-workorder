@@ -995,7 +995,7 @@ function confirmEmail_(user, p) {
 }
 
 // ===================== ข้อมูลเริ่มต้นของหน้าเว็บ =====================
-const APP_VERSION = '2026-12-22.8';
+const APP_VERSION = '2026-12-22.9';
 function bootstrap_(user) {
   const staff = table_('Staff').rows.filter(s => String(s.active).toUpperCase() !== 'FALSE').map(strip_);
   const vehicles = table_('Vehicles').rows.filter(v => String(v.active).toUpperCase() !== 'FALSE').map(strip_);
@@ -1140,11 +1140,12 @@ function getOrder_(user, p) {
   x.photos = table_('Photos').rows.filter(f => f.wo_no === o.wo_no && f.active !== 'FALSE').map(strip_);
   x.events = table_('Events').rows.filter(e => e.wo_no === o.wo_no).map(strip_);
   x.orderIns = orderIns_(o);
-  // ใบสั่งย่อยที่ยังไม่มี CA (เช่น เปิดจากไฟล์ใบงานก่อน 2026-12-21.4): แสดง CA จากไฟล์ข้อมูลผู้ใช้ไฟฟ้าตามหมายเลข PEA
-  if ((x.items || []).some(i => !String(i.cust_ca || '').trim() && i.pea_no)) {
+  // ใบสั่งย่อยที่ยังไม่มี CA หรือสายการจดหน่วย (MRU) เช่น ใบที่เปิดก่อนมีช่องนี้: แสดงจากไฟล์ข้อมูลผู้ใช้ไฟฟ้าตามหมายเลข PEA
+  const lack = (x.items || []).filter(i => i.pea_no && (!String(i.cust_ca || '').trim() || !String(i.cust_mru || '').trim()));
+  if (lack.length) {
     try {
-      const byPea = custLookup_(x.items.filter(i => !String(i.cust_ca || '').trim()).map(i => i.pea_no), []).pea;
-      x.items.forEach(i => { const r = !String(i.cust_ca || '').trim() && byPea[custKey_(i.pea_no)]; if (r) { i.cust_ca = r[0]; if (!i.cust_name) i.cust_name = r[1]; if (!i.cust_addr) i.cust_addr = r[2]; } });
+      const byPea = custLookup_(lack.map(i => i.pea_no), []).pea;
+      lack.forEach(i => { const r = byPea[custKey_(i.pea_no)]; if (r) custFill_(i, r); });
     } catch (e) {}
   }
   x.items = sortItemsByArea_(x.items || []);
@@ -1169,15 +1170,31 @@ function areaOf_(addr) {
     moo: +name(/(?:^|[^ก-๙])(?:หมู่ที่|หมู่|ม\.) ?(\d{1,2})(?!\d)/) || 0
   };
 }
-/** 2026-12-22.8: เรียงใบสั่งย่อยให้พื้นที่เดียวกันอยู่ติดกัน: ตำบล → หมู่ (ไม่ระบุหมู่อยู่ท้ายตำบล, ไม่ทราบตำบลอยู่ท้ายสุด)
-    พื้นที่เดียวกันคงลำดับเดิม ; เรียงตอนแสดงผล ไม่แก้ลำดับในชีต จึงมีผลกับใบที่เปิดไว้แล้วด้วย */
+/** 2026-12-22.9: เรียงใบสั่งย่อยตามเส้นทางจดหน่วย (MRU เช่น ALPG0232 = สาย 232)
+    - ตำบลเดียวกันอยู่ติดกัน เรียงสายน้อยไปมาก (สายเดียวกัน: หมู่ แล้วลำดับเดิม ; ไม่มีสายอยู่ท้ายตำบล)
+    - ลำดับตำบล: เริ่มตำบลที่มีสายน้อยที่สุด ต่อไปเลือกตำบลที่สายน้อยสุดใกล้กับสายมากสุดของตำบลก่อนหน้าที่สุด
+    - ตำบลที่ไม่มีสายเลยอยู่ถัดไป (ก-ฮ) และรายที่ไม่ทราบตำบลอยู่ท้ายสุด
+    เรียงตอนแสดงผล ไม่แก้ลำดับในชีต จึงมีผลกับใบที่เปิดไว้แล้วด้วย */
 function sortItemsByArea_(items) {
-  const L = items.map((i, k) => Object.assign(areaOf_(i.cust_addr), { i: i, k: k }));
+  const NONE = Infinity, line = v => { const m = String(v || '').match(/(\d+)\D*$/); return m ? +m[1] : NONE; };
+  const L = items.map((i, k) => Object.assign(areaOf_(i.cust_addr), { i: i, k: k, ln: line(i.cust_mru) }));
   // ที่อยู่ที่ถูกตัดท้ายจนไม่มีอำเภอ: ใช้อำเภอของรายอื่นที่ตำบลเดียวกัน ไม่ให้แยกกลุ่ม
   const ap = {}; L.forEach(x => { if (x.ap && !ap[x.tb]) ap[x.tb] = x.ap; });
-  L.forEach(x => { if (!x.ap) x.ap = ap[x.tb] || ''; });
-  const cmp = (a, b) => a === b ? 0 : !a ? 1 : !b ? -1 : typeof a === 'number' ? a - b : a.localeCompare(b, 'th');
-  return L.sort((a, b) => cmp(a.tb, b.tb) || cmp(a.ap, b.ap) || cmp(a.moo, b.moo) || a.k - b.k).map(x => x.i);
+  const groups = {}, unknown = [];
+  L.forEach(x => { if (!x.tb) return unknown.push(x); const key = x.tb + '|' + (x.ap || ap[x.tb] || ''); (groups[key] = groups[key] || { key: key, list: [] }).list.push(x); });
+  const num = (a, b) => a === b ? 0 : a - b;   // Infinity − Infinity = NaN
+  const inArea = (a, b) => num(a.ln, b.ln) || num(a.moo || NONE, b.moo || NONE) || a.k - b.k;
+  const all = Object.keys(groups).map(k => groups[k]);
+  all.forEach(g => { g.list.sort(inArea); const ls = g.list.map(x => x.ln).filter(n => n !== NONE); g.min = ls.length ? ls[0] : NONE; g.max = ls.length ? ls[ls.length - 1] : NONE; });
+  const byName = (a, b) => a.key.localeCompare(b.key, 'th');
+  const left = all.filter(g => g.min !== NONE).sort((a, b) => a.min - b.min || byName(a, b)), route = [];
+  while (left.length) {
+    const last = route[route.length - 1]; let n = 0;
+    if (last) left.forEach((g, k) => { if (Math.abs(g.min - last.max) < Math.abs(left[n].min - last.max)) n = k; });
+    route.push(left.splice(n, 1)[0]);
+  }
+  const out = route.concat(all.filter(g => g.min === NONE).sort(byName)).map(g => g.list);
+  return [].concat.apply([], out.concat([unknown.sort(inArea)])).map(x => x.i);
 }
 /** รายการใบสั่งงานตามมุมมอง: mine | approve | review | all */
 function listOrders_(user, p) {
@@ -1463,14 +1480,21 @@ function itemCustMap_(list) {
   });
   return m;
 }
+/** เติมช่องที่ว่างของใบสั่งย่อยจากฐานข้อมูลผู้ใช้ไฟ r = [ca, name, addr, pea, mru] ; สายใช้เฉพาะเมื่อเป็นผู้ใช้ไฟรายเดียวกัน (CA ตรงกัน) */
+function custFill_(i, r) {
+  const has = f => !!String(i[f] || '').trim(), hadCa = has('cust_ca');
+  if (!hadCa) { i.cust_ca = r[0]; if (!has('cust_name')) i.cust_name = r[1]; if (!has('cust_addr')) i.cust_addr = r[2]; }
+  if (!has('cust_mru') && r[4] && custKey_(i.cust_ca) === custKey_(r[0])) i.cust_mru = r[4];
+  return i;
+}
 function itemCust_(pea, map) {
   const k = custKey_(pea);
   const own = map && map[k] && (map[k].cust_ca || map[k].cust_name) ? Object.assign({}, map[k]) : null;
   // 2026-12-21.4: ไม่มี CA (เช่น นำเข้าจากไฟล์ใบงานตรวจสอบมิเตอร์) → ค้น CA จากไฟล์ข้อมูลผู้ใช้ไฟฟ้าตามหมายเลข PEA
-  if (own && own.cust_ca) return own;
+  if (own && own.cust_ca && own.cust_mru) return own;
   try {
     const r = custLookup_([k], []).pea[k];
-    if (r) return own ? Object.assign(own, { cust_ca: r[0], cust_name: own.cust_name || r[1], cust_addr: own.cust_addr || r[2] }) : { cust_ca: r[0], cust_name: r[1], cust_addr: r[2] };
+    if (r) return custFill_(own || { cust_ca: '', cust_name: '', cust_addr: '' }, r);
   } catch (e) {}
   return own || { cust_ca: '', cust_name: '', cust_addr: '' };
 }
