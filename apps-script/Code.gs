@@ -150,7 +150,10 @@ function parseMeas_(o, p, required) {
     ph.push(y); }
   const elec = isElecAmp_(raw.amp);
   const m = { mtype: mtype, reading: num(raw.reading), phases: ph, k: num(raw.k), revs: elec ? '' : num(raw.revs), sec: elec ? '' : num(raw.sec) };
-  if (p3 || elec) { m.c093 = num(raw.c093); m.ccode = String(raw.ccode) === '097' ? '097' : '093'; }   // c093 = kW ที่อ่านจากรหัส ccode
+  // มิเตอร์ไม่หมุน (2026-12-24.2, กติกาของ prad): ไม่ต้องจับรอบ kW จากการจับรอบ = 0 และ %Error = -100 ; kW จากการวัดคำนวณตามปกติ
+  const stop = !elec && (raw.stop === true || raw.stop === '1');
+  if (stop) { m.stop = true; m.revs = 0; m.sec = ''; }
+  if (p3 || elec) { m.c093 = stop ? '' : num(raw.c093); m.ccode = String(raw.ccode) === '097' ? '097' : '093'; }   // c093 = kW ที่อ่านจากรหัส ccode
   if (w3) m.w3 = true;
   // ข้อมูลเพิ่มเติมสำหรับแบบฟอร์มการตรวจสอบมิเตอร์ (ไม่บังคับ): ผลิตภัณฑ์/แบบ/พิกัด, ตราตะกั่ว 2 จุด, Lag/Lead, ตราตะกั่วที่ตีใหม่
   const txt = k => String(raw[k] == null ? '' : raw[k]).replace(/\s+/g, ' ').trim().slice(0, 60);
@@ -162,7 +165,7 @@ function parseMeas_(o, p, required) {
     const miss = [];
     if (m.reading === '') miss.push('หน่วยปัจจุบัน');
     ph.forEach((x, i) => { const t = n > 1 ? ' เฟส ' + 'ABC'[i] : ''; if (x.v === '') miss.push('แรงดัน' + t); if (x.i === '') miss.push('กระแส' + t); if (x.pf === '') miss.push('PF' + t); });
-    if (elec) { if (m.c093 === '') miss.push('kW ที่ Code 093 หรือ 097'); } else { if (m.k === '') miss.push('ค่าคงที่การหมุน'); if (m.revs === '') miss.push('จำนวนรอบ'); if (m.sec === '') miss.push('ระยะเวลาที่จับได้'); }
+    if (elec) { if (m.c093 === '') miss.push('kW ที่ Code 093 หรือ 097'); } else { if (m.k === '') miss.push('ค่าคงที่การหมุน'); if (m.revs === '') miss.push('จำนวนรอบ'); if (m.sec === '' && !stop) miss.push('ระยะเวลาที่จับได้'); }
     if (miss.length) throw new Error('กรุณากรอกค่าการตรวจสอบมิเตอร์: ' + miss.join(', '));
   }
   m.kw = m.k > 0 && m.sec > 0 && m.revs !== '' ? Math.round(m.revs / m.k / (m.sec / 3600) * 1000) / 1000 : '';
@@ -186,6 +189,7 @@ function parseMeas_(o, p, required) {
     m.mkw = mk === '' ? '' : Math.round(mk * 1000) / 1000;
     m.err = mk !== '' && cw ? Math.round((mk / cw - 1) * 10000) / 100 : '';
   }
+  if (stop) { m.kw = 0; m.ksrc = 'STOP'; m.err = -100; if (p3) m.mkw = 0; }
   const any = !!raw.mtype || (elec && m.c093 !== '') || (p3 && (m.c093 !== '' || ph.some(x => x.clip !== ''))) || METER_FORM_TEXT.some(k => m[k]) || m.seal1st || m.seal2st || m.lag || m.reading !== '' || m.k !== '' || m.revs !== '' || m.sec !== '' || ph.some(x => x.v !== '' || x.i !== '' || x.pf !== '');
   return any ? m : null;
 }
@@ -237,6 +241,7 @@ function setup() {
     ['PUBLIC_URL', '', 'URL หน้าเว็บ (เว้นว่าง = URL /exec ของสคริปต์นี้)'],
     ['FRONTEND_URL', '', 'URL หน้าเว็บบน GitHub Pages (ถ้าตั้ง ลิงก์ /exec จะพาไปหน้านี้)'],
     ['PEA_OFFICE', 'กฟจ.ลำปาง', 'ชื่อการไฟฟ้าที่พิมพ์ในแบบฟอร์มการตรวจสอบมิเตอร์'],
+    ['GOOGLE_MAPS_KEY', '', 'คีย์ Google Maps JavaScript API สำหรับแผนที่ท้ายใบสั่งงาน (เว้นว่าง = ใช้แผนที่ OpenStreetMap)'],
     ['METER_SWAP_CATS', SWAP_CATS_DEFAULT, 'หมวดงานที่ใบสั่งย่อยมิเตอร์ใช้หน้าบันทึกผลแบบสับเปลี่ยนมิเตอร์ (คั่นด้วย , และจัดรูปแบบช่องเป็นข้อความ)'],
     ['SWAP_PHOTO4', '', 'ชื่อรูปที่ 4 ของงานสับเปลี่ยนมิเตอร์ (ตั้งชื่อแล้ว = บังคับถ่าย, เว้นว่าง = ไม่บังคับ)'],
     ['INV_SHEET_ID', INV_SHEET_DEFAULT, 'ไฟล์ฐานข้อมูลเบิกจ่ายพัสดุ ผมต. (เมนูระบบเบิกจ่ายพัสดุ + คำร้องงานจ้างเหมา ใช้ไฟล์นี้เป็นฐานข้อมูล)'],
@@ -634,19 +639,21 @@ function staffOf_(user) {
 function isApprover_(u) { return u.role === ROLE.HEAD || u.role === ROLE.APPROVER; }
 function needApprover_(u) { if (!isApprover_(u)) throw new Error('เฉพาะผู้มีสิทธิ์อนุมัติงาน'); }
 /** ระดับการเข้าถึงเมนู (prad กำหนดใหม่ 2026-12-21.1)
- *  ALL  = ผู้มีสิทธิ์อนุมัติ / หผ.มต. และพนักงานสังกัด ผมต. ดูได้ทุกเมนู (งานอนุมัติ/กำหนดสิทธิ์ยังเฉพาะผู้อนุมัติ)
+ *  ALL  = ผู้มีสิทธิ์อนุมัติ / หผ.มต. และพนักงานสังกัด ผมต. / ผบร. (ผบร. เพิ่ม 2026-12-24.2) ดูได้ทุกเมนู (งานอนุมัติ/กำหนดสิทธิ์ยังเฉพาะผู้อนุมัติ)
  *  PBS  = พนักงานสังกัด ผบส. ข้อมูลผู้บริหาร + คำร้องติดตั้งและการจ่ายงานติดตั้ง/รื้อถอน (ดูสถานะการจ่ายงานได้ แก้ไม่ได้)
  *  DASH = ผจก. รจก. และสังกัดอื่นทั้งหมด ดูได้เฉพาะ Dashboard ข้อมูลผู้บริหาร */
-const TR_AFFIL = 'ผมต.', PBS_AFFIL = 'ผบส.';
+const PMT_AFFILS = ['ผมต.', 'ผบร.'], PBS_AFFIL = 'ผบส.';
 const ACCESS = { ALL: 'ALL', PBS: 'PBS', DASH: 'DASH' };
 const affilKey_ = a => String(a || '').replace(/[\s.]/g, '');
+/** สังกัดที่ใช้งานได้เท่าเจ้าหน้าที่ ผมต. */
+const pmtAffil_ = a => PMT_AFFILS.some(x => affilKey_(x) === affilKey_(a));
 /** Config WORKORDER_USERS: รหัสพนักงาน/Username ของผู้ปฏิบัติงานที่ไม่ใช่ผู้อนุมัติ แต่ยังต้องใช้เมนูใบสั่งงาน (คั่นด้วย , หรือเว้นวรรค) */
 function workOrderUser_(u) {
   const l = String(config_().WORKORDER_USERS || '').split(/[\s,;]+/).map(regKey_).filter(Boolean);
   return l.length > 0 && (l.indexOf(regKey_(u.id)) >= 0 || l.indexOf(regKey_(u.username)) >= 0);
 }
 function accessOf_(u) {
-  if (isApprover_(u) || workOrderUser_(u) || affilKey_(u.affil) === affilKey_(TR_AFFIL)) return ACCESS.ALL;
+  if (isApprover_(u) || workOrderUser_(u) || pmtAffil_(u.affil)) return ACCESS.ALL;
   return affilKey_(u.affil) === affilKey_(PBS_AFFIL) ? ACCESS.PBS : ACCESS.DASH;
 }
 const ACCESS_COMMON = ['bootstrap', 'counts', 'sync', 'myAccount', 'requestEmailVerify', 'confirmEmail', 'logout'];
@@ -659,7 +666,7 @@ function needAction_(u, action) {
   if (ACCESS_DASH.indexOf(action) < 0)
     throw new Error(a === ACCESS.PBS ? 'พนักงานสังกัด ผบส. ใช้ได้เฉพาะข้อมูลผู้บริหาร และคำร้องติดตั้ง/การจ่ายงานติดตั้ง-รื้อถอน' : 'บัญชีนี้ดูได้เฉพาะ Dashboard ข้อมูลผู้บริหาร');
 }
-function needTrEdit_(u) { if (accessOf_(u) !== ACCESS.ALL) throw new Error('เฉพาะพนักงานสังกัด ผมต. หรือผู้อนุมัติ จึงบันทึก/แก้ไขข้อมูลการวัดโหลดได้'); }
+function needTrEdit_(u) { if (accessOf_(u) !== ACCESS.ALL) throw new Error('เฉพาะพนักงานสังกัด ผมต./ผบร. หรือผู้อนุมัติ จึงบันทึก/แก้ไขข้อมูลการวัดโหลดได้'); }
 function needHead_(u) { if (u.role !== ROLE.HEAD) throw new Error('เฉพาะ หผ.มต.'); }
 function getSession_(token) {
   if (!token) return null;
@@ -1007,7 +1014,7 @@ function confirmEmail_(user, p) {
 }
 
 // ===================== ข้อมูลเริ่มต้นของหน้าเว็บ =====================
-const APP_VERSION = '2026-12-23.1';
+const APP_VERSION = '2026-12-24.2';
 function bootstrap_(user) {
   const staff = table_('Staff').rows.filter(s => String(s.active).toUpperCase() !== 'FALSE').map(strip_);
   const vehicles = table_('Vehicles').rows.filter(v => String(v.active).toUpperCase() !== 'FALSE').map(strip_);
@@ -1019,7 +1026,7 @@ function bootstrap_(user) {
     wesafeKinds: WESAFE_KINDS, meterTypes: METER_TYPES, inspectCats: INSPECT_CATS, inspect: INSPECT, damageCauses: DAMAGE_CAUSES, meterBrands: METER_BRANDS, meterAmps: METER_AMPS,
     swapCats: swapCats_(), swapPhotoCats: SWAP_PHOTO_CATS, swapKinds: swapKinds_(), readCodes: READ_CODES, readErr: READ_ERR, readWarn: READ_WARN,
     statusLabel: ST_LABEL, counts: menuCounts_(user), today: todayStr_(), version: APP_VERSION,
-    peaOffice: config_().PEA_OFFICE || 'กฟจ.ลำปาง',
+    peaOffice: config_().PEA_OFFICE || 'กฟจ.ลำปาง', mapsKey: String(config_().GOOGLE_MAPS_KEY || '').trim(),
     crTypes: CR_TYPES, crOther: CR_OTHER, crStatus: CR_ST_LABEL, pmt: isPmt_(user), invRole: invRoleOf_(user),
     execUrl: (() => { try { return ScriptApp.getService().getUrl(); } catch (e) { return ''; } })()
   };
@@ -3059,8 +3066,8 @@ const INV_SHEET_DEFAULT = '1INk1Zz8_Ddn7FjbwZtdoS60DVDa47f4jlhC1M0_DEps';   // �
 const CR_ACTIONS_ALL = ['crList', 'crGet', 'crSave', 'crCancel'];   // ทุกสังกัดใช้ได้ (สิทธิ์ละเอียดตรวจในแต่ละฟังก์ชัน)
 
 /** เจ้าหน้าที่ ผมต. (สังกัด ผมต. ในชีต Register) หรือผู้มีอำนาจอนุมัติ */
-function isPmt_(u) { return isApprover_(u) || affilKey_(u.affil) === affilKey_(TR_AFFIL); }
-function needPmt_(u) { if (!isPmt_(u)) throw new Error('เฉพาะเจ้าหน้าที่ ผมต. และผู้มีอำนาจอนุมัติ'); }
+function isPmt_(u) { return isApprover_(u) || pmtAffil_(u.affil); }
+function needPmt_(u) { if (!isPmt_(u)) throw new Error('เฉพาะเจ้าหน้าที่ ผมต./ผบร. และผู้มีอำนาจอนุมัติ'); }
 
 // ---------- ระบบเบิกจ่ายพัสดุ (Inventory.gs) ----------
 function invId_() { const v = config_().INV_SHEET_ID; return v === undefined ? INV_SHEET_DEFAULT : String(v || '').trim(); }
