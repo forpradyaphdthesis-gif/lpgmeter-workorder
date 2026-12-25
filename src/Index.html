@@ -184,7 +184,7 @@ window.addEventListener('error', function (e) {
 const START_PAGE = (function () {   /* GitHub Pages อ่านจาก ?page=register (Apps Script ดูท้ายไฟล์) */
   try { return new URLSearchParams(location.search).get('page') || ''; } catch (e) { return ''; }
 })();
-const APP_VERSION = '2026-12-24.2';
+const APP_VERSION = '2026-12-25.2';
 try { document.getElementById('verTxt').textContent = 'เวอร์ชัน ' + APP_VERSION; } catch (e) {}   // เลขบนหน้า login มาจากตัวแปรนี้เสมอ (กันลืมแก้ในสองที่)
 // Apps Script ตัดข้อความระหว่างเครื่องหมายคอมเมนต์ออกจากสคริปต์ จึงห้ามมีสแลชตามด้วยดอกจันในสตริง (เช่น image/ดอกจัน) ต้องต่อสตริงแบบนี้แทน
 const IMG_ACCEPT = 'image/' + '*';
@@ -859,7 +859,7 @@ function viewOrderForm(arg) {
           <div><label class="lb">หมายเลขมิเตอร์ (PEA No.) สแกนหรือพิมพ์</label><div class="flex gap-2"><textarea id="cPea" class="inp font-mono flex-1 min-w-0 resize-y" rows="1" autocomplete="off">${val('cust_pea')}</textarea><button type="button" class="btn btn-o shrink-0" id="cScan">📷 สแกน</button></div></div>
         </div>
         <div class="flex flex-wrap items-center gap-2 mt-2"><button type="button" class="btn btn-p btn-s" id="cFind">🔍 ดึงข้อมูลผู้ใช้ไฟ</button>
-          <label class="btn btn-o btn-s cursor-pointer" title="ไฟล์ WorklistCheckMeter_….xls ที่ดาวน์โหลดจากระบบใบงานตรวจสอบมิเตอร์รายย่อย">📂 นำเข้าไฟล์ใบงานตรวจสอบมิเตอร์<input type="file" id="cWl" class="hidden" accept=".xls,.xlsx,.htm,.html,application/vnd.ms-excel"></label>
+          <label class="btn btn-o btn-s cursor-pointer" title="รองรับ 2 รูปแบบ: ไฟล์ WorklistCheckMeter_….xls (ใบงานตรวจสอบมิเตอร์รายย่อย) และรายงานมิเตอร์รหัสผิดปกติ PTC_REP06 (XtraReport….xlsx) เฉพาะ กฟจ.ลำปาง">📂 นำเข้าไฟล์ใบงานตรวจสอบมิเตอร์ (เลือกได้หลายไฟล์)<input type="file" id="cWl" multiple class="hidden" accept=".xls,.xlsx,.htm,.html,application/vnd.ms-excel"></label>
           <span class="text-xs" id="cMsg"></span></div>
         <div id="cPick" class="mt-2 space-y-1"></div>
         <div id="cInfo" class="mt-3"></div>
@@ -922,7 +922,7 @@ function viewOrderForm(arg) {
   const paintCust = () => {
     const ca = $('#cCa').value.trim(), pea = $('#cPea').value.trim(), box = $('#cInfo');
     if (cust.multi) {   // หลายราย: ตารางผู้ใช้ไฟ = ใบสั่งย่อยที่จะเปิดให้
-      const L = cust.multi, ok = L.filter(x => x.pea), wl = L.some(x => x.rec && x.rec.req);
+      const L = cust.multi, ok = L.filter(x => x.pea), wl = L.some(x => x.rec && (x.rec.req || x.rec.rnote));
       box.innerHTML = `<div class="bg-white border border-[#d9c8ea] rounded-lg p-2"><div class="text-xs font-semibold text-[#5b2c83] mb-1">ผู้ใช้ไฟฟ้า ${ok.length} ราย → เปิดใบสั่งย่อย ${ok.length} รายการในใบสั่งนี้${wl ? ' (จากไฟล์ใบงานตรวจสอบมิเตอร์)' : ''}</div>
         <div class="overflow-x-auto max-h-[60vh]"><table class="tbl text-sm" id="cMulti"><thead><tr><th>#</th>${wl ? '<th>เลขที่ใบงาน / MRU</th>' : ''}<th>หมายเลขผู้ใช้ไฟ</th><th>ชื่อ</th><th>ที่อยู่</th><th>หมายเลข PEA</th>${wl ? '<th>พิกัด</th>' : ''}</tr></thead><tbody>
         ${L.map((x, k) => { const mi = f => `<input class="inp !py-1 text-sm ${f === 'pea' ? 'font-mono' : ''}" data-mi="${k}" data-mf="${f}" value="${esc(x.man[f] || '')}" placeholder="${{ name: 'ชื่อ (ถ้าทราบ)', addr: 'ที่อยู่ (ถ้าทราบ)', pea: 'PEA (ถ้าทราบ)' }[f]}">`;
@@ -990,23 +990,33 @@ function viewOrderForm(arg) {
   });
   $('#cFind').onclick = () => { cust.last = null; findCust(); };
   /* นำเข้าไฟล์ใบงานตรวจสอบมิเตอร์รายย่อย (WorklistCheckMeter_….xls) ไฟล์เดียว → เลือกรายการ → ใบสั่งย่อยพร้อมชื่อ ที่อยู่ พิกัด */
+  /* 2026-12-25.1: เลือกได้หลายไฟล์พร้อมกัน (คละ 2 รูปแบบได้) หรือกดเพิ่มไฟล์ทีละครั้ง ทุกไฟล์รวมเป็นใบสั่งย่อยในใบสั่งงานใบเดียวกัน
+     รายการที่มีอยู่แล้วในฟอร์ม (กรอกเอง หรือใบสั่งย่อยเดิมของใบที่แก้ไข) คงไว้ */
+  const wlAuto = {};   // ชื่องาน/รายละเอียดที่ระบบเติมให้: ปรับจำนวนเมื่อเพิ่มไฟล์ แต่ไม่ทับข้อความที่ผู้ใช้พิมพ์เอง
   $('#cWl').onchange = e => {
-    const f = e.target.files[0]; e.target.value = ''; if (!f) return;
-    const msg = $('#cMsg'); msg.innerHTML = '<span class="text-zinc-500">กำลังอ่านไฟล์ ' + esc(f.name) + '…</span>';
-    readWorklist(f).then(rows => worklistPick(rows, f.name, o ? o.wo_no : '')).then(sel => {
-      msg.innerHTML = '';
+    const fs = [...e.target.files]; e.target.value = ''; if (!fs.length) return;
+    const msg = $('#cMsg'), prev = (cust.multi && cust.multi.wl) || null; msg.innerHTML = '<span class="text-zinc-500">กำลังอ่านไฟล์ ' + esc(fs.map(f => f.name).join(', ')) + '…</span>';
+    readWorklists(fs, prev).then(rows => worklistPick(rows, rows.files.join(', '), o ? o.wo_no : '').then(sel => {
+      msg.innerHTML = rows.errs.length ? `<span class="text-red-700">${rows.errs.map(esc).join('<br>')}</span>` : '';
       if (!sel || !sel.length) return;
-      cust.multi = sel.map(r => ({ key: r.pea, kind: 'pea', pea: r.pea, rec: { ca: r.ca, name: r.name, addr: r.addr, pea: r.pea, lat: r.lat, lng: r.lng, mru: r.mru, req: r.req, jdate: r.date, rnote: r.note } }));
-      cust.looked = true; cust.rec = null; $('#cPick').innerHTML = '';
-      $('#cCa').value = sel.map(r => r.ca).filter(Boolean).join(' '); $('#cPea').value = sel.map(r => r.pea).join(' ');
+      const inWl = {}, inSel = {}; (prev || []).forEach(r => { inWl[ckey(r.pea)] = 1; }); sel.forEach(r => { inSel[ckey(r.pea)] = 1; });
+      const own = {}; if (o) (o.items || []).forEach(i => { own[ckey(i.pea_no)] = 1; });
+      const cur = cust.multi || (o && (o.items || []).length ? o.items.map(i => ({ key: i.pea_no, kind: 'pea', pea: i.pea_no, rec: { ca: i.cust_ca || '', name: i.cust_name || '', addr: i.cust_addr || '', pea: i.pea_no, lat: i.cust_lat, lng: i.cust_lng, mru: i.cust_mru, req: i.req_no, jdate: i.req_date, rnote: i.req_note } })) : []);
+      const keep = cur.filter(x => { const k = ckey(x.pea); return k && !inSel[k] && (!inWl[k] || own[k]); });
+      cust.multi = keep.concat(sel.map(r => ({ key: r.pea, kind: 'pea', pea: r.pea, rec: { ca: r.ca, name: r.name, addr: r.addr, pea: r.pea, lat: r.lat, lng: r.lng, mru: r.mru, req: r.req, jdate: r.date, rnote: r.note, inote: r.inote || '' } })));
+      cust.multi.wl = rows; cust.looked = true; cust.rec = null; $('#cPick').innerHTML = '';
+      const all = cust.multi;
+      $('#cCa').value = all.map(x => x.rec ? x.rec.ca : x.kind === 'ca' ? x.key : '').filter(Boolean).join(' '); $('#cPea').value = all.map(x => x.pea).filter(x => !peaTmp(x)).join(' ');
       cust.last = $('#cCa').value.trim() + '|' + $('#cPea').value.trim(); growTa($('#cCa')); growTa($('#cPea'));
-      $('#oItType').value = 'METER'; $('#oPea').value = sel.map(r => r.pea).join('\n'); $('#oQty').value = sel.length;
-      if (!$('#oTitle').value.trim()) $('#oTitle').value = 'ตรวจสอบมิเตอร์ตามใบงาน ' + sel.length + ' ราย';
+      $('#oItType').value = 'METER'; $('#oPea').value = all.map(x => x.pea).join('\n'); $('#oQty').value = all.length;
+      const nRep = sel.filter(r => r.rep).length, mix = nRep && nRep < sel.length;
+      const auto = (id, v) => { const x = $(id), t = x.value.trim(); if (!t || t === wlAuto[id]) { x.value = v; wlAuto[id] = v.trim(); } };
+      auto('#oTitle', (mix ? 'ตรวจสอบมิเตอร์ตามใบงานและรายงานรหัสผิดปกติ ' : nRep ? 'ตรวจสอบมิเตอร์รหัสผิดปกติ ' : 'ตรวจสอบมิเตอร์ตามใบงาน ') + all.length + ' ราย');
       if (!$('#oCat').value && b.categories.some(c => c.code === '4.5')) { $('#oCat').value = '4.5'; togOther(); }
-      if (!$('#oJob').value.trim()) $('#oJob').value = 'ตรวจสอบมิเตอร์ตามใบงานตรวจสอบมิเตอร์รายย่อย (ไฟล์ ' + f.name + ')';
+      auto('#oJob', (mix ? 'ตรวจสอบมิเตอร์ตามใบงานตรวจสอบมิเตอร์รายย่อย และรายงานมิเตอร์รหัสผิดปกติ PTC_REP06' : nRep ? 'ตรวจสอบมิเตอร์ตามรายงานมิเตอร์รหัสผิดปกติ PTC_REP06' : 'ตรวจสอบมิเตอร์ตามใบงานตรวจสอบมิเตอร์รายย่อย') + ' (ไฟล์ ' + rows.files.join(', ') + ')');
       togIt(); peaCnt(); paintCust();
-      msg.innerHTML = `<span class="text-green-700">✓ นำเข้า ${sel.length} รายการจากไฟล์ ${esc(f.name)} · เปิดใบสั่งย่อยให้ด้านล่างแล้ว</span>`;
-    }).catch(x => { msg.innerHTML = `<span class="text-red-700">${esc(x.message || x)}</span>`; });
+      msg.innerHTML = `<span class="text-green-700">✓ นำเข้า ${sel.length} รายการจาก ${rows.files.length} ไฟล์ (${esc(rows.files.join(', '))})${keep.length ? ` · รวมกับรายการเดิม ${keep.length} รายการ` : ''} · เปิดใบสั่งย่อยให้ด้านล่างแล้ว กดเพิ่มไฟล์อื่นต่อได้</span>` + (msg.innerHTML ? '<br>' + msg.innerHTML : '');
+    })).catch(x => { msg.innerHTML = `<span class="text-red-700">${esc(x.message || x)}</span>`; });
   };
   $('#cScan').onclick = () => scanBarcode().then(code => { if (code) { $('#cPea').value = peaNo(code); findCust(); } });
   custLoad().catch(() => {});   // เตรียมข้อมูลผู้ใช้ไฟไว้ล่วงหน้า
@@ -1073,7 +1083,7 @@ function viewOrderForm(arg) {
       wo_no: o ? o.wo_no : '', title: $('#oTitle').value, detail: o && !o.cust_ca && !o.cust_pea ? o.detail : '',
       ...(cust.multi ? { multi: true, cust_ca: cust.multi.filter(x => x.pea && (x.rec ? x.rec.ca : x.kind === 'ca')).map(x => x.rec ? x.rec.ca : x.key).join(', '), cust_pea: cust.multi.filter(x => x.pea).map(x => x.pea).join(', '),
           cust_name: 'ผู้ใช้ไฟ ' + cust.multi.filter(x => x.pea).length + ' ราย (ดูในใบสั่งย่อย)', cust_addr: '',
-          items_cust: cust.multi.filter(x => x.pea && (x.rec || x.man)).map(x => x.rec ? x : Object.assign({}, x, { rec: { ca: x.kind === 'ca' ? x.key : '', name: x.man.name.trim(), addr: x.man.addr.trim() } })).map(x => ({ pea: x.pea, ca: x.rec.ca, name: x.rec.name, addr: x.rec.addr, lat: x.rec.lat || '', lng: x.rec.lng || '', mru: x.rec.mru || '', req: x.rec.req || '', jdate: x.rec.jdate || '', rnote: x.rec.rnote || '' })) }
+          items_cust: cust.multi.filter(x => x.pea && (x.rec || x.man)).map(x => x.rec ? x : Object.assign({}, x, { rec: { ca: x.kind === 'ca' ? x.key : '', name: x.man.name.trim(), addr: x.man.addr.trim() } })).map(x => ({ pea: x.pea, ca: x.rec.ca, name: x.rec.name, addr: x.rec.addr, lat: x.rec.lat || '', lng: x.rec.lng || '', mru: x.rec.mru || '', req: x.rec.req || '', jdate: x.rec.jdate || '', rnote: x.rec.rnote || '', inote: x.rec.inote || '' })) }
         : { cust_ca: $('#cCa').value.trim(), cust_pea: $('#cPea').value.trim(), cust_name: custName(), cust_addr: custAddr() }),
       meter_type: cust.mt, sug_category: $('#oCat').value, category_other: $('#oOther').value, job_detail: $('#oJob').value, note: $('#oNote').value,
       start_at: $('#oStart').value.replace('T', ' '), end_at: o && o.end_at ? o.end_at : '', due_req: dueOut($('#oDue').value),
@@ -1239,13 +1249,107 @@ function wlAoa(buf) {
     const doc = new DOMParser().parseFromString(html, 'text/html');
     return Promise.resolve([...doc.querySelectorAll('tr')].map(tr => [...tr.children].map(td => td.textContent)));
   }
-  return loadScript(XLSX_URL).then(() => { const wb = XLSX.read(buf, { type: 'array' }); return XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], { header: 1, raw: false, defval: '' }); });
+  return loadScript(XLSX_URL).then(() => {
+    const wb = XLSX.read(buf, { type: 'array', bookFiles: true }), ws = wb.Sheets[wb.SheetNames[0]];
+    const aoa = XLSX.utils.sheet_to_json(ws, { header: 1, raw: false, defval: '', blankrows: true });
+    if (!isRep06(aoa)) return aoa;
+    const o = XLSX.utils.decode_range(ws['!ref'] || 'A1').s;
+    // ช่องข้อความใช้ค่าจริงในเซลล์ ไม่ใช้ข้อความตามรูปแบบแสดงผล (เช่น รูปแบบ "แผนที่สังเขป  @" เติมคำนำหน้าพิกัด)
+    aoa.forEach((row, r) => row.forEach((v, c) => { const x = v && ws[XLSX.utils.encode_cell({ r: r + o.r, c: c + o.c })]; if (x && x.t === 's') row[c] = x.v; }));
+    return Promise.resolve().then(() => rep06Ticks(wb)).catch(() => []).then(t => { aoa.ticks = t.map(x => ({ r: x.r - o.r, c: x.c - o.c })); return aoa; });
+  });
+}
+/* ===================== รายงานมิเตอร์รหัสผิดปกติ (PTC_REP06, ไฟล์ XtraReport….xlsx) 2026-12-25.1 =====================
+   เป็นแบบฟอร์ม 1 หน้าต่อ 1 ราย ไม่มีหัวคอลัมน์ ตำแหน่งแถวแต่ละหน้าไม่เท่ากัน จึงอ่านจากป้ายชื่อช่อง: ค่า = ช่องถัดไปทางขวาในแถวเดียวกัน
+   ถ้าช่องถัดไปเป็นป้ายชื่ออื่น = ไม่มีข้อมูล → เว้นว่าง · นำเข้าเฉพาะรายที่ "การไฟฟ้า" = REP_OFFICE */
+const REP_OFFICE = 'กฟจ.ลำปาง';
+const REP_LABELS = { line: /^สาย-หมายเลข/, pea: /^PEA No\.?$/i, office: /^การไฟฟ้า$/, ca: /^หมายเลขผู้ใช้ไฟ(ฟ้า)?\s*\(CA\)$/, term: /^งวดที่$/, dev: /^เครื่องที่$/, read: /^เลขอ่าน$/, at: /^วันที่พบเหตุ$/,
+  month: /^ประจำเดือน$/, name: /^ชื่อผู้ใช้ไฟ(ฟ้า)?$/, addr: /^ที่อยู่$/, why: /^สาเหตุที่รายงาน$/, other: /^สาเหตุอื่น/ };
+const isRep06 = aoa => aoa.some(r => r.some(v => REP_LABELS.line.test(wlCell(v)))) && aoa.some(r => r.some(v => REP_LABELS.pea.test(wlCell(v))));
+/** ช่องกาเครื่องหมายในรายงานเป็นรูปภาพ 13x13: คืนตำแหน่ง (แถว, คอลัมน์) ของช่องที่ถูกกา */
+function rep06Ticks(wb) {
+  const get = re => { const k = (wb.keys || Object.keys(wb.files || {})).find(x => re.test(x)); return k ? new Uint8Array(wb.files[k].content) : null; };
+  const xml = b => new DOMParser().parseFromString(new TextDecoder('utf-8').decode(b), 'application/xml');
+  const dr = get(/xl\/drawings\/drawing1\.xml$/), rl = get(/xl\/drawings\/_rels\/drawing1\.xml\.rels$/);
+  if (!dr || !rl) return Promise.resolve([]);
+  const tgt = {}; [...xml(rl).getElementsByTagName('*')].filter(e => e.localName === 'Relationship').forEach(e => { tgt[e.getAttribute('Id')] = e.getAttribute('Target').split('/').pop(); });
+  const kid = (e, n) => [...e.getElementsByTagName('*')].find(x => x.localName === n);
+  const pics = [...xml(dr).getElementsByTagName('*')].filter(e => /Anchor$/.test(e.localName)).map(a => {
+    const fr = kid(a, 'from'), bl = kid(a, 'blip'), ext = kid(a, 'ext'); if (!fr || !bl) return null;
+    const id = [...bl.attributes].find(x => x.localName === 'embed');
+    return { r: +kid(fr, 'row').textContent, c: +kid(fr, 'col').textContent, small: !ext || +ext.getAttribute('cx') < 300000, id: id && id.value };
+  }).filter(x => x && x.small && x.id);
+  const ids = [...new Set(pics.map(x => x.id))], on = {};
+  return Promise.all(ids.map(id => {
+    const b = get(new RegExp('xl/media/' + String(tgt[id]).replace(/[.]/g, '\\.') + '$')); if (!b) return null;
+    return createImageBitmap(new Blob([b])).then(im => {
+      const w = im.width, h = im.height; if (w > 40 || h > 40) return;
+      const cv = document.createElement('canvas'); cv.width = w; cv.height = h; const g = cv.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, w, h); g.drawImage(im, 0, 0);
+      const x0 = Math.round(w * .25), y0 = Math.round(h * .25), d = g.getImageData(x0, y0, Math.round(w * .5), Math.round(h * .5)).data;
+      let dark = 0; for (let i = 0; i < d.length; i += 4) if (d[i] + d[i + 1] + d[i + 2] < 300) dark++;
+      on[id] = dark >= 3;                                                      // มีเส้นกากลางช่อง
+    }).catch(() => {});
+  })).then(() => pics.filter(x => on[x.id]));
+}
+/** ที่อยู่ในรายงานถูกตัดที่ 50 ตัวอักษร: ตัดเศษรหัสไปรษณีย์ที่ไม่ครบ 5 หลัก และเติม จ.ลำปาง ที่ขาดท้าย (รายการของ กฟจ.ลำปาง เท่านั้น) */
+function rep06Addr(raw) {
+  const t = wlCell(raw); if (String(raw).length < 50) return t;
+  return t.replace(/(จ\.\s*ลำปาง)\s+\d{1,4}$/, '$1').replace(/(\sอ\.\S+)\s+(จ|จ\.|จ\.ล|จ\.ลำ|จ\.ลำป|จ\.ลำปา)$/, '$1 จ.ลำปาง');
+}
+function rep06Rows(aoa) {
+  const isLabel = v => Object.keys(REP_LABELS).some(k => REP_LABELS[k].test(v)), recs = [];
+  let cur = null;
+  aoa.forEach((row, r) => {
+    if (row.some(v => REP_LABELS.line.test(wlCell(v)))) { cur = { r0: r, ticks: [] }; recs.push(cur); }   // 1 หน้า = 1 ราย
+    if (!cur) return;
+    row.forEach((v, c) => {
+      const t = wlCell(v); if (!t) return;
+      const k = Object.keys(REP_LABELS).find(k => REP_LABELS[k].test(t));
+      if (k) { if (cur[k] !== undefined) return; const n = row.slice(c + 1).find(x => wlCell(x)); cur[k] = n === undefined || isLabel(wlCell(n)) ? '' : k === 'addr' ? rep06Addr(n) : wlCell(n); return; }
+      const ll = t.match(/(?:^|\s)(-?\d{1,2}\.\d+)\s*,\s*(-?\d{1,3}\.\d+)$/);
+      if (ll && +ll[1] && +ll[2] && !cur.lat) { cur.lat = String(+ll[1]); cur.lng = String(+ll[2]); }
+    });
+  });
+  (aoa.ticks || []).forEach(t => {
+    const rec = recs.filter(x => x.r0 < t.r).pop(); if (!rec) return;
+    const lab = (aoa[t.r] || []).slice(t.c, t.c + 6).map(wlCell).find(Boolean); if (lab) rec.ticks.push(lab);
+  });
+  return recs.map(x => {
+    const ca = String(x.ca || '').replace(/\s/g, ''), pea = peaNo(x.pea), d = String(x.at || '').match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})(?:\s+(\d{1,2}:\d{2}))?/);   // วัน/เดือน/ปี (ค.ศ.)
+    const y = d ? (+d[3] > 2400 ? +d[3] - 543 : +d[3]) : 0, date = d && +d[2] <= 12 && +d[1] <= 31 ? y + '-' + d[2].padStart(2, '0') + '-' + d[1].padStart(2, '0') : '';
+    const mru = (String(x.line || '').match(/^([A-Z]{2,6}\d{2,6})\s*-/i) || [])[1] || '';   // เลข 6 หลักหลังขีด = Userno ไม่ใช่ CA จึงไม่ใช้
+    const cause = [...new Set(x.ticks.concat(x.other || []))].join(', ') || x.why || '';
+    const read = /^[\d,.]+$/.test(x.read || '') ? x.read.replace(/,/g, '') : '';
+    const note = cause || read || date ? ['รายงานมิเตอร์รหัสผิดปกติ' + (x.month ? ' ' + x.month : '') + (date ? ' พบเหตุ ' + thDate(date) : ''), 'สาเหตุ: ' + [cause || '-', x.why && x.why !== cause ? x.why : '', read !== '' ? 'เลขอ่านที่รายงาน ' + read : ''].filter(Boolean).join(' · ')].join(' ') : '';
+    return { rep: true, repDate: date, office: x.office || '', req: '', date, mru, fca: /^\d{9,12}$/.test(ca) ? ca : '', ca: '', pea: /^[0-9A-Z-]{4,20}$/i.test(pea) ? pea : '', size: '', name: x.name || '', addr: x.addr || '', group: '', note, inote: [...new Set(x.ticks.concat(x.other || []))].join(', '), cause,   /* inote = สาเหตุที่กา x → ช่องหมายเหตุของใบสั่งย่อย */
+      lat: x.lat || '', lng: x.lng || '' };
+  });
+}
+function readRep06(aoa) {
+  const all = rep06Rows(aoa), off = v => v.replace(/\s/g, ''), mine = all.filter(x => off(x.office) === off(REP_OFFICE)), skip = {};
+  all.filter(x => !mine.includes(x)).forEach(x => { const k = x.office || 'ไม่ระบุการไฟฟ้า'; skip[k] = (skip[k] || 0) + 1; });
+  const skipTxt = Object.keys(skip).map(k => k + ' ' + skip[k] + ' ราย').join(', ');
+  if (!mine.length) throw new Error('ไม่พบรายการของ ' + REP_OFFICE + ' ในไฟล์นี้' + (skipTxt ? ' (พบ ' + skipTxt + ')' : ''));
+  return call('lookupCustomers', { peas: mine.filter(x => x.pea && !x.fca).map(x => x.pea), cas: mine.filter(x => !x.pea && x.fca).map(x => x.fca) }, { silent: true }).catch(() => ({ map: {}, byCa: {} })).then(r => {
+    let none = 0, dup = 0; const seen = {}, out = [];
+    mine.forEach(x => {
+      x.ca = x.fca || (x.pea && r.map[ckey(x.pea)] || {}).ca || '';
+      if (!x.pea && x.fca) { const m = (r.byCa || {})[ckey(x.fca)] || []; x.pea = m.length === 1 && m[0].pea ? peaNo(m[0].pea) : 'CA-' + ckey(x.fca); }   // ไม่มี PEA ในไฟล์: ค้นจาก CA ไม่พบ = "ยังไม่ทราบ"
+      if (!x.pea) { none++; return; }
+      const k = ckey(x.pea); if (seen[k]) { dup++; return; } seen[k] = 1; out.push(x);
+    });
+    if (!out.length) throw new Error('ไม่พบรายการที่มีหมายเลข PEA หรือ CA ในไฟล์');
+    out.rep = true;
+    out.info = `รายงานมิเตอร์รหัสผิดปกติ (PTC_REP06) ทั้งไฟล์ ${all.length} ราย · ${REP_OFFICE} ${mine.length} ราย` + (skipTxt ? ` · ไม่นำเข้า: ${skipTxt}` : '') + (dup ? ` · PEA ซ้ำในไฟล์ ${dup} ราย` : '') + (none ? ` · ไม่มีทั้ง PEA และ CA ${none} ราย` : '');
+    return out;
+  });
 }
 function readWorklist(f) {
   return f.arrayBuffer().then(wlAoa).then(aoa => {
+    if (isRep06(aoa)) return readRep06(aoa);
     aoa = aoa.map(r => r.map(wlCell));
     const hi = aoa.findIndex(r => r.some(v => WL_COLS.pea.test(v)) && r.some(v => WL_COLS.name.test(v)));
-    if (hi < 0) throw new Error('ไม่พบหัวคอลัมน์ของไฟล์ใบงานตรวจสอบมิเตอร์ (ต้องมี PEANO_Meter และ CustomerName) กรุณาใช้ไฟล์ WorklistCheckMeter ที่ดาวน์โหลดจากระบบโดยไม่แก้ไข');
+    if (hi < 0) throw new Error('ไม่พบหัวคอลัมน์ของไฟล์ใบงานตรวจสอบมิเตอร์ (ต้องมี PEANO_Meter และ CustomerName) กรุณาใช้ไฟล์ WorklistCheckMeter หรือรายงานมิเตอร์รหัสผิดปกติ (PTC_REP06) ที่ดาวน์โหลดจากระบบโดยไม่แก้ไข');
     const h = aoa[hi], ix = {};
     Object.keys(WL_COLS).forEach(k => { ix[k] = h.findIndex(v => WL_COLS[k].test(v)); });
     const g = (r, k) => ix[k] < 0 ? '' : String(r[ix[k]] == null ? '' : r[ix[k]]).trim();
@@ -1268,29 +1372,61 @@ function readWorklist(f) {
       () => Promise.all(need.map(x => custFind('', x.pea).then(r => { const m = (r.matches || [])[0]; if (m && m.ca) x.ca = m.ca; }, () => {}))).then(() => out));
   });
 }
+/** อ่านหลายไฟล์แล้วรวมเป็นรายการเดียว: PEA เดียวกัน (หรือ CA เดียวกันเมื่อไม่ทราบ PEA) = 1 รายการ เติมช่องที่ว่างจากอีกไฟล์ และเก็บสาเหตุของทั้งสองไฟล์
+ *  prev = รายการที่นำเข้าไว้แล้วในฟอร์มเดียวกัน (คงเครื่องหมายเลือก/ไม่เลือกเดิม) */
+function readWorklists(files, prev) {
+  const errs = [], names = prev ? prev.files.slice() : [], infos = prev ? prev.infos.slice() : [], out = (prev || []).map(r => Object.assign({}, r, { kept: true }));
+  let both = 0;
+  const add = x => {
+    const k = ckey(x.pea), sameCa = r => r.ca && x.ca && ckey(r.ca) === ckey(x.ca);
+    const m = out.find(r => ckey(r.pea) === k) || out.find(r => (peaTmp(r.pea) || peaTmp(x.pea)) && sameCa(r));
+    if (!m) { out.push(x); return; }
+    if (m.note === x.note && m.req === x.req) return;   // ไฟล์เดิมซ้ำ
+    both++;
+    if (peaTmp(m.pea) && !peaTmp(x.pea)) m.pea = x.pea;
+    if (!m.fca && x.fca) { m.fca = x.fca; m.ca = x.fca; }   // CA ที่ระบุในไฟล์แม่นกว่า CA ที่ค้นจาก PEA
+    ['ca', 'req', 'date', 'mru', 'size', 'name', 'addr', 'group', 'inote', 'repDate'].forEach(f => { if (!m[f] && x[f]) m[f] = x[f]; });
+    if (!m.lat && x.lat) { m.lat = x.lat; m.lng = x.lng; }
+    if (x.note && !String(m.note || '').includes(x.note)) m.note = [m.note, x.note].filter(Boolean).join(' | ');
+    m.cause = [...new Set([m.cause, x.cause].filter(Boolean))].join(', ');
+    if (m.rep !== x.rep) m.src = 'ใบงาน + รหัสผิดปกติ';
+    m.rep = !!(m.rep && x.rep);
+  };
+  return files.reduce((p, f) => p.then(() => readWorklist(f)).then(rows => {
+    if (!names.includes(f.name)) names.push(f.name);
+    infos.push(f.name + ': ' + (rows.info || 'ใบงานตรวจสอบมิเตอร์รายย่อย ' + rows.length + ' ราย'));
+    rows.forEach(x => { x.src = x.rep ? 'รหัสผิดปกติ' : 'ใบงาน'; add(x); });
+  }).catch(e => { errs.push(f.name + ': ' + (e.message || e)); }), Promise.resolve()).then(() => {
+    if (errs.length === files.length) throw new Error(errs.join(' · '));
+    out.files = names; out.infos = [...new Set(infos)]; out.errs = errs; out.both = both;
+    out.rep = out.every(r => r.rep); out.mix = !out.rep && out.some(r => r.rep || r.repDate);
+    return out;
+  });
+}
 /** เลือกรายการที่จะเปิดใบสั่ง: กรองตามวันที่ใบงาน/สาเหตุ ใบงานที่เปิดใบสั่งแล้วไม่ถูกเลือกไว้ */
 function worklistPick(rows, fname, curWo) {
-  return call('worklistCheck', { reqs: rows.map(r => r.req).filter(Boolean), peas: rows.map(r => r.pea) }, { silent: true }).catch(() => ({ reqs: {}, peas: {} })).then(chk => new Promise(done => {
-    rows.forEach(r => { r.had = chk.reqs[String(r.req).toUpperCase()] || null; if (r.had && r.had.wo_no === curWo) r.had = null;   /* หน้าแก้ไขใบนี้เอง */
+  return call('worklistCheck', { reqs: rows.map(r => r.req).filter(Boolean), peas: rows.map(r => r.pea), reps: rows.filter(r => r.repDate).map(r => ({ pea: r.pea, date: r.repDate })) }, { silent: true }).catch(() => ({ reqs: {}, peas: {} })).then(chk => new Promise(done => {
+    rows.forEach(r => { r.had = (r.req && chk.reqs[String(r.req).toUpperCase()]) || (r.repDate && (chk.reps || {})[ckey(r.pea) + '|' + r.repDate]) || null; if (r.had && r.had.wo_no === curWo) r.had = null;   /* หน้าแก้ไขใบนี้เอง */
       if (chk.peas[ckey(r.pea)] && chk.peas[ckey(r.pea)].wo_no === curWo) delete chk.peas[ckey(r.pea)];
-      r.busy = !r.had && chk.peas[ckey(r.pea)] || null; r.on = !r.had && !r.busy; });
+      r.busy = !r.had && chk.peas[ckey(r.pea)] || null; if (!r.kept) r.on = !r.had && !r.busy; });
     const dates = [...new Set(rows.map(r => r.date).filter(Boolean))].sort(), causes = [...new Set(rows.map(r => r.cause || 'อื่น ๆ'))];
     const el = modal(`<h3 class="font-bold text-lg pr-6">นำเข้าใบงานตรวจสอบมิเตอร์</h3>
-      <p class="text-xs text-zinc-500 mb-2">ไฟล์ ${esc(fname)} · ${rows.length} รายการ · เลือกรายการที่จะเปิดเป็นใบสั่งย่อยในใบสั่งงานนี้ (ทีมเดียวกัน) รายการที่เหลือนำเข้าไฟล์เดิมซ้ำเพื่อเปิดใบสั่งงานใบถัดไปได้ ระบบจะข้ามรายการที่เปิดใบสั่งไปแล้วให้</p>
+      <p class="text-xs text-zinc-500 mb-2">${rows.files.length > 1 ? rows.files.length + ' ไฟล์' : 'ไฟล์ ' + esc(fname)} · ${rows.length} รายการ · เลือกรายการที่จะเปิดเป็นใบสั่งย่อยในใบสั่งงานนี้ (ทีมเดียวกัน) รายการที่เหลือนำเข้าไฟล์เดิมซ้ำเพื่อเปิดใบสั่งงานใบถัดไปได้ ระบบจะข้ามรายการที่เปิดใบสั่งไปแล้วให้</p>
+      <div class="text-xs mb-2 rounded bg-sky-50 text-sky-900 px-2 py-1" data-info>${rows.infos.map(x => `<div>${esc(x)}</div>`).join('')}${rows.both ? `<div>พบ PEA เดียวกันในหลายไฟล์ ${rows.both} ราย รวมเป็นใบสั่งย่อยเดียว</div>` : ''}${rows.errs.map(x => `<div class="text-red-700">อ่านไม่ได้ ${esc(x)}</div>`).join('')}</div>
       <div class="flex flex-wrap gap-2 items-end mb-2 text-sm">
-        <label>วันที่ใบงาน<select class="inp !py-1" data-fd><option value="">ทั้งหมด</option>${dates.map(d => `<option value="${d}">${esc(thDate(d))} (${rows.filter(r => r.date === d).length})</option>`).join('')}</select></label>
+        <label>${rows.rep ? 'วันที่พบเหตุ' : rows.mix ? 'วันที่ใบงาน/พบเหตุ' : 'วันที่ใบงาน'}<select class="inp !py-1" data-fd><option value="">ทั้งหมด</option>${dates.map(d => `<option value="${d}">${esc(thDate(d))} (${rows.filter(r => r.date === d).length})</option>`).join('')}</select></label>
         <label>สาเหตุ<select class="inp !py-1" data-fc><option value="">ทั้งหมด</option>${causes.map(c => `<option>${esc(c)}</option>`).join('')}</select></label>
         <input class="inp !py-1 flex-1 min-w-[8rem]" placeholder="ค้นหา ชื่อ / ที่อยู่ / PEA / MRU" data-fq>
         <button class="btn btn-o btn-s" data-all>เลือกทั้งหมดที่แสดง</button><button class="btn btn-o btn-s" data-none>ไม่เลือก</button></div>
-      <div class="overflow-auto max-h-[55vh] border rounded-lg"><table class="tbl text-xs"><thead class="sticky top-0 bg-white"><tr><th></th><th>เลขที่ใบงาน / วันที่ / MRU</th><th>CA (จากข้อมูลผู้ใช้ไฟ)</th><th>PEA มิเตอร์</th><th>ชื่อผู้ใช้ไฟ</th><th>ที่อยู่</th><th>พิกัด</th><th>สาเหตุ</th></tr></thead><tbody data-tb></tbody></table></div>
+      <div class="overflow-auto max-h-[55vh] border rounded-lg"><table class="tbl text-xs"><thead class="sticky top-0 bg-white"><tr><th></th><th>${rows.rep ? 'วันที่พบเหตุ / MRU' : 'เลขที่ใบงาน / วันที่ / MRU'}</th><th>${rows.rep ? 'CA' : 'CA (จากข้อมูลผู้ใช้ไฟ)'}</th><th>PEA มิเตอร์</th><th>ชื่อผู้ใช้ไฟ</th><th>ที่อยู่</th><th>พิกัด</th><th>สาเหตุ</th></tr></thead><tbody data-tb></tbody></table></div>
       <div class="flex flex-wrap items-center gap-2 justify-end mt-3"><span class="text-sm mr-auto" data-cnt></span><button class="btn btn-o" data-no>ยกเลิก</button><button class="btn btn-p" data-ok>เปิดใบสั่งย่อยตามที่เลือก</button></div>`, { wide: true, sticky: true });
     const q = s => el.querySelector(s), shown = () => rows.filter(r => (!q('[data-fd]').value || r.date === q('[data-fd]').value) && (!q('[data-fc]').value || (r.cause || 'อื่น ๆ') === q('[data-fc]').value)
       && (!q('[data-fq]').value.trim() || [r.name, r.addr, r.pea, r.mru, r.req, r.ca].join(' ').toLowerCase().includes(q('[data-fq]').value.trim().toLowerCase())));
     const cnt = () => { const n = rows.filter(r => r.on).length; q('[data-cnt]').innerHTML = `เลือก <b>${n}</b> จาก ${rows.length} รายการ${rows.some(r => r.had) ? ` · เปิดใบสั่งแล้ว ${rows.filter(r => r.had).length}` : ''}`; q('[data-ok]').disabled = !n; };
     const paint = () => {
       q('[data-tb]').innerHTML = shown().map(r => { const k = rows.indexOf(r); return `<tr class="${r.had ? 'bg-zinc-50 text-zinc-400' : r.busy ? 'bg-amber-50' : ''}">
-        <td><input type="checkbox" data-k="${k}" ${r.on ? 'checked' : ''}></td><td class="font-mono whitespace-nowrap">${esc(r.req)}<div class="text-[10px] text-zinc-500 font-sans">${r.date ? esc(thDate(r.date)) : ''} · ${esc(r.mru)}</div>${r.had ? `<div class="text-[10px] text-zinc-500">เปิดแล้ว ${esc(r.had.wo_no)}</div>` : r.busy ? `<div class="text-[10px] text-amber-700">PEA นี้อยู่ใน ${esc(r.busy.wo_no)}</div>` : ''}</td>
-        <td class="font-mono">${esc(r.ca || '-')}</td><td class="font-mono">${esc(r.pea)}</td>
+        <td><input type="checkbox" data-k="${k}" ${r.on ? 'checked' : ''}></td><td class="font-mono whitespace-nowrap">${esc(r.req)}<div class="text-[10px] text-zinc-500 font-sans">${r.date ? esc(thDate(r.date)) : ''} · ${esc(r.mru)}</div>${rows.mix ? `<span class="pill bg-zinc-100 text-zinc-600 font-sans">${esc(r.src)}</span>` : ''}${r.had ? `<div class="text-[10px] text-zinc-500">เปิดแล้ว ${esc(r.had.wo_no)}</div>` : r.busy ? `<div class="text-[10px] text-amber-700">PEA นี้อยู่ใน ${esc(r.busy.wo_no)}</div>` : ''}</td>
+        <td class="font-mono">${esc(r.ca || '-')}</td><td class="font-mono">${peaTxt(r.pea)}</td>
         <td class="min-w-[9rem]">${esc(r.name)}</td><td class="min-w-[16rem]">${esc(r.addr)}</td><td class="whitespace-nowrap">${r.lat ? mapLink(r.lat, r.lng) : '-'}</td><td class="min-w-[12rem]">${esc(r.cause || '')}</td></tr>`; }).join('') || '<tr><td colspan="8" class="text-center text-zinc-400 p-3">ไม่มีรายการตามตัวกรอง</td></tr>';
       el.querySelectorAll('[data-k]').forEach(c => c.onchange = () => { rows[+c.dataset.k].on = c.checked; cnt(); });
       cnt();
@@ -1667,7 +1803,7 @@ function measText(m) {
 /* ใบสั่งย่อยจากไฟล์ใบงานตรวจสอบมิเตอร์: เลขที่ใบงาน ที่อยู่ พิกัด (ลิงก์ Google Maps) สาเหตุ */
 function itemWlLine(i) {
   if (!i.req_no && !i.cust_lat && !i.cust_mru && !i.cust_addr) return '';
-  const cause = (String(i.req_note || '').match(/สาเหตุ:\s*(.+)$/) || [])[1], wl = i.req_no || i.cust_lat;   // wl = มาจากไฟล์ใบงาน (มีพิกัด/เลขที่ใบงาน)
+  const cause = String(i.req_note || '').split(' | ').map(t => (t.match(/สาเหตุ:\s*(.+)$/) || [])[1]).filter(Boolean).join(' | '), wl = i.req_no || i.cust_lat;   // wl = มาจากไฟล์ใบงาน (มีพิกัด/เลขที่ใบงาน)
   return `${i.cust_mru || wl ? `<div class="basis-full text-xs text-zinc-700 flex flex-wrap gap-x-3 gap-y-0.5 items-center">
     <span>MRU <b class="font-mono">${i.cust_mru ? esc(i.cust_mru) : '-'}</b></span>
     ${wl ? `<span>พิกัด ${i.cust_lat ? '<b>' + mapLink(i.cust_lat, i.cust_lng) + '</b>' : '<span class="text-zinc-400">ไม่มีในไฟล์ใบงาน</span>'}</span>` : ''}
@@ -1685,7 +1821,7 @@ function itemView(i, o) {
     ${i.result ? `<b class="${i.result === 'DONE' ? 'text-green-700' : 'text-red-700'}">${RES_LABEL[i.result]}</b>` : '<span class="text-xs text-zinc-400">ยังไม่บันทึกผล</span>'}
     ${i.inspect && b.inspect[i.inspect] ? `<span class="pill ${insCls[i.inspect]}">${esc(b.inspect[i.inspect])}${i.cause ? ': ' + esc(i.cause) : ''}</span>` : ''}
     ${i.new_pea ? `<span class="text-xs">มิเตอร์ใหม่ <b class="font-mono">${esc(i.new_pea)}</b></span>` : ''}
-    ${i.result_note ? `<span class="text-xs text-zinc-600">${esc(i.result_note)}</span>` : ''}
+    ${i.result_note ? `<span class="text-xs text-zinc-600">${i.result ? '' : 'หมายเหตุ: '}${esc(i.result_note)}</span>` : ''}
     ${o ? itemWlLine(i) : ''}
     ${i.result === 'DONE' && measOf(i) ? `<span class="text-[11px] text-amber-900 bg-amber-50 rounded px-1">${measText(measOf(i))}</span>` : ''}
     ${i.done_at ? `<span class="text-[11px] text-zinc-400">${esc(thStamp(i.done_at))} ${esc(i.done_by)}</span>` : ''}
@@ -2206,22 +2342,25 @@ function viewStats() {
   $('#sMode').onchange = load; $('#sMo').onchange = load; $('#sYr').onchange = load; load();
 }
 function renderStats(s) {
-  const n = k => s.byStatus[k] || 0;
+  /* 2026-12-25.1: นับเป็นชิ้น (ใบสั่งย่อย) จำนวนใบสั่งงานแสดงตัวเล็กใต้ตัวเลข ; pc = ข้อมูลจากเซิร์ฟเวอร์รุ่นใหม่ */
+  const pc = s.piecesByStatus, sum = (o, ks) => ks.reduce((a, k) => a + ((o || {})[k] || 0), 0), n = (...ks) => sum(pc || s.byStatus, ks);
+  const unit = (...ks) => pc ? sum(s.byStatus, ks) + ' ใบสั่งงาน' : '', sm = v => pc ? `<div class="text-[11px] font-normal text-zinc-400 whitespace-nowrap">${v}</div>` : '';
   const tile = (t, v, c, sub) => `<div class="card p-3"><div class="text-xs text-zinc-500">${t}</div><div class="text-2xl font-bold" style="color:${c}">${v}</div>${sub ? `<div class="text-[11px] text-zinc-400">${sub}</div>` : ''}</div>`;
   const totalLate = s.supervisors.reduce((a, x) => a + x.lateJobs, 0);
   const cats = Object.keys(s.byCategory).sort((a, b) => parseFloat(a.slice(2)) - parseFloat(b.slice(2)));
   const maxC = Math.max(1, ...Object.values(s.byCategory));
   const catLabel = c => { const x = S.boot.categories.find(y => y.code === c); return x ? x.code + ' ' + x.label : 'ยังไม่กำหนด'; };
   $('#sBody').innerHTML = `<div class="grid grid-cols-2 md:grid-cols-6 gap-3 mb-4">
-      ${tile('ใบสั่งงานทั้งหมด', s.total, '#5b2c83')}${tile('รออนุมัติ', n('PENDING') + n('RETURNED'), '#8a5a00', 'รวมที่ส่งกลับแก้ไข')}
-      ${tile('กำลังดำเนินการ', n('APPROVED') + n('REWORK'), '#1e3a8a')}${tile('รอตรวจปิดงาน', n('SUBMITTED'), '#5b2c83')}
-      ${tile('ปิดงานแล้ว', n('CLOSED'), '#2b8a3e')}${tile('งานล่าช้ากว่ากำหนด', totalLate, '#c92a2a', 'รวมที่ยังไม่เสร็จแต่เลยกำหนด')}</div>
+      ${tile(pc ? 'ชิ้นงานทั้งหมด' : 'ใบสั่งงานทั้งหมด', pc ? s.pieces : s.total, '#5b2c83', pc ? s.total + ' ใบสั่งงาน' : '')}${tile('รออนุมัติ', n('PENDING', 'RETURNED'), '#8a5a00', [unit('PENDING', 'RETURNED'), 'รวมที่ส่งกลับแก้ไข'].filter(Boolean).join(' · '))}
+      ${tile(pc ? 'งานคงเหลือ' : 'กำลังดำเนินการ', n('APPROVED', 'REWORK'), '#1e3a8a', pc ? 'กำลังดำเนินการ ' + unit('APPROVED', 'REWORK') + (s.recorded ? ' · บันทึกผลแล้ว ' + s.recorded + ' ชิ้น' : '') : '')}${tile('รอตรวจปิดงาน', n('SUBMITTED'), '#5b2c83', unit('SUBMITTED'))}
+      ${tile('ปิดงานแล้ว', n('CLOSED'), '#2b8a3e', unit('CLOSED'))}${tile('งานล่าช้ากว่ากำหนด', pc ? s.supervisors.reduce((a, x) => a + x.latePieces, 0) : totalLate, '#c92a2a', (pc ? totalLate + ' ใบสั่งงาน · ' : '') + 'รวมที่ยังไม่เสร็จแต่เลยกำหนด')}</div>
     <div class="card p-3 mb-4"><h3 class="font-bold mb-1">ผู้ควบคุมงาน: ปริมาณงานและความล่าช้า</h3>
-      <p class="text-xs text-zinc-500 mb-2">ชิ้นงานนับตามรายการใบสั่งย่อย (หมายเลข PEA) · ระยะเวลาดำเนินงานนับจากวันเริ่มงานถึงวันที่บันทึกปิดงานครั้งล่าสุด (รวมช่วงที่ถูกตีกลับ) · ล่าช้า = วันที่บันทึกปิดงาน − กำหนดแล้วเสร็จ</p>
-      <div class="overflow-x-auto"><table class="tbl"><thead><tr><th>ผู้ควบคุมงาน</th><th class="text-right">ใบสั่งงาน</th><th class="text-right">ชิ้นงาน</th><th class="text-right">ปิดงาน/ส่งงานแล้ว</th><th class="text-right">งานล่าช้า</th><th class="text-right">ล่าช้าเฉลี่ย (วัน)</th><th class="text-right">ค้างเลยกำหนด</th><th class="text-right">ใช้เวลาเฉลี่ย (วัน)</th><th class="text-right">ถูกตีกลับ</th></tr></thead><tbody>
-      ${s.supervisors.map(x => `<tr><td class="whitespace-nowrap">${esc(x.name)}</td><td class="text-right">${x.jobs}</td><td class="text-right">${x.pieces}</td><td class="text-right">${x.done}</td>
-        <td class="text-right ${x.lateJobs ? 'text-red-700 font-bold' : ''}">${x.lateJobs}</td><td class="text-right ${x.avgLate ? 'text-red-700' : ''}">${x.avgLate}</td>
-        <td class="text-right">${x.overdue}</td><td class="text-right">${x.avgWork}</td><td class="text-right">${x.rework}</td></tr>`).join('') || '<tr><td colspan="9" class="text-center text-zinc-400">ยังไม่มีงานที่อนุมัติในช่วงนี้</td></tr>'}</tbody></table></div></div>
+      <p class="text-xs text-zinc-500 mb-2">${pc ? 'ตัวเลขหลักนับเป็นชิ้นงานตามใบสั่งย่อย (หมายเลข PEA) ใบที่ไม่มีใบสั่งย่อยนับเป็น 1 ชิ้น · ชิ้นงาน = ปิดงาน/ส่งงานแล้ว + คงเหลือ' : 'ชิ้นงานนับตามรายการใบสั่งย่อย (หมายเลข PEA)'} · ระยะเวลาดำเนินงานนับจากวันเริ่มงานถึงวันที่บันทึกปิดงานครั้งล่าสุด (รวมช่วงที่ถูกตีกลับ) · ล่าช้า = วันที่บันทึกปิดงาน − กำหนดแล้วเสร็จ</p>
+      <div class="overflow-x-auto"><table class="tbl"><thead><tr><th>ผู้ควบคุมงาน</th><th class="text-right">ใบสั่งงาน</th><th class="text-right">ชิ้นงาน</th><th class="text-right">ปิดงาน/ส่งงานแล้ว</th>${pc ? '<th class="text-right">คงเหลือ</th>' : ''}<th class="text-right">งานล่าช้า</th><th class="text-right">ล่าช้าเฉลี่ย (วัน)</th><th class="text-right">ค้างเลยกำหนด</th><th class="text-right">ใช้เวลาเฉลี่ย (วัน)</th><th class="text-right">ถูกตีกลับ</th></tr></thead><tbody>
+      ${s.supervisors.map(x => `<tr><td class="whitespace-nowrap">${esc(x.name)}</td><td class="text-right">${x.jobs}</td><td class="text-right">${x.pieces}</td><td class="text-right">${pc ? x.donePieces : x.done}${sm(x.done + ' ใบ')}</td>
+        ${pc ? `<td class="text-right">${x.leftPieces}${sm((x.jobs - x.done) + ' ใบ' + (x.recPieces ? ' · บันทึกผลแล้ว ' + x.recPieces : ''))}</td>` : ''}
+        <td class="text-right ${x.lateJobs ? 'text-red-700 font-bold' : ''}">${pc ? x.latePieces : x.lateJobs}${sm(x.lateJobs + ' ใบ')}</td><td class="text-right ${x.avgLate ? 'text-red-700' : ''}">${x.avgLate}</td>
+        <td class="text-right">${pc ? x.overduePieces : x.overdue}${sm(x.overdue + ' ใบ')}</td><td class="text-right">${x.avgWork}</td><td class="text-right">${x.rework}</td></tr>`).join('') || '<tr><td colspan="10" class="text-center text-zinc-400">ยังไม่มีงานที่อนุมัติในช่วงนี้</td></tr>'}</tbody></table></div></div>
     <div class="grid lg:grid-cols-2 gap-4 mb-4">
       <div class="card p-3"><h3 class="font-bold mb-1">ผู้อนุมัติงาน: ระยะเวลาตรวจสอบ</h3>
         <p class="text-xs text-zinc-500 mb-2">ตรวจใบงาน = จากผู้ปฏิบัติงานบันทึกปิดงาน ถึงผู้อนุมัติปิดงานหรือตีกลับ · อนุมัติใบสั่ง = จากเปิด/ส่งใบสั่งงาน ถึงอนุมัติหรือส่งกลับ</p>
