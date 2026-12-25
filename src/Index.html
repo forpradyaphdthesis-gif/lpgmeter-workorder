@@ -195,7 +195,7 @@ window.addEventListener('error', function (e) {
 const START_PAGE = (function () {   /* GitHub Pages อ่านจาก ?page=register (Apps Script ดูท้ายไฟล์) */
   try { return new URLSearchParams(location.search).get('page') || ''; } catch (e) { return ''; }
 })();
-const APP_VERSION = '2026-12-25.11';
+const APP_VERSION = '2026-12-25.12';
 try { document.getElementById('verTxt').textContent = 'เวอร์ชัน ' + APP_VERSION; } catch (e) {}   // เลขบนหน้า login มาจากตัวแปรนี้เสมอ (กันลืมแก้ในสองที่)
 // Apps Script ตัดข้อความระหว่างเครื่องหมายคอมเมนต์ออกจากสคริปต์ จึงห้ามมีสแลชตามด้วยดอกจันในสตริง (เช่น image/ดอกจัน) ต้องต่อสตริงแบบนี้แทน
 const IMG_ACCEPT = 'image/' + '*';
@@ -1134,7 +1134,7 @@ function viewOrderForm(arg) {
           const chk = await call('approvalCheck', { wo_no: r.wo_no, priority: ap.priority });
           chk.conflicts = chk.conflicts.filter(c => !(p.allow_overlap || []).includes(c.wo_no));   // ยืนยันจ่ายงานซ้ำไปแล้ว ไม่ถามซ้ำ
           if (chk.conflicts.length && !(await conflictDialog(chk.conflicts, ap.priority))) toast('บันทึกใบสั่งงาน ' + r.wo_no + ' แล้ว แต่ยังไม่อนุมัติ', 'warn');
-          else { const a = await call('approveOrder', Object.assign({ wo_no: r.wo_no }, ap)); toast('บันทึกและอนุมัติ ' + r.wo_no + ' แล้ว กำหนดแล้วเสร็จ ' + thDT(a.due_date)); }
+          else { const a = await call('approveOrder', Object.assign({ wo_no: r.wo_no }, ap)); if (a.merged_into) { r.wo_no = a.merged_into; toast(`อนุมัติแล้ว เพิ่ม ${a.added} รายการเข้าใบงานเดิม ${a.merged_into} ของผู้รับ`); } else toast('บันทึกและอนุมัติ ' + r.wo_no + ' แล้ว กำหนดแล้วเสร็จ ' + thDT(a.due_date)); }
         } catch (x) { err(x); }
         invalidate();
       } else toast(o && ['APPROVED', 'REWORK'].includes(o.status) ? 'บันทึกการแก้ไข ' + r.wo_no + ' แล้ว' : 'บันทึกใบสั่งงาน ' + r.wo_no + (full ? ' แล้ว ส่งให้ผู้อนุมัติเรียบร้อย' : ' แล้ว รอผู้อนุมัติมอบหมายช่าง'));
@@ -1524,12 +1524,12 @@ function orderRows(list, emptyMsg) {
   return `<div class="overflow-x-auto"><table class="tbl"><thead><tr>${sq ? '<th>ลำดับ</th>' : ''}<th>เลขที่</th><th>ชื่องาน</th><th>วันปฏิบัติงาน</th><th>กำหนดเสร็จ</th><th>ผู้ควบคุมงาน</th><th>ผู้อนุมัติ</th><th>ชิ้นงาน</th><th>สถานะ</th></tr></thead><tbody>
     ${list.map(o => `<tr class="${o.canOpen ? 'cursor-pointer hover:bg-[#faf7fd]' : 'opacity-80'}" ${o.canOpen ? `onclick="openOrder('${esc(o.wo_no)}')"` : ''}>
       ${sq ? `<td onclick="event.stopPropagation()">${o.canSeq ? seqBtn(o.wo_no) : ''}</td>` : ''}<td class="font-mono text-xs whitespace-nowrap">${esc(o.wo_no)}</td>
-      <td class="min-w-[11rem]"><div class="font-semibold">${esc(o.title)}</div>${o.fwd_from ? `<div class="text-xs text-[#5b2c83]">📤 ส่งต่อจาก ${esc(o.fwd_from)} โดย ${esc(o.created_by_name)}</div>` : o.open_affil && waitAsg(o) ? `<div class="text-xs text-[#5b2c83]">เปิดโดย ${esc(o.created_by_name)} (${esc(o.open_affil)})</div>` : ''}<div class="text-xs text-zinc-500">${esc(o.categoryLabel || o.sugCategoryLabel)}</div></td>
+      <td class="min-w-[11rem]"><div class="font-semibold">${esc(o.title)}</div>${o.fwd_from ? `<div class="text-xs text-[#5b2c83]">📤 ส่งต่อจาก ${esc(o.fwd_from)} โดย ${esc(o.created_by_name)}${o.merged_to ? ` · รวมเข้าใบ ${esc(o.merged_to)} แล้ว` : ''}</div>` : o.open_affil && waitAsg(o) ? `<div class="text-xs text-[#5b2c83]">เปิดโดย ${esc(o.created_by_name)} (${esc(o.open_affil)})</div>` : ''}<div class="text-xs text-zinc-500">${esc(o.categoryLabel || o.sugCategoryLabel)}</div></td>
       <td class="whitespace-nowrap text-xs">${provDate(o) ? '<span class="text-zinc-500">ผู้อนุมัติกำหนด</span>' : `${thDT(o.start_at)}<br>ถึง ${endTxt(o)}`}</td>
       <td class="whitespace-nowrap text-xs">${provDate(o) ? '-' : thDT(o.due_date || o.due_req)}${lateTxt(o) ? `<div class="text-red-700 font-semibold">ล่าช้า ${lateTxt(o)}</div>` : ''}</td>
       <td class="text-xs">${waitAsg(o) ? '<span class="pill bg-amber-100 text-amber-900">รอมอบหมาย</span>' : esc(o.supervisor_name)}</td><td class="text-xs">${o.approver_name ? esc(o.approver_name) : '<span class="text-zinc-400">รอผู้อนุมัติรับงาน</span>'}</td>
       <td class="text-center">${o.pieces}</td>
-      <td>${stPill(o.status)} ${prPill(o.priority)}${canCancelRow(o) ? `<div><button class="btn btn-o btn-s text-red-700 mt-1" onclick="event.stopPropagation(); cancelOrder('${esc(o.wo_no)}')">✕ ยกเลิกใบสั่งงาน</button></div>` : ''}</td></tr>`).join('')}
+      <td>${stPill(o.status, o.merged_to ? 'รวมเข้าใบเดิมแล้ว' : '')} ${prPill(o.priority)}${canCancelRow(o) ? `<div><button class="btn btn-o btn-s text-red-700 mt-1" onclick="event.stopPropagation(); cancelOrder('${esc(o.wo_no)}')">✕ ยกเลิกใบสั่งงาน</button></div>` : ''}</td></tr>`).join('')}
     </tbody></table></div>`;
 }
 function canCancelRow(o) {
@@ -1943,12 +1943,13 @@ function openOrder(wo, pea) {
     const photoGrid = (editable) => noMain || (swapO && !o.photos.some(p => !p.pea_no && kinds.some(k => k.code === p.kind))) ? '' : swapO ? kinds.filter(k => photosByKind(k.code).length).map(k => photoSlot(Object.assign({}, k, { required: false }), photosByKind(k.code), editable, 0, '')).join('') : kinds.map(k => photoSlot(k, photosByKind(k.code), editable, k.code === 'OTHER' ? 1 : 3, '')).join('');
     const pr = o.priority ? b.priorities[o.priority] : null;
     const el = modal(`${o.can.cancel ? `<div class="flex justify-end -mt-1 mb-1 pr-8"><button class="btn btn-r btn-s" id="bCancelTop">✕ ยกเลิกใบสั่งงานนี้</button></div>` : ''}<div class="pr-6">
-      <div class="flex flex-wrap items-center gap-2"><span class="font-mono text-sm bg-[#f3edf8] px-2 py-0.5 rounded">${esc(o.wo_no)}</span>${stPill(o.status)}${prPill(o.priority)}</div>
+      <div class="flex flex-wrap items-center gap-2"><span class="font-mono text-sm bg-[#f3edf8] px-2 py-0.5 rounded">${esc(o.wo_no)}</span>${stPill(o.status, o.merged_to ? 'รวมเข้าใบเดิมแล้ว' : '')}${prPill(o.priority)}</div>
       <h3 class="font-bold text-xl mt-1">${esc(o.title)}</h3></div>
       ${o.return_note && ['RETURNED', 'REWORK'].includes(o.status) ? `<div class="bg-red-50 text-red-800 rounded-lg p-2 text-sm mt-2"><b>สิ่งที่ต้องแก้ไข:</b> ${esc(o.return_note)}</div>` : ''}
       ${o.edit_req && o.can.edit ? `<div class="bg-amber-50 text-amber-900 rounded-lg p-2 text-sm mt-2"><b>มีคำขอแก้ไขใบสั่งงาน:</b> ${esc(o.edit_req)} <span class="text-xs">(กดปุ่ม "แก้ไขใบสั่งงาน" ด้านล่าง)</span></div>` : o.edit_req ? `<div class="bg-amber-50 text-amber-900 rounded-lg p-2 text-sm mt-2">ส่งคำขอแก้ไขแล้ว รอผู้อนุมัติแก้ไข: ${esc(o.edit_req)}</div>` : ''}
       ${!o.supervisor_id && ['PENDING', 'RETURNED'].includes(o.status) ? `<div class="bg-amber-50 text-amber-900 rounded-lg p-2 text-sm mt-2"><b>รอมอบหมายงาน:</b> ใบสั่งงานนี้ยังไม่มีผู้ควบคุมงาน${!isAp() ? (o.status === 'RETURNED' ? '' : ' ผู้อนุมัติจะเลือกช่างและกำหนดวันปฏิบัติงานให้') : o.can.edit ? (o.can.approve ? ' กดปุ่ม "มอบหมายงาน" ด้านล่างเพื่อเลือกช่างผู้ควบคุมงาน แล้วอนุมัติในหน้าเดียวกัน' : ' รอผู้เปิดใบแก้ไขแล้วส่งกลับมา') : ''}</div>` : ''}
-      ${o.fwd_from ? `<div class="bg-[#f3edf8] text-[#3f2a56] rounded-lg p-2 text-sm mt-2"><b>📤 ใบส่งต่องาน</b> จาก <a href="#" class="underline font-mono" data-fwdopen="${esc(o.fwd_from)}">${esc(o.fwd_from)}</a> โดย ${esc(o.created_by_name)}${!o.approved_at && ['PENDING', 'RETURNED'].includes(o.status) ? ` ให้ <b>${esc(o.supervisor_name)}</b> · เมื่ออนุมัติ ใบสั่งย่อย ${o.items.length} รายการนี้จะย้ายออกจากใบเดิม` : ''}</div>` : ''}
+      ${o.fwd_from ? `<div class="bg-[#f3edf8] text-[#3f2a56] rounded-lg p-2 text-sm mt-2"><b>📤 ใบส่งต่องาน</b> จาก <a href="#" class="underline font-mono" data-fwdopen="${esc(o.fwd_from)}">${esc(o.fwd_from)}</a> โดย ${esc(o.created_by_name)}${!o.approved_at && ['PENDING', 'RETURNED'].includes(o.status) ? ` ให้ <b>${esc(o.supervisor_name)}</b>${o.fwdLate ? '' : ` · เมื่ออนุมัติ ใบสั่งย่อย ${o.items.length} รายการนี้จะย้ายออกจากใบเดิม${(o.fwdTargets || []).length ? ` ไปเพิ่มเป็นใบสั่งย่อยในใบงานที่ ${esc(o.supervisor_name)} มีอยู่แล้ว` : ''} · ต้องอนุมัติก่อนวันปฏิบัติงาน (${thDate(o.fwdWorkDate)})`}` : ''}${o.merged_to ? ` · อนุมัติแล้ว ใบสั่งย่อยอยู่ในใบ <a href="#" class="underline font-mono" data-fwdopen="${esc(o.merged_to)}">${esc(o.merged_to)}</a> ของ ${esc(o.supervisor_name)}` : ''}</div>` : ''}
+      ${o.fwdLate ? `<div class="bg-red-50 text-red-800 rounded-lg p-2 text-sm mt-2">อนุมัติการโอนย้ายงานไม่ได้แล้ว เพราะถึงวันปฏิบัติงาน (${thDate(o.fwdWorkDate)}) ใบสั่งย่อยกลับไปอยู่ในใบเดิม</div>` : ''}
       ${o.overdue ? `<div class="bg-red-50 text-red-800 rounded-lg p-2 text-sm mt-2">⚠ เลยกำหนดแล้วเสร็จมาแล้ว ${lateTxt(o)}</div>` : ''}
       <div class="grid md:grid-cols-2 gap-x-6 mt-3">
         <div>${o.cust_ca || o.cust_pea ? row('หมายเลขผู้ใช้ไฟ', '<span class="font-mono">' + esc(o.cust_ca || '-') + '</span>') + row('ชื่อ', esc(o.cust_name || '-')) + row('ที่อยู่', esc(o.cust_addr || '-'))
@@ -1992,7 +1993,16 @@ function openOrder(wo, pea) {
         <p class="text-xs text-zinc-500 mb-2">เลือกผู้ควบคุมงาน ผู้ปฏิบัติงาน ยานพาหนะ และวันเริ่มงาน แล้วติ๊ก "อนุมัติใบสั่งงานนี้ทันที" ในหน้าเดียวกัน</p>
         <div class="flex flex-wrap gap-2 justify-end">${o.open_by_id ? '<button class="btn btn-r" id="aRet">ส่งกลับให้ผู้เปิดใบแก้ไข</button>' : ''}<button class="btn btn-p" id="aAssign">👷 มอบหมายงาน</button></div></div>`;
     }
-    if (o.can.approve && o.supervisor_id) {
+    const fwT = o.can.approve && o.supervisor_id ? o.fwdTargets || [] : [];   // ใบงานเดิมของผู้รับ: อนุมัติแล้วเพิ่มเป็นใบสั่งย่อยในใบนั้น
+    if (fwT.length) {
+      const tl = t => `${esc(t.wo_no)} ${esc(t.title)} · เริ่ม ${thDate(t.start_at)} · กำหนดเสร็จ ${thDate(t.due_date)} · ${t.itemCount || 1} รายการ`;
+      h += `<div class="border-2 border-[#5b2c83] rounded-xl p-3" id="aMerge"><div class="font-bold text-[#5b2c83] mb-1">อนุมัติการโอนย้ายงาน</div>
+        <p class="text-sm mb-2">${esc(o.supervisor_name)} มีใบงานอยู่แล้ว ใบสั่งย่อย ${o.items.length} รายการนี้จะเพิ่มเข้าใบงานเดิม ไม่เปิดใบใหม่ และใช้กำหนดเสร็จของใบงานเดิม</p>
+        <label class="lb">ใบงานเดิมที่จะรับงาน${fwT.length > 1 ? ` (เลือกได้ ${fwT.length} ใบ)` : ''}</label>
+        ${fwT.length > 1 ? `<select id="aTo" class="inp">${fwT.map(t => `<option value="${esc(t.wo_no)}">${tl(t)}</option>`).join('')}</select>` : `<input type="hidden" id="aTo" value="${esc(fwT[0].wo_no)}"><div class="bg-zinc-50 rounded-lg p-2 text-sm">${tl(fwT[0])}</div>`}
+        <label class="lb mt-2">หมายเหตุ</label><input id="aNote" class="inp">
+        <div class="flex flex-wrap gap-2 justify-end mt-3"><button class="btn btn-r" id="aRet">ส่งกลับให้ผู้ควบคุมงานแก้ไข</button><button class="btn btn-g" id="aOk">อนุมัติและเพิ่มเข้าใบงานเดิม</button></div></div>`;
+    } else if (o.can.approve && o.supervisor_id) {
       h += `<div class="border-2 border-[#5b2c83] rounded-xl p-3"><div class="font-bold text-[#5b2c83] mb-2">อนุมัติใบสั่งงาน</div>
         <div class="grid sm:grid-cols-2 gap-3">
           <div><label class="lb">ลำดับความสำคัญ *</label><select id="aPr" class="inp"><option value="">— เลือก —</option>${Object.keys(b.priorities).map(k => `<option value="${k}" ${o && o.priority === k ? 'selected' : ''}>${esc(b.priorities[k].label)} (ภายใน ${b.priorities[k].min}-${b.priorities[k].max} วัน)</option>`).join('')}</select></div>
@@ -2008,7 +2018,7 @@ function openOrder(wo, pea) {
       h += `<div class="border-2 border-[#2b8a3e] rounded-xl p-3"><div class="font-bold text-[#2b8a3e] mb-1">บันทึกผลการปฏิบัติงาน / ปิดงาน</div>
         <p class="text-xs text-zinc-500 mb-2">${noMain ? 'งานตรวจสอบมิเตอร์: บันทึกผลการตรวจสอบและรูปมิเตอร์ (ของแต่ละหมายเลข หรือของใบสั่งงานถ้าไม่มีใบสั่งย่อย) ไม่ต้องแนบรูปหน้างาน' : swapO ? 'งานติดตั้ง/สับเปลี่ยน: ถ่ายรูปและบันทึกผลที่ใบสั่งย่อยของแต่ละเครื่อง ไม่ต้องแนบรูปที่ใบสั่งหลักอีก' : 'แนบรูปให้ครบทั้ง 3 หัวข้อ (หัวข้อละ 1-3 รูป) และรูปอื่นๆ ได้ไม่เกิน 1 รูป'} · WeSafe เป็นทางเลือก · รูปจะถูกประทับวันเวลา พิกัด Lat/Long และชื่อผู้ถ่ายอัตโนมัติ (อนุญาตให้เบราว์เซอร์เข้าถึงตำแหน่ง)</p>
         <div class="text-xs mb-2" id="locNote"></div>
-        <div class="mb-3"><div class="flex items-center justify-between"><div class="font-semibold text-sm">ใบสั่งย่อย: บันทึกผลทีละรายการ <span id="iCnt"></span></div>${o.can.forward ? '<button type="button" class="btn btn-p btn-s" id="bFwd">📤 ส่งต่องานให้ช่างอื่น</button>' : ''}</div>
+        <div class="mb-3"><div class="flex items-center justify-between"><div class="font-semibold text-sm">ใบสั่งย่อย: บันทึกผลทีละรายการ <span id="iCnt"></span></div>${o.can.forward ? '<button type="button" class="btn btn-p btn-s" id="bFwd">📤 ส่งต่องานให้ช่างอื่น</button>' : ''}</div>${o.can.forwardLate ? '<div class="text-[11px] text-zinc-500" id="fwdLate">📤 ส่งต่องานให้ช่างอื่นได้เฉพาะก่อนวันปฏิบัติงาน ใบนี้ถึงวันปฏิบัติงานแล้ว</div>' : ''}
           <div class="bg-zinc-50 rounded-lg p-2 my-2"><label class="lb">เพิ่มใบสั่งย่อย (หมายเลข PEA มิเตอร์/หม้อแปลงที่ปฏิบัติงาน วางได้หลายหมายเลข)</label>
             <div class="flex flex-wrap gap-2">${!o.item_type || o.item_type === 'NONE' ? `<select id="rPeaType" class="inp !w-auto">${Object.keys(b.itemTypes).filter(k => k !== 'NONE').map(k => `<option value="${k}">${esc(b.itemTypes[k])}</option>`).join('')}</select>` : ''}
             <textarea id="rPea" class="inp font-mono flex-1 min-w-[10rem]" rows="2" placeholder="เช่น 1234567"></textarea><button class="btn btn-o" id="rPeaAdd">+ เพิ่ม</button></div>
@@ -2048,7 +2058,9 @@ function openOrder(wo, pea) {
       if (note === null) return;
       call('returnOrder', { wo_no: wo, note: note }).then(() => after('ส่งกลับให้แก้ไขแล้ว'), err);
     };
-    if (o.can.approve && o.supervisor_id) {
+    if (fwT.length) el.querySelector('#aOk').onclick = () => call('approveOrder', { wo_no: wo, priority: o.priority || 'P2', category: o.sug_category, category_other: o.category_other, merge_to: el.querySelector('#aTo').value, note: el.querySelector('#aNote').value })
+      .then(r => after(`อนุมัติแล้ว เพิ่ม ${r.added} รายการเข้าใบงานเดิม ${r.merged_into} ของ ${o.supervisor_name}`), err);
+    else if (o.can.approve && o.supervisor_id) {
       const upDue = () => {
         const p = b.priorities[el.querySelector('#aPr').value];
         if (!p) return;
@@ -2148,7 +2160,7 @@ function openOrder(wo, pea) {
       }
       if (el.querySelector('#bFwd')) el.querySelector('#bFwd').onclick = () => forwardDialog(o, r => {
         sessionStorage.setItem('rDet_' + wo, el.querySelector('#rDet').value);
-        toast(`ส่งต่อ ${r.count} รายการให้ ${r.supervisor_name} แล้ว (${r.wo_no}) รอผู้อนุมัติอนุมัติ`); reload();
+        toast(`ส่งต่อ ${r.count} รายการให้ ${r.supervisor_name} แล้ว (${r.wo_no}) รออนุมัติก่อนวันปฏิบัติงาน`); reload();
       });
       const iCnt = () => { mapRedraw(); if (o.can.seq) seqPaint(el.querySelector('#iList').parentElement, pk); const c = el.querySelector('#iCnt'); if (!c || !o.items.length) return; const n = o.items.filter(i => i.result).length;
         c.innerHTML = `<span class="pill ${n === o.items.length ? 'bg-green-100 text-green-800' : 'bg-amber-100 text-amber-800'}">${n}/${o.items.length}</span>`; };
@@ -2341,7 +2353,8 @@ function openOrder(wo, pea) {
 function forwardDialog(o, done) {
   const L = o.items.filter(i => !i.result && !i.fwd), rec = o.items.length - L.length;
   const el = modal(`<h3 class="font-bold text-lg mb-1 pr-6">📤 ส่งต่องานให้ช่างอื่น</h3>
-    <p class="text-xs text-zinc-500 mb-3">ระบบจะเปิดใบสั่งงานใหม่ที่มีชื่องานและรายละเอียดเหมือนใบนี้ แล้วส่งให้ผู้อนุมัติ เมื่ออนุมัติแล้ว ใบสั่งย่อยที่เลือกจะหายไปจากใบของคุณ</p>
+    <p class="text-xs text-zinc-500 mb-3">ระบบจะส่งให้ผู้อนุมัติ เมื่ออนุมัติแล้ว ใบสั่งย่อยที่เลือกจะหายไปจากใบของคุณ ถ้าผู้รับมีใบงานหมวดเดียวกันในช่วงวันเดียวกันอยู่แล้ว งานจะเพิ่มเป็นใบสั่งย่อยในใบนั้น ถ้าไม่มีจะเปิดใบใหม่ให้</p>
+    <div class="bg-amber-50 text-amber-900 rounded-lg p-2 text-xs mb-3">ต้องอนุมัติก่อนวันปฏิบัติงาน (${thDate(o.start_at)}) ถ้าไม่ทัน งานจะกลับมาอยู่ในใบของคุณ</div>
     <label class="lb">ช่างควบคุมงานที่จะรับงาน *</label><select class="inp" id="fwSup"><option value="">— เลือก —</option>${S.boot.staff.filter(s => s.staff_id !== o.supervisor_id).map(s => `<option value="${esc(s.staff_id)}">${esc(s.name)}${s.nickname ? ' (' + esc(s.nickname) + ')' : ''} · ${esc(s.position)}</option>`).join('')}</select>
     <div class="flex items-center justify-between mt-3"><label class="lb">ใบสั่งย่อยที่จะส่งต่อ * <span class="font-normal text-zinc-500" id="fwN"></span></label><button type="button" class="btn btn-o btn-s" id="fwAll">เลือกทั้งหมด</button></div>
     <div class="space-y-1 max-h-[45vh] overflow-y-auto mt-1" id="fwL">${L.map(i => `<label class="person cursor-pointer"><input type="checkbox" class="mt-1" value="${esc(i.pea_no)}"><span class="text-sm min-w-0">PEA <b class="font-mono">${peaTxt(i.pea_no)}</b> ${esc(i.cust_name || '')}<span class="block text-xs text-zinc-500">${[i.cust_mru ? 'MRU ' + esc(i.cust_mru) : '', esc(i.cust_addr || '')].filter(Boolean).join(' · ')}</span></span></label>`).join('')}</div>
