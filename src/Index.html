@@ -129,6 +129,15 @@
     body.printing .mf-page + .mf-page { break-before: page; page-break-before: always; }
     body.printing .mf-page { height: 841pt; }
   }
+  .bl { border: 1px solid #ece6f2; border-left: 6px solid #adb5bd; border-radius: 12px; padding: .65rem .8rem; background: #fff; }
+  .bl-NEW { border-left-color: #c92a2a; background: #fff5f5; } .bl-ACK { border-left-color: #e8a200; background: #fffbea; } .bl-DONE { border-left-color: #2b8a3e; background: #f1fbf3; }
+  .blp-NEW { background: #c92a2a; color: #fff; } .blp-ACK { background: #ffd43b; color: #4a3500; } .blp-DONE { background: #2b8a3e; color: #fff; }
+  .bl-tabs { display: flex; gap: .25rem; border-bottom: 2px solid #ece6f2; margin-bottom: .75rem; }
+  .bl-tabs button { padding: .5rem .8rem; font-weight: 600; font-size: .9rem; color: #5d5266; border-bottom: 3px solid transparent; margin-bottom: -2px; }
+  .bl-tabs button.on { color: var(--p); border-bottom-color: var(--p); }
+  .bl-f { border: 1px solid #d4cddc; border-radius: 99px; padding: .3rem .75rem; font-size: .82rem; font-weight: 600; background: #fff; display: inline-flex; align-items: center; gap: .4rem; }
+  .bl-f.on { border-color: var(--p); box-shadow: 0 0 0 1px var(--p); } .bl-f i { width: .7rem; height: .7rem; border-radius: 99px; }
+  .bl-ck { display: flex; align-items: center; gap: .5rem; font-size: .9rem; font-weight: 600; padding: .25rem 0; cursor: pointer; } .bl-ck input { width: 1.25rem; height: 1.25rem; accent-color: var(--p); flex-shrink: 0; }
   .bar { height: 10px; border-radius: 99px; background: var(--p); }
 </style>
 </head>
@@ -184,7 +193,7 @@ window.addEventListener('error', function (e) {
 const START_PAGE = (function () {   /* GitHub Pages อ่านจาก ?page=register (Apps Script ดูท้ายไฟล์) */
   try { return new URLSearchParams(location.search).get('page') || ''; } catch (e) { return ''; }
 })();
-const APP_VERSION = '2026-12-25.2';
+const APP_VERSION = '2026-12-25.3';
 try { document.getElementById('verTxt').textContent = 'เวอร์ชัน ' + APP_VERSION; } catch (e) {}   // เลขบนหน้า login มาจากตัวแปรนี้เสมอ (กันลืมแก้ในสองที่)
 // Apps Script ตัดข้อความระหว่างเครื่องหมายคอมเมนต์ออกจากสคริปต์ จึงห้ามมีสแลชตามด้วยดอกจันในสตริง (เช่น image/ดอกจัน) ต้องต่อสตริงแบบนี้แทน
 const IMG_ACCEPT = 'image/' + '*';
@@ -331,9 +340,10 @@ const stPill = (st, label) => `<span class="pill st-${esc(st)}">${esc(label || S
 const prPill = p => p && S.boot.priorities[p] ? `<span class="pill pr-${p}">${esc(S.boot.priorities[p].label)}</span>` : '';
 const isAp = () => S.user && (S.user.role === 'HEAD' || S.user.role === 'APPROVER');
 const isHead = () => S.user && S.user.role === 'HEAD';
-/* ระดับการเข้าถึง: ALL = ผู้อนุมัติ/หผ.มต. ทุกเมนู · TR = สังกัด ผมต. วัดโหลด + Dashboard kW · DASH = สังกัดอื่น ดู Dashboard kW อย่างเดียว */
+/* ระดับการเข้าถึง: ALL = ผู้อนุมัติ/ผมต. ทุกเมนู · PBR = ผบร. ใบสั่งงาน + การปรับปรุงค่าไฟฟ้า · PBS = ผบส. คำร้อง · DASH = สังกัดอื่น ข้อมูลผู้บริหาร */
 const acc = () => (S.user && S.user.access) || 'ALL';
-const homeView = () => acc() === 'ALL' ? 'calendar' : 'stats';   // ผบส./สังกัดอื่น เริ่มที่ Dashboard ข้อมูลผู้บริหาร
+const canOrder = () => acc() === 'ALL' || acc() === 'PBR';   // เปิดใบสั่งงานและเห็นใบสั่งงานทุกใบ
+const homeView = () => canOrder() ? 'calendar' : 'stats';   // ผบส./สังกัดอื่น เริ่มที่ Dashboard ข้อมูลผู้บริหาร
 /* สแกนบาร์โค้ด/QR ด้วยกล้อง: ใช้ BarcodeDetector ของเบราว์เซอร์ ถ้าไม่มี (เช่น iPhone) โหลด ZXing มาใช้แทน */
 const ZXING_URL = 'https://cdn.jsdelivr.net/npm/@zxing/library@0.20.0/umd/index.min.js';
 function loadScript(src) { return new Promise((ok, ko) => { if ([...document.scripts].some(x => x.src === src)) return ok(); const t = document.createElement('script'); t.src = src; t.onload = ok; t.onerror = () => ko(new Error('โหลดตัวสแกนไม่สำเร็จ')); document.head.appendChild(t); }); }
@@ -570,8 +580,8 @@ function startApp(resume, pre) {
       try { enterApp(b, false); }
       catch (x) { clearSession(); showAuth('login'); $('#authErr').textContent = 'เปิดหน้าแรกไม่สำเร็จ: ' + x.message; $('#authErr').classList.remove('hidden'); return; }
     }
-    if (acc() === 'ALL') setTimeout(() => custLoad().catch(() => {}), 2000);   // โหลดข้อมูลผู้ใช้ไฟเก็บไว้ในเครื่องล่วงหน้า
-    if (acc() === 'ALL') setTimeout(prefetch, 800);
+    if (canOrder()) setTimeout(() => custLoad().catch(() => {}), 2000);   // โหลดข้อมูลผู้ใช้ไฟเก็บไว้ในเครื่องล่วงหน้า
+    if (canOrder()) setTimeout(prefetch, 800);
     startSync();
   }, e => {
     if (shown && S.token) { err(e); startSync(); return; }   // เน็ตหลุด: ยังใช้ข้อมูลที่จำไว้ต่อได้
@@ -693,17 +703,21 @@ const invMenu = () => {
 };
 const MENU = () => MENU_().filter(Boolean);
 /* ลำดับเมนูหลัก (prad กำหนด 18/12/2569): ข้อมูลผู้บริหาร → คำร้องติดตั้ง/จ่ายงาน → ใบงานของฉัน → งานหม้อแปลง → ระบบเบิกจ่ายพัสดุ → ข้อมูลพนักงานและยานพาหนะ → การกำหนดสิทธิ์ผู้ใช้ */
-/* สิทธิ์ตามบทบาท (prad กำหนด 21/12/2569): ALL = ผู้อนุมัติ + พนักงาน ผมต. และ ผบร. ทุกเมนู · PBS = ผบส. ข้อมูลผู้บริหาร + คำร้อง/จ่ายงาน · DASH = ผจก. รจก. และสังกัดอื่น ข้อมูลผู้บริหาร */
+/* สิทธิ์ตามบทบาท (prad กำหนด 21/12/2569): ALL = ผู้อนุมัติ + พนักงาน ผมต. ทุกเมนู · PBR = ผบร. ข้อมูลผู้บริหาร + ใบสั่งงาน + การปรับปรุงค่าไฟฟ้า (25/12/2569) · PBS = ผบส. ข้อมูลผู้บริหาร + คำร้อง/จ่ายงาน · DASH = ผจก. รจก. และสังกัดอื่น ข้อมูลผู้บริหาร */
 const EXEC_MENU = () => ['ข้อมูลผู้บริหาร', [['stats', '📊 Dashboard'], ['trdash', '📈 Dashboard โหลดหม้อแปลง (kW/kWh)'], ['calendar', '📅 ปฏิทินงาน']]];
+/* การปรับปรุงค่าไฟฟ้า: ผจก. รจก. ผมต. ผบร. (ตัวเลขบนเมนู = ยังไม่รับทราบ แสดงเฉพาะ ผบร.) */
+const billMenu = () => S.boot.bill ? ['การปรับปรุงค่าไฟฟ้า', [['bill', '💡 การปรับปรุงค่าไฟฟ้า', (S.boot.counts || {}).billNew]]] : null;
 const MENU_ = () => {
   if (acc() === 'PBS') return [EXEC_MENU(), crMenu()];
-  if (acc() !== 'ALL') return [EXEC_MENU()];
-  const c = S.boot.counts || {}, ap = isAp();
+  if (!canOrder()) return [EXEC_MENU(), billMenu()];
+  const c = S.boot.counts || {}, ap = isAp(), exec = ['ข้อมูลผู้บริหาร', [['calendar', '📅 ปฏิทินงาน'], ['stats', '📊 Dashboard'], ['trdash', '📈 Dashboard โหลดหม้อแปลง (kW/kWh)'], ['all', '🗃️ ใบงานทั้งหมด']]];
+  if (acc() === 'PBR') return [exec, ['ใบงานของฉัน', [['new', '➕ เปิดใบสั่งงาน'], ['mine', '📋 ใบงานของฉัน', c.myOpen]]], billMenu()];
   return [
-    ['ข้อมูลผู้บริหาร', [['calendar', '📅 ปฏิทินงาน'], ['stats', '📊 Dashboard'], ['trdash', '📈 Dashboard โหลดหม้อแปลง (kW/kWh)'], ['all', '🗃️ ใบงานทั้งหมด']]],
+    exec,
     crMenu(),
     ctMenu(),
     ['ใบงานของฉัน', [['new', '➕ เปิดใบสั่งงาน'], ['mine', '📋 ใบงานของฉัน', c.myOpen]].concat(ap ? [['approve', '✅ อนุมัติใบงาน', (c.toApprove || 0) + (c.toReview || 0)]] : [])],
+    billMenu(),
     ['งานหม้อแปลง', [['tr', '⚡ บันทึกผลการวัดโหลดหม้อแปลง']]],
     invMenu(),
     ['ข้อมูลพนักงานและยานพาหนะ', [['master', '🚐 พนักงานและยานพาหนะ']]],
@@ -738,7 +752,7 @@ function go(v, arg) {
   if (!v || (ok && ok.indexOf(v) < 0) || (INV_PAGES[v] && !invRole())) v = homeView();
   S.view = v; renderNav();
   if (INV_PAGES[v]) return viewInv(arg || (v === 'crdisp' && (S.boot.counts || {}).crToAck ? 'orders/SUBMITTED' : INV_PAGES[v]));   // ผมต.จ่ายงาน: มีคำร้องรอรับทราบ = เปิดแท็บนั้นก่อน
-  const V = { calendar: viewCalendar, new: () => viewOrderForm(arg), mine: () => viewList('mine'), approve: viewApprove, all: () => viewList('all'), stats: viewStats, users: viewUsers, master: viewMaster, tr: () => viewTr(), trdash: () => viewTrDash(), crnew: () => viewCrNew(), ctrate: () => viewCtRates() };
+  const V = { calendar: viewCalendar, new: () => viewOrderForm(arg), mine: () => viewList('mine'), approve: viewApprove, all: () => viewList('all'), stats: viewStats, bill: viewBill, users: viewUsers, master: viewMaster, tr: () => viewTr(), trdash: () => viewTrDash(), crnew: () => viewCrNew(), ctrate: () => viewCtRates() };
   (V[v] || viewCalendar)();
   window.scrollTo(0, 0);
 }
@@ -827,7 +841,7 @@ function loadDay(ds) {
         <div><div class="text-sm font-semibold text-red-700 mb-1">ยานพาหนะใช้งาน (${vBusy.length})</div>${vBusy.map(v => `<div class="text-xs mb-1"><b>${esc(v.plate)}</b>${busyTxt(v.busy)}</div>`).join('') || '<div class="text-xs text-zinc-400">-</div>'}</div>
       </div>
       <p class="text-[11px] text-zinc-400 mt-2">ช่วงเวลาที่แสดงคือช่วงที่ติดงาน เวลาอื่นของวันถือว่าว่าง</p>
-      ${acc() === 'ALL' ? `<button class="btn btn-p btn-s mt-3 w-full" onclick="go('new', {date:'${ds}'})">➕ เปิดใบสั่งงานวันนี้</button>` : ''}`;
+      ${canOrder() ? `<button class="btn btn-p btn-s mt-3 w-full" onclick="go('new', {date:'${ds}'})">➕ เปิดใบสั่งงานวันนี้</button>` : ''}`;
   }, err);
 }
 
@@ -1547,7 +1561,7 @@ function viewApprove() {
 
 /* ===================== รายละเอียดใบสั่งงาน ===================== */
 const EV_LABEL = { CREATE: 'เปิดใบสั่งงาน', EDIT: 'แก้ไขใบสั่งงาน', RESUBMIT: 'แก้ไขและส่งขออนุมัติอีกครั้ง', APPROVE: 'อนุมัติใบสั่งงาน', RETURN: 'ส่งกลับแก้ไขใบสั่งงาน',
-  INV_CANCEL: 'ใบเบิกพัสดุ', SUBMIT: 'บันทึกปิดงาน (ส่งตรวจ)', EDIT_REQ: 'ขอให้ผู้อนุมัติแก้ไขใบสั่งงาน', CLOSE: 'ปิดงาน', REWORK: 'ตีกลับให้แก้ไขงาน', CANCEL: 'ยกเลิก', ADD_ITEMS: 'เพิ่มหมายเลข PEA', MERGE: 'เพิ่มงานซ้ำผู้ใช้ไฟรายเดียวกัน', TRANSFER: 'โอนงานให้ทีมอื่น', FORWARD: 'ขอส่งต่องานให้ช่างอื่น' };
+  INV_CANCEL: 'ใบเบิกพัสดุ', SUBMIT: 'บันทึกปิดงาน (ส่งตรวจ)', EDIT_REQ: 'ขอให้ผู้อนุมัติแก้ไขใบสั่งงาน', CLOSE: 'ปิดงาน', REWORK: 'ตีกลับให้แก้ไขงาน', CANCEL: 'ยกเลิก', ADD_ITEMS: 'เพิ่มหมายเลข PEA', MERGE: 'เพิ่มงานซ้ำผู้ใช้ไฟรายเดียวกัน', TRANSFER: 'โอนงานให้ทีมอื่น', FORWARD: 'ขอส่งต่องานให้ช่างอื่น', BILL: 'การปรับปรุงค่าไฟฟ้า (ผบร.)' };
 /* ช่องรูป 1 หัวข้อ (ใช้ทั้งรูปปิดงานและรูป WeSafe) */
 function photoSlot(k, ph, editable, max, pea) {
   return `<div class="slot ${ph.length ? 'okk' : ''}" data-kind="${k.code}" data-pea="${esc(pea)}">
@@ -2618,6 +2632,92 @@ function openReqMeterForm(wo, pea) {
     if (!canMeterForm(o, it)) return toast('มิเตอร์ประเภท ' + (S.boot.meterTypes[mtypeOf(it, o)] || '-') + ' ยังพิมพ์แบบฟอร์มไม่ได้ กรุณาเปิดใบสั่งงานแล้วแก้ไขผลการตรวจสอบก่อน', 'warn');
     printMeterForm(o, it);
   }, err);
+}
+/* ===================== การปรับปรุงค่าไฟฟ้า (2026-12-25.3) ===================== */
+/* แถบ 1: ใบสั่งย่อยที่ต้องปรับปรุงค่าไฟ (server เลือกจากผลตรวจสอบ) ค้น/กรองในหน้าเว็บ · แถบ 2: ใบสั่งงานอื่น ค้นที่ server */
+const BILL_L = { NEW: 'ยังไม่รับทราบ', ACK: 'รับทราบแล้ว รอปรับปรุงค่าไฟ', DONE: 'ปรับปรุงค่าไฟแล้ว' }, BILL_C = { NEW: '#c92a2a', ACK: '#e8a200', DONE: '#2b8a3e' }, BILL_PAGE = 50;
+const BL = { tab: 'adj', q: '', q2: '', st: '', n: BILL_PAGE, rows: null };
+/** ค้นบางส่วน หลักเดียวกับ billHit_ ใน Code.gs */
+function billHit(r, q) {
+  const b = S.boot, h = [r.wo_no, r.title, r.catLabel, r.pea, r.new_pea, r.ca, r.name, r.addr, r.mru, r.req_no, r.supervisor, r.by, r.cause, r.note, b.inspect[r.inspect] || '', b.statusLabel[r.status] || ''].join(' ').toLowerCase();
+  const tight = h.replace(/[\s-]/g, ''), pea = ' ' + r.pea + ' ' + r.new_pea;
+  return String(q || '').toLowerCase().split(/\s+/).filter(Boolean).every(t => { const n = t.replace(/-/g, '');
+    return h.includes(t) || (n && tight.includes(n)) || (/^0+\d+$/.test(n) && pea.includes(' ' + n.replace(/^0+/, ''))); });
+}
+function viewBill() {
+  const adj = BL.tab === 'adj'; BL.n = BILL_PAGE;
+  $('#view').innerHTML = `<div class="card p-3 sm:p-4"><h2 class="font-bold text-lg mb-2">การปรับปรุงค่าไฟฟ้า</h2>
+    <div class="bl-tabs" role="tablist"><button type="button" role="tab" data-bt="adj" aria-selected="${adj}" class="${adj ? 'on' : ''}">ต้องปรับปรุงค่าไฟ</button><button type="button" role="tab" data-bt="other" aria-selected="${!adj}" class="${adj ? '' : 'on'}">ค้นหาใบสั่งงานอื่น</button></div>
+    <label class="lb" for="blQ">ค้นหา</label><input id="blQ" type="search" class="inp" autocomplete="off" placeholder="CA, หมายเลข PEA, ชื่อผู้ใช้ไฟ หรือข้อมูลอื่น พิมพ์บางส่วนได้" value="${esc(adj ? BL.q : BL.q2)}">
+    <p class="text-xs text-zinc-500 mt-2">${adj ? 'ใบสั่งตรวจสอบมิเตอร์รายใหญ่และรายย่อย ที่ผลเป็นมิเตอร์ชำรุด ไฟรั่วลงดิน หรือละเมิดการใช้ไฟฟ้า' : 'ใบสั่งงานทุกประเภทที่ไม่อยู่ในรายการต้องปรับปรุงค่าไฟ'}</p>
+    ${adj ? '<div id="blF" class="flex flex-wrap gap-2 mt-3"></div>' : ''}<div id="blL" class="mt-3 grid gap-2"><div class="text-zinc-400 text-sm">กำลังโหลด…</div></div></div>`;
+  $$('[data-bt]').forEach(b => b.onclick = () => { if (BL.tab === b.dataset.bt) return; BL.tab = b.dataset.bt; viewBill(); });
+  const q = $('#blQ');
+  if (adj) {
+    q.oninput = () => { BL.q = q.value; BL.n = BILL_PAGE; if (BL.rows) billDraw(); };
+    cachedCall('billList', {}, rows => { BL.rows = rows; if (BL.tab === 'adj') billDraw(); }).catch(e => { if (S.view === 'bill' && BL.tab === 'adj' && !BL.rows) $('#blL').innerHTML = `<div class="text-red-700 text-sm">${esc(e.message)}</div>`; else err(e); });
+    return;
+  }
+  let tm = null, run = 0;
+  const load = () => { const me = ++run;
+    call('billSearch', { q: BL.q2 }, { silent: true }).then(r => {
+      if (me !== run || S.view !== 'bill' || BL.tab !== 'other' || $('#blQ') !== q) return;
+      $('#blL').innerHTML = `<div class="text-xs text-zinc-500">${BL.q2.trim() ? 'พบ' : 'ทั้งหมด'} ${r.total.toLocaleString('th-TH')} รายการ${r.total > r.rows.length ? ' แสดง ' + r.rows.length + ' รายการล่าสุด พิมพ์เพิ่มเพื่อให้แคบลง' : ''}</div>` + (r.rows.map(x => billCard(x)).join('') || '<div class="text-zinc-400 text-sm p-4 text-center">ไม่พบใบสั่งงาน ลองพิมพ์ให้สั้นลง หรือดูในแถบ "ต้องปรับปรุงค่าไฟ"</div>');
+      billBind($('#blL'));
+    }, e => { if (me === run && $('#blQ') === q) $('#blL').innerHTML = `<div class="text-red-700 text-sm">${esc(e.message)}</div>`; }); };
+  q.oninput = () => { BL.q2 = q.value; clearTimeout(tm); tm = setTimeout(load, 350); };
+  load();
+}
+function billDraw() {
+  const box = $('#blL'), fb = $('#blF'); if (!box || !fb) return;
+  const hit = BL.rows.filter(r => billHit(r, BL.q)), n = k => hit.filter(r => r.st === k).length, list = BL.st ? hit.filter(r => r.st === BL.st) : hit;
+  fb.innerHTML = [['', 'ทั้งหมด', hit.length]].concat(Object.keys(BILL_L).map(k => [k, BILL_L[k], n(k)])).map(([k, t, c]) => `<button type="button" class="bl-f ${BL.st === k ? 'on' : ''}" aria-pressed="${BL.st === k}" data-bf="${k}">${k ? `<i style="background:${BILL_C[k]}"></i>` : ''}${t} <b>${c}</b></button>`).join('');
+  fb.querySelectorAll('[data-bf]').forEach(b => b.onclick = () => { BL.st = b.dataset.bf; BL.n = BILL_PAGE; billDraw(); });
+  box.innerHTML = (list.slice(0, BL.n).map(r => billCard(r)).join('') || `<div class="text-zinc-400 text-sm p-4 text-center">${BL.rows.length ? 'ไม่พบรายการที่ตรงกับการค้นหา ลองค้นในแถบ "ค้นหาใบสั่งงานอื่น"' : 'ยังไม่มีใบสั่งงานที่ต้องปรับปรุงค่าไฟ'}</div>`)
+    + (list.length > BL.n ? `<button type="button" class="btn btn-o" data-bmore>แสดงเพิ่ม (เหลือ ${list.length - BL.n} รายการ)</button>` : '');
+  billBind(box);
+  const more = box.querySelector('[data-bmore]'); if (more) more.onclick = () => { BL.n += BILL_PAGE; billDraw(); };
+}
+/** การ์ด 1 รายการ ; r.st มีเฉพาะรายการที่ต้องปรับปรุงค่าไฟ */
+function billCard(r) {
+  const b = S.boot, m = r.result === 'DONE' ? measOf(r) : null, set = r.st && b.billSet, off = r.st && r.status !== 'CLOSED';
+  const who = (t, at, by) => at ? `<div class="text-xs text-zinc-600">${t} ${esc(thDT(at))} โดย ${esc(by)}</div>` : '';
+  const ins = r.inspect && b.inspect[r.inspect] ? esc(b.inspect[r.inspect]) + (r.cause ? ': ' + esc(r.cause) : '') : r.result === 'FAIL' ? 'ดำเนินการไม่ได้' : r.result ? 'ปฏิบัติงานแล้วเสร็จ' : 'ยังไม่บันทึกผล';
+  return `<div class="bl ${r.st ? 'bl-' + r.st : ''}" data-bw="${esc(r.wo_no)}" data-bp="${esc(r.key)}"><div class="flex flex-wrap gap-x-4 gap-y-2">
+    <div class="flex-1 min-w-[15rem]">
+      <div class="flex flex-wrap items-center gap-1.5">${r.st ? `<span class="pill blp-${r.st}">${BILL_L[r.st]}</span>` : ''}<b class="text-sm">${ins}</b></div>
+      <div class="font-semibold mt-1">${esc(r.name || 'ไม่มีชื่อผู้ใช้ไฟในใบสั่งงาน')}</div>
+      <div class="text-sm">CA <span class="font-mono">${esc(r.ca || '-')}</span> · PEA <span class="font-mono">${r.pea ? peaTxt(r.pea) : '-'}</span>${r.new_pea ? ` · มิเตอร์ใหม่ <span class="font-mono">${esc(r.new_pea)}</span>` : ''}</div>
+      ${r.addr ? `<div class="text-xs text-zinc-600">${esc(r.addr)}</div>` : ''}
+      ${r.note ? `<div class="text-sm mt-1">หมายเหตุ: ${esc(r.note)}</div>` : ''}
+      ${m ? `<div class="text-xs text-zinc-700 mt-1">${measText(m)}</div>` : ''}
+      <div class="text-xs text-zinc-600 mt-1">${esc(r.cat ? r.cat + ' ' + r.catLabel : r.title)}${r.at ? ' · บันทึกผล ' + esc(thDT(r.at)) + ' โดย ' + esc(r.by) : ' · ปฏิบัติงาน ' + esc(thDT(r.start_at)) + (r.supervisor ? ' · ' + esc(r.supervisor) : '')}</div>
+    </div>
+    <div class="w-full sm:w-64 sm:shrink-0">
+      ${set ? `<label class="bl-ck"><input type="checkbox" data-bs="ACK" ${r.st !== 'NEW' ? 'checked' : ''} ${r.st === 'DONE' ? 'disabled' : ''}>รับทราบใบงานแล้ว</label>` : ''}${who('รับทราบ', r.ack_at, r.ack_by)}
+      ${set ? `<label class="bl-ck"><input type="checkbox" data-bs="DONE" ${r.st === 'DONE' ? 'checked' : ''}>ปรับปรุงค่าไฟฟ้าแล้ว</label>` : ''}${who('ปรับปรุงค่าไฟ', r.adj_at, r.adj_by)}
+      ${r.changed ? `<div class="text-xs bg-amber-100 text-amber-900 rounded-lg p-2 mt-1">⚠ ผลตรวจสอบถูกแก้ไขหลังจาก ผบร. เลือกสถานะไว้${set ? ' <button type="button" class="underline font-semibold" data-brev>ตรวจทานแล้ว</button>' : ''}</div>` : ''}
+      <div class="flex flex-wrap items-center gap-2 mt-2"><button type="button" class="btn btn-o btn-s" data-bo>ดูใบสั่งงาน</button><span class="font-mono text-xs">${esc(r.wo_no)}</span>${stPill(r.status)}</div>
+      ${off ? '<div class="text-xs text-amber-800 mt-1">ใบสั่งงานยังไม่ปิด ผลตรวจสอบอาจถูกแก้ไขได้</div>' : ''}
+    </div></div></div>`;
+}
+function billBind(box) {
+  box.querySelectorAll('[data-bw]').forEach(el => {
+    const wo = el.dataset.bw, pea = el.dataset.bp, r = (BL.rows || []).find(x => x.wo_no === wo && x.key === pea);
+    el.querySelector('[data-bo]').onclick = () => openOrder(wo);
+    const save = st => call('billSet', { wo_no: wo, pea_no: pea, status: st }).then(x => {
+      BL.rows = BL.rows.map(y => y.wo_no === wo && y.key === pea ? Object.assign({}, y, { ack_at: '', ack_by: '', adj_at: '', adj_by: '' }, x) : y);
+      Object.keys(CACHE).filter(k => k.indexOf('billList') === 0).forEach(k => delete CACHE[k]);
+      toast('บันทึกแล้ว: ' + BILL_L[st]); if (S.view === 'bill') billDraw(); refreshCounts();
+    }, e => { err(e); if (S.view === 'bill') billDraw(); });
+    el.querySelectorAll('[data-bs]').forEach(c => c.onchange = async () => {
+      if (c.checked) return save(c.dataset.bs);
+      const to = c.dataset.bs === 'DONE' ? 'ACK' : 'NEW';   // เอาเครื่องหมายออก = ย้อนสถานะ
+      const ok = await ask('ย้อนสถานะเป็น "' + BILL_L[to] + '"', esc(r.name || '') + ' · PEA ' + esc(r.pea || '-') + '<br>วันเวลาและชื่อผู้บันทึกของขั้นนี้จะถูกลบ แต่ยังมีในประวัติใบสั่งงาน', 'ย้อนสถานะ');
+      if (ok) save(to); else c.checked = true;
+    });
+    const rv = el.querySelector('[data-brev]'); if (rv) rv.onclick = () => save(r.st);
+  });
 }
 /* ===================== Dashboard ผลการวัดโหลดหม้อแปลง (kW / kWh รายชั่วโมง) ===================== */
 const TD = { date: '', group: '', tr: '', mode: 'kw' };
