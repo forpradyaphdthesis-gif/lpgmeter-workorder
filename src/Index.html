@@ -132,6 +132,8 @@
   .bl { border: 1px solid #ece6f2; border-left: 6px solid #adb5bd; border-radius: 12px; padding: .65rem .8rem; background: #fff; }
   .bl-NEW { border-left-color: #c92a2a; background: #fff5f5; } .bl-ACK { border-left-color: #e8a200; background: #fffbea; } .bl-DONE { border-left-color: #2b8a3e; background: #f1fbf3; }
   .blp-NEW { background: #c92a2a; color: #fff; } .blp-ACK { background: #ffd43b; color: #4a3500; } .blp-DONE { background: #2b8a3e; color: #fff; }
+  .bl.sel { box-shadow: 0 0 0 2px var(--p); } .bl-pick { display: flex; align-items: flex-start; padding-top: .1rem; cursor: pointer; } .bl-pick input, .bl-all input { width: 1.35rem; height: 1.35rem; accent-color: var(--p); flex-shrink: 0; }
+  .bl-all { display: inline-flex; align-items: center; gap: .5rem; font-size: .9rem; font-weight: 600; cursor: pointer; }
   .bl-tabs { display: flex; gap: .25rem; border-bottom: 2px solid #ece6f2; margin-bottom: .75rem; }
   .bl-tabs button { padding: .5rem .8rem; font-weight: 600; font-size: .9rem; color: #5d5266; border-bottom: 3px solid transparent; margin-bottom: -2px; }
   .bl-tabs button.on { color: var(--p); border-bottom-color: var(--p); }
@@ -193,7 +195,7 @@ window.addEventListener('error', function (e) {
 const START_PAGE = (function () {   /* GitHub Pages อ่านจาก ?page=register (Apps Script ดูท้ายไฟล์) */
   try { return new URLSearchParams(location.search).get('page') || ''; } catch (e) { return ''; }
 })();
-const APP_VERSION = '2026-12-25.6';
+const APP_VERSION = '2026-12-25.7';
 try { document.getElementById('verTxt').textContent = 'เวอร์ชัน ' + APP_VERSION; } catch (e) {}   // เลขบนหน้า login มาจากตัวแปรนี้เสมอ (กันลืมแก้ในสองที่)
 // Apps Script ตัดข้อความระหว่างเครื่องหมายคอมเมนต์ออกจากสคริปต์ จึงห้ามมีสแลชตามด้วยดอกจันในสตริง (เช่น image/ดอกจัน) ต้องต่อสตริงแบบนี้แทน
 const IMG_ACCEPT = 'image/' + '*';
@@ -511,10 +513,11 @@ function showAuth(mode) {
   $('#lP').onkeydown = e => { if (e.key === 'Enter') go(); };
 }
 function clearSession() {
+  billReset();
   S.token = null; S.user = null; S.ver = ''; Object.keys(CACHE).forEach(k => delete CACHE[k]);
   try { ['wo_token', BOOT_KEY, CACHE_KEY].forEach(k => localStorage.removeItem(k)); } catch (e) {}
 }
-function logout() { call('logout', { token: S.token }, { silent: true }).catch(() => {}); clearSession(); showAuth('login'); }
+function logout() { if (BL.pend.size) return toast('กำลังบันทึกสถานะการปรับปรุงค่าไฟฟ้า ' + BL.pend.size + ' รายการ กรุณารอสักครู่แล้วออกจากระบบอีกครั้ง', 'warn'); call('logout', { token: S.token }, { silent: true }).catch(() => {}); clearSession(); showAuth('login'); }
 function openAccount() {
   call('myAccount').then(a => {
     const el = modal(`<h3 class="font-bold text-lg mb-3">บัญชีของฉัน</h3>
@@ -2636,7 +2639,9 @@ function openReqMeterForm(wo, pea) {
 /* ===================== การปรับปรุงค่าไฟฟ้า (2026-12-25.3) ===================== */
 /* แถบ 1: ใบสั่งย่อยที่ต้องปรับปรุงค่าไฟ (server เลือกจากผลตรวจสอบ) ค้น/กรองในหน้าเว็บ · แถบ 2: ใบสั่งงานอื่น ค้นที่ server */
 const BILL_L = { NEW: 'ยังไม่รับทราบ', ACK: 'รับทราบแล้ว รอปรับปรุงค่าไฟ', DONE: 'ปรับปรุงค่าไฟแล้ว' }, BILL_C = { NEW: '#c92a2a', ACK: '#e8a200', DONE: '#2b8a3e' }, BILL_PAGE = 50;
-const BL = { tab: 'adj', q: '', q2: '', d1: '', d2: '', st: '', n: BILL_PAGE, rows: null, rows2: [] };
+const BL = { tab: 'adj', q: '', q2: '', d1: '', d2: '', st: '', n: BILL_PAGE, rows: null, rows2: [],
+  base: [], sel: new Set(), pend: new Map(), queue: [], busy: false };   // base = ข้อมูลจาก server · sel = ที่เลือกไว้ · pend = สถานะที่แสดงแล้วแต่กำลังบันทึก
+const billK = r => r.wo_no + '|' + r.key;
 /** ค้นบางส่วน หลักเดียวกับ billHit_ ใน Code.gs */
 function billHit(r, q) {
   const b = S.boot, h = [r.wo_no, r.title, r.catLabel, r.pea, r.new_pea, r.ca, r.name, r.addr, r.mru, r.req_no, r.supervisor, r.by, r.cause, r.note, b.inspect[r.inspect] || '', b.statusLabel[r.status] || ''].join(' ').toLowerCase();
@@ -2644,18 +2649,19 @@ function billHit(r, q) {
   return String(q || '').toLowerCase().split(/\s+/).filter(Boolean).every(t => { const n = t.replace(/-/g, '');
     return h.includes(t) || (n && tight.includes(n)) || (/^0+\d+$/.test(n) && pea.includes(' ' + n.replace(/^0+/, ''))); });
 }
-/** ช่วงวันที่เปิดใบสั่งงาน (2026-12-25.6) หลักเดียวกับ billIn_ ใน Code.gs ; ใช้ช่วงเดียวกันทั้งสองแถบ */
-const billIn = r => { const d = String(r.open_at || '').slice(0, 10); return (!BL.d1 || d >= BL.d1) && (!BL.d2 || (!!d && d <= BL.d2)); };
+/** ช่วงวันที่ผู้ตรวจสอบปิดใบงาน (2026-12-25.7) หลักเดียวกับ billIn_ ใน Code.gs ; ใช้ช่วงเดียวกันทั้งสองแถบ ; เลือกช่วงแล้ว ใบที่ยังไม่ปิดไม่แสดง */
+const billIn = r => { const d = String(r.closed_at || '').slice(0, 10); return (!BL.d1 && !BL.d2) || (!!d && (!BL.d1 || d >= BL.d1) && (!BL.d2 || d <= BL.d2)); };
 function viewBill() {
   const adj = BL.tab === 'adj'; BL.n = BILL_PAGE;
   $('#view').innerHTML = `<div class="card p-3 sm:p-4"><h2 class="font-bold text-lg mb-2">การปรับปรุงค่าไฟฟ้า</h2>
     <div class="bl-tabs" role="tablist"><button type="button" role="tab" data-bt="adj" aria-selected="${adj}" class="${adj ? 'on' : ''}">ต้องปรับปรุงค่าไฟ</button><button type="button" role="tab" data-bt="other" aria-selected="${!adj}" class="${adj ? '' : 'on'}">ค้นหาใบสั่งงานอื่น</button></div>
     <label class="lb" for="blQ">ค้นหา</label><input id="blQ" type="search" class="inp" autocomplete="off" placeholder="CA, หมายเลข PEA, ชื่อผู้ใช้ไฟ หรือข้อมูลอื่น พิมพ์บางส่วนได้" value="${esc(adj ? BL.q : BL.q2)}">
-    <div class="flex flex-wrap items-end gap-2 mt-2"><div class="flex-1 min-w-[9rem] sm:flex-none sm:w-52"><label class="lb">วันที่เปิดใบสั่ง ตั้งแต่</label><input id="blD1" type="date" class="inp" value="${BL.d1}"></div>
-      <div class="flex-1 min-w-[9rem] sm:flex-none sm:w-52"><label class="lb">ถึงวันที่</label><input id="blD2" type="date" class="inp" value="${BL.d2}"></div>
+    <div class="flex flex-wrap items-end gap-2 mt-2"><div class="flex-1 min-w-[9rem] sm:flex-none sm:w-52"><label class="lb">วันที่ปิดใบงาน ตั้งแต่</label><input id="blD1" type="date" class="inp" value="${BL.d1}"></div>
+      <div class="flex-1 min-w-[9rem] sm:flex-none sm:w-52"><label class="lb">วันที่ปิดใบงาน ถึง</label><input id="blD2" type="date" class="inp" value="${BL.d2}"></div>
       <button type="button" class="btn btn-o" style="${BL.d1 || BL.d2 ? '' : 'display:none'}" id="blDx">ล้างวันที่</button></div>
+    <p class="text-xs text-[#5b2c83] mt-1">กรองจากวันที่ผู้ตรวจสอบปิดใบงาน เมื่อเลือกช่วงวันที่ ใบที่ยังไม่ปิดจะไม่แสดง</p>
     <p class="text-xs text-zinc-500 mt-2">${adj ? 'ใบสั่งตรวจสอบมิเตอร์รายใหญ่และรายย่อย ที่ผลเป็นมิเตอร์ชำรุด ไฟรั่วลงดิน หรือละเมิดการใช้ไฟฟ้า' : 'ใบสั่งงานทุกประเภทที่ไม่อยู่ในรายการต้องปรับปรุงค่าไฟ'}</p>
-    ${adj ? '<div id="blF" class="flex flex-wrap gap-2 mt-3"></div>' : ''}<div id="blL" class="mt-3 grid gap-2"><div class="text-zinc-400 text-sm">กำลังโหลด…</div></div></div>`;
+    ${adj ? '<div id="blF" class="flex flex-wrap gap-2 mt-3"></div>' : ''}<div id="blL" class="mt-3 grid gap-2"><div class="text-zinc-400 text-sm">กำลังโหลด…</div></div>${adj ? '<div id="blB"></div>' : ''}</div>`;
   $$('[data-bt]').forEach(b => b.onclick = () => { if (BL.tab === b.dataset.bt) return; BL.tab = b.dataset.bt; viewBill(); });
   const q = $('#blQ'), d1 = $('#blD1'), d2 = $('#blD2');
   let reload = () => { BL.n = BILL_PAGE; if (BL.rows) billDraw(); };
@@ -2665,7 +2671,7 @@ function viewBill() {
   $('#blDx').onclick = () => setD('', '');
   if (adj) {
     q.oninput = () => { BL.q = q.value; BL.n = BILL_PAGE; if (BL.rows) billDraw(); };
-    cachedCall('billList', {}, rows => { BL.rows = rows; if (BL.tab === 'adj') billDraw(); }).catch(e => { if (S.view === 'bill' && BL.tab === 'adj' && !BL.rows) $('#blL').innerHTML = `<div class="text-red-700 text-sm">${esc(e.message)}</div>`; else err(e); });
+    cachedCall('billList', {}, rows => { BL.base = rows; billMix(); if (BL.tab === 'adj') billDraw(); }).catch(e => { if (S.view === 'bill' && BL.tab === 'adj' && !BL.rows) $('#blL').innerHTML = `<div class="text-red-700 text-sm">${esc(e.message)}</div>`; else err(e); });
     return;
   }
   let tm = null, run = 0;
@@ -2679,38 +2685,90 @@ function viewBill() {
   q.oninput = () => { BL.q2 = q.value; clearTimeout(tm); tm = setTimeout(load, 350); };
   reload = load; load();
 }
+/** รายการที่แสดง = ข้อมูลจาก server + สถานะที่เพิ่งเลือกและกำลังบันทึกอยู่เบื้องหลัง */
+function billMix() {
+  BL.rows = BL.base.map(r => { const p = BL.pend.get(billK(r)); if (!p) return r;
+    const on = p.st !== 'NEW', done = p.st === 'DONE', keep = (k, use, v) => use ? r[k] || v : '';
+    return Object.assign({}, r, { st: p.st, saving: true, changed: false, ack_at: keep('ack_at', on, p.at), ack_by: keep('ack_by', on, p.by), adj_at: keep('adj_at', done, p.at), adj_by: keep('adj_by', done, p.by) }); });
+  const has = new Set(BL.rows.map(billK)); BL.sel.forEach(k => { if (!has.has(k)) BL.sel.delete(k); });
+}
+/** เปลี่ยนสถานะ 1 หรือหลายรายการ: หน้าจอเปลี่ยนทันที แล้วบันทึกเบื้องหลังทีละชุด (ไม่ต้องรอ) ; บันทึกไม่สำเร็จ = คืนสถานะเดิมและแจ้งเตือน */
+function billSave(rows, st) {
+  const at = nowStamp(), by = S.user.name;
+  rows.filter(r => !BL.pend.has(billK(r))).forEach(r => { BL.pend.set(billK(r), { st: st, at: at, by: by }); BL.queue.push({ k: billK(r), st: st, wo_no: r.wo_no, pea_no: r.key }); BL.sel.delete(billK(r)); });
+  billMix(); billShow(); billPump();
+}
+function billShow() { if (S.view === 'bill' && BL.tab === 'adj') billDraw(); }
+function billPump() {
+  if (BL.busy || !BL.queue.length) return;
+  const st = BL.queue[0].st, me = S.token; let m = 0; while (m < BL.queue.length && m < 500 && BL.queue[m].st === st) m++;
+  const part = BL.queue.splice(0, m); BL.busy = true;
+  const end = () => { if (S.token !== me) return false; BL.busy = false; part.forEach(x => BL.pend.delete(x.k)); Object.keys(CACHE).filter(k => k.indexOf('billList') === 0).forEach(k => delete CACHE[k]); return true; };
+  call('billSet', { status: st, items: part.map(x => ({ wo_no: x.wo_no, pea_no: x.pea_no })) }, { silent: true }).then(r => {
+    if (!end()) return;
+    const got = {}; r.rows.forEach(x => { got[billK(x)] = x; });
+    BL.base = BL.base.map(y => got[billK(y)] ? Object.assign({}, y, got[billK(y)]) : y);
+    if (r.skipped.length) toast(r.skipped.length + ' รายการไม่ได้บันทึก เพราะผลตรวจสอบถูกแก้ไขแล้ว: PEA ' + r.skipped.slice(0, 5).map(x => x.key || x.wo_no).join(', '), 'warn');
+    else toast('บันทึกแล้ว ' + r.rows.length + ' รายการ: ' + BILL_L[st]);
+    billMix(); billShow(); if (BL.queue.length) billPump(); else refreshCounts();
+  }, e => { if (!end()) return toast('ยังไม่ได้บันทึกสถานะการปรับปรุงค่าไฟฟ้า ' + part.length + ' รายการ เพราะหมดเวลาเข้าสู่ระบบ กรุณาเข้าสู่ระบบแล้วเลือกใหม่', 'err'); toast('บันทึกไม่สำเร็จ ' + part.length + ' รายการ กลับเป็นสถานะเดิมแล้ว: ' + (e.message || e), 'err'); billMix(); billShow(); billPump(); });
+}
+window.addEventListener('beforeunload', e => { if (BL.pend.size) { e.preventDefault(); e.returnValue = ''; } });   // ปิดหน้าเว็บขณะยังบันทึกไม่เสร็จ: ให้เบราว์เซอร์ถามก่อน
+/** ล้างข้อมูลของเมนูนี้เมื่อออกจากระบบ */
+function billReset() { Object.assign(BL, { tab: 'adj', q: '', q2: '', d1: '', d2: '', st: '', rows: null, rows2: [], base: [], queue: [], busy: false }); BL.sel.clear(); BL.pend.clear(); }
+/** เปลี่ยนสถานะรายการที่เลือกไว้ ; มีรายการที่จะย้อนสถานะ = ให้ยืนยันก่อน */
+async function billBulk(st) {
+  const R = { NEW: 0, ACK: 1, DONE: 2 }, rows = BL.rows.filter(r => BL.sel.has(billK(r))), go2 = rows.filter(r => r.st !== st), back = go2.filter(r => R[r.st] > R[st]);
+  if (!go2.length) return toast('รายการที่เลือกเป็น "' + BILL_L[st] + '" อยู่แล้ว', 'warn');
+  if (back.length && !(await ask('เปลี่ยนเป็น "' + BILL_L[st] + '" ' + go2.length + ' รายการ', '<b>' + back.length + ' รายการจะย้อนสถานะ</b> วันเวลาและชื่อผู้บันทึกของขั้นที่ย้อนจะถูกลบ แต่ยังมีในประวัติใบสั่งงาน', 'เปลี่ยนสถานะ'))) return;
+  rows.filter(r => r.st === st).forEach(r => BL.sel.delete(billK(r)));
+  billSave(go2, st);
+}
 function billDraw() {
-  const box = $('#blL'), fb = $('#blF'); if (!box || !fb) return;
-  const hit = BL.rows.filter(r => billIn(r) && billHit(r, BL.q)), n = k => hit.filter(r => r.st === k).length, list = BL.st ? hit.filter(r => r.st === BL.st) : hit;
-  fb.innerHTML = [['', 'ทั้งหมด', hit.length]].concat(Object.keys(BILL_L).map(k => [k, BILL_L[k], n(k)])).map(([k, t, c]) => `<button type="button" class="bl-f ${BL.st === k ? 'on' : ''}" aria-pressed="${BL.st === k}" data-bf="${k}">${k ? `<i style="background:${BILL_C[k]}"></i>` : ''}${t} <b>${c}</b></button>`).join('');
+  const box = $('#blL'), fb = $('#blF'), bar = $('#blB'); if (!box || !fb) return;
+  const word = BL.rows.filter(r => billHit(r, BL.q)), hit = word.filter(billIn), n = k => hit.filter(r => r.st === k).length, list = BL.st ? hit.filter(r => r.st === BL.st) : hit;
+  const range = BL.d1 || BL.d2, openN = range ? word.filter(r => !r.closed_at).length : 0;
+  fb.innerHTML = [['', 'ทั้งหมด', hit.length]].concat(Object.keys(BILL_L).map(k => [k, BILL_L[k], n(k)])).map(([k, t, c]) => `<button type="button" class="bl-f ${BL.st === k ? 'on' : ''}" aria-pressed="${BL.st === k}" data-bf="${k}">${k ? `<i style="background:${BILL_C[k]}"></i>` : ''}${t} <b>${c}</b></button>`).join('')
+    + (openN ? `<div class="basis-full text-xs text-amber-800">ไม่ได้แสดง ${openN} รายการที่ใบงานยังไม่ปิด</div>` : '');
   fb.querySelectorAll('[data-bf]').forEach(b => b.onclick = () => { BL.st = b.dataset.bf; BL.n = BILL_PAGE; billDraw(); });
-  box.innerHTML = (list.slice(0, BL.n).map(r => billCard(r)).join('') || `<div class="text-zinc-400 text-sm p-4 text-center">${BL.rows.length ? 'ไม่พบรายการที่ตรงกับคำค้นหรือช่วงวันที่ ลองค้นในแถบ "ค้นหาใบสั่งงานอื่น"' : 'ยังไม่มีใบสั่งงานที่ต้องปรับปรุงค่าไฟ'}</div>`)
+  const can = S.boot.billSet ? list.filter(r => !r.saving) : [], on = can.filter(r => BL.sel.has(billK(r))).length;
+  box.innerHTML = (can.length ? `<label class="bl-all"><input type="checkbox" id="blAll" ${on === can.length ? 'checked' : ''}>เลือกทั้งหมด ${can.length} รายการ${BL.st || BL.q.trim() || range ? 'ตามตัวกรอง' : ''}</label>` : '')
+    + (list.slice(0, BL.n).map(r => billCard(r)).join('') || `<div class="text-zinc-400 text-sm p-4 text-center">${BL.rows.length ? 'ไม่พบรายการที่ตรงกับคำค้น สถานะ หรือช่วงวันที่ปิดใบงาน ลองค้นในแถบ "ค้นหาใบสั่งงานอื่น"' : 'ยังไม่มีใบสั่งงานที่ต้องปรับปรุงค่าไฟ'}</div>`)
     + (list.length > BL.n ? `<button type="button" class="btn btn-o" data-bmore>แสดงเพิ่ม (เหลือ ${list.length - BL.n} รายการ)</button>` : '');
   billBind(box);
   const more = box.querySelector('[data-bmore]'); if (more) more.onclick = () => { BL.n += BILL_PAGE; billDraw(); };
+  const al = box.querySelector('#blAll'); if (al) { al.indeterminate = on > 0 && on < can.length; al.onchange = () => { can.forEach(r => al.checked ? BL.sel.add(billK(r)) : BL.sel.delete(billK(r))); billDraw(); }; }
+  // แถบล่าง: ใบที่เลือกไว้ (จำข้ามการค้นหา/ตัวกรอง) และสถานะการบันทึก
+  const shown = new Set(list.map(billK)), out = [...BL.sel].filter(k => !shown.has(k)).length, sv = BL.pend.size;
+  bar.className = BL.sel.size || sv ? 'ct-bar mt-3' : '';
+  bar.innerHTML = BL.sel.size || sv ? `<div class="text-sm flex-1 basis-full lg:basis-0">${BL.sel.size ? `<b>เลือกแล้ว ${BL.sel.size} รายการ</b>${out ? ` <span class="text-amber-800">(${out} รายการอยู่นอกตัวกรองตอนนี้)</span>` : ''}` : ''}${sv ? ` <span class="text-zinc-600">กำลังบันทึก ${sv} รายการ…</span>` : ''}</div>
+    ${BL.sel.size ? `<button type="button" class="btn btn-s blp-ACK" data-bb="ACK">รับทราบแล้ว</button><button type="button" class="btn btn-s blp-DONE" data-bb="DONE">ปรับปรุงค่าไฟแล้ว</button><button type="button" class="btn btn-o btn-s" data-bb="NEW">ยังไม่รับทราบ</button><button type="button" class="btn btn-o btn-s" data-bclr>ล้างที่เลือก</button>` : ''}` : '';
+  bar.querySelectorAll('[data-bb]').forEach(b => b.onclick = () => billBulk(b.dataset.bb));
+  const cl = bar.querySelector('[data-bclr]'); if (cl) cl.onclick = () => { BL.sel.clear(); billDraw(); };
 }
 /** การ์ด 1 รายการ ; r.st มีเฉพาะรายการที่ต้องปรับปรุงค่าไฟ */
 function billCard(r) {
-  const b = S.boot, m = r.result === 'DONE' ? measOf(r) : null, set = r.st && b.billSet, off = r.st && r.status !== 'CLOSED';
+  const b = S.boot, m = r.result === 'DONE' ? measOf(r) : null, set = r.st && b.billSet, off = r.st && r.status !== 'CLOSED', dis = r.saving ? 'disabled' : '', on = set && BL.sel.has(billK(r));
   const who = (t, at, by) => at ? `<div class="text-xs text-zinc-600">${t} ${esc(thDT(at))} โดย ${esc(by)}</div>` : '';
   const ins = r.inspect && b.inspect[r.inspect] ? esc(b.inspect[r.inspect]) + (r.cause ? ': ' + esc(r.cause) : '') : r.result === 'FAIL' ? 'ดำเนินการไม่ได้' : r.result ? 'ปฏิบัติงานแล้วเสร็จ' : 'ยังไม่บันทึกผล';
-  return `<div class="bl ${r.st ? 'bl-' + r.st : ''}" data-bw="${esc(r.wo_no)}" data-bp="${esc(r.key)}"><div class="flex flex-wrap gap-x-4 gap-y-2">
-    <div class="flex-1 min-w-[15rem]">
-      <div class="flex flex-wrap items-center gap-1.5">${r.st ? `<span class="pill blp-${r.st}">${BILL_L[r.st]}</span>` : ''}<b class="text-sm">${ins}</b></div>
+  return `<div class="bl ${r.st ? 'bl-' + r.st : ''} ${on ? 'sel' : ''}" data-bw="${esc(r.wo_no)}" data-bp="${esc(r.key)}"><div class="flex gap-3">
+    ${set ? `<label class="bl-pick"><input type="checkbox" data-bpick aria-label="เลือก ${esc(r.name || r.pea || r.wo_no)}" ${on ? 'checked' : ''} ${dis}></label>` : ''}<div class="flex flex-wrap gap-x-4 gap-y-2 flex-1 min-w-0">
+    <div class="flex-1 min-w-[14rem]">
+      <div class="flex flex-wrap items-center gap-1.5">${r.st ? `<span class="pill blp-${r.st}">${BILL_L[r.st]}</span>` : ''}<b class="text-sm">${ins}</b>${r.saving ? '<span class="text-xs text-zinc-600">กำลังบันทึก…</span>' : ''}</div>
       <div class="font-semibold mt-1">${esc(r.name || 'ไม่มีชื่อผู้ใช้ไฟในใบสั่งงาน')}</div>
       <div class="text-sm">CA <span class="font-mono">${esc(r.ca || '-')}</span> · PEA <span class="font-mono">${r.pea ? peaTxt(r.pea) : '-'}</span>${r.new_pea ? ` · มิเตอร์ใหม่ <span class="font-mono">${esc(r.new_pea)}</span>` : ''}</div>
       ${r.addr ? `<div class="text-xs text-zinc-600">${esc(r.addr)}</div>` : ''}
       ${r.note ? `<div class="text-sm mt-1">หมายเหตุ: ${esc(r.note)}</div>` : ''}
       ${m ? `<div class="text-xs text-zinc-700 mt-1">${measText(m)}</div>` : ''}
-      <div class="text-xs text-zinc-600 mt-1">${esc(r.cat ? r.cat + ' ' + r.catLabel : r.title)} · เปิดใบสั่ง ${esc(thDate(r.open_at))}${r.at ? ' · บันทึกผล ' + esc(thDT(r.at)) + ' โดย ' + esc(r.by) : ' · ปฏิบัติงาน ' + esc(thDT(r.start_at)) + (r.supervisor ? ' · ' + esc(r.supervisor) : '')}</div>
+      <div class="text-xs text-zinc-600 mt-1">${esc(r.cat ? r.cat + ' ' + r.catLabel : r.title)}${r.closed_at ? ' · ปิดใบงาน ' + esc(thDate(r.closed_at)) : ''}${r.at ? ' · บันทึกผล ' + esc(thDT(r.at)) + ' โดย ' + esc(r.by) : ' · ปฏิบัติงาน ' + esc(thDT(r.start_at)) + (r.supervisor ? ' · ' + esc(r.supervisor) : '')}</div>
     </div>
     <div class="w-full sm:w-64 sm:shrink-0">
-      ${set ? `<label class="bl-ck"><input type="checkbox" data-bs="ACK" ${r.st !== 'NEW' ? 'checked' : ''} ${r.st === 'DONE' ? 'disabled' : ''}>รับทราบใบงานแล้ว</label>` : ''}${who('รับทราบ', r.ack_at, r.ack_by)}
-      ${set ? `<label class="bl-ck"><input type="checkbox" data-bs="DONE" ${r.st === 'DONE' ? 'checked' : ''}>ปรับปรุงค่าไฟฟ้าแล้ว</label>` : ''}${who('ปรับปรุงค่าไฟ', r.adj_at, r.adj_by)}
+      ${set ? `<label class="bl-ck"><input type="checkbox" data-bs="ACK" ${r.st !== 'NEW' ? 'checked' : ''} ${r.st === 'DONE' ? 'disabled' : dis}>รับทราบใบงานแล้ว</label>` : ''}${who('รับทราบ', r.ack_at, r.ack_by)}
+      ${set ? `<label class="bl-ck"><input type="checkbox" data-bs="DONE" ${r.st === 'DONE' ? 'checked' : ''} ${dis}>ปรับปรุงค่าไฟฟ้าแล้ว</label>` : ''}${who('ปรับปรุงค่าไฟ', r.adj_at, r.adj_by)}
       ${r.changed ? `<div class="text-xs bg-amber-100 text-amber-900 rounded-lg p-2 mt-1">⚠ ผลตรวจสอบถูกแก้ไขหลังจาก ผบร. เลือกสถานะไว้${set ? ' <button type="button" class="underline font-semibold" data-brev>ตรวจทานแล้ว</button>' : ''}</div>` : ''}
       <div class="flex flex-wrap items-center gap-2 mt-2"><button type="button" class="btn btn-o btn-s" data-bo>${r.key ? 'ดูใบสั่งย่อย' : 'ดูใบสั่งงาน'}</button><span class="font-mono text-xs">${esc(r.wo_no)}</span>${stPill(r.status)}</div>
       ${off ? '<div class="text-xs text-amber-800 mt-1">ใบสั่งงานยังไม่ปิด ผลตรวจสอบอาจถูกแก้ไขได้</div>' : ''}
-    </div></div></div>`;
+    </div></div></div></div>`;
 }
 /** ดูเฉพาะใบสั่งย่อยของผู้ใช้ไฟรายที่เลือก แบบอ่านอย่างเดียว (2026-12-25.4) ; ทั้งใบดูที่เมนูใบงานทั้งหมด */
 function billOpen(r) {
@@ -2730,7 +2788,7 @@ function billOpen(r) {
         ${i.file_id ? `<div class="mt-2 w-full max-w-sm aspect-[4/3] bg-zinc-100 rounded-lg overflow-hidden text-xs text-zinc-400 flex items-center justify-center" data-photo="${esc(i.file_id)}">กำลังโหลดรูป…</div>` : ''}
         ${r.key ? swBlock(o, i, false) : ''}${kinds.length ? `<div class="grid sm:grid-cols-2 gap-2 mt-2">${kinds.map(k => photoSlot(Object.assign({}, k, { required: false }), own.filter(p => p.kind === k.code), false, 0, '')).join('')}</div>` : ''}${wsBlock(o, r.key, false)}
         ${btns ? `<div class="flex flex-wrap gap-2 mt-3">${btns}</div>` : ''}
-      ${head('ใบสั่งงาน')}${row('เลขที่', '<span class="font-mono">' + esc(o.wo_no) + '</span> ' + stPill(o.status))}${row('หมวดหมู่', esc(o.categoryLabel || o.sugCategoryLabel || '-'))}${row('ผู้ควบคุมงาน', esc(o.supervisor_name || '-'))}${row('เปิดใบสั่ง', esc(thDT(o.created_at)))}${row('ปฏิบัติงาน', esc(thDT(o.start_at)))}`, { wide: true });
+      ${head('ใบสั่งงาน')}${row('เลขที่', '<span class="font-mono">' + esc(o.wo_no) + '</span> ' + stPill(o.status))}${row('หมวดหมู่', esc(o.categoryLabel || o.sugCategoryLabel || '-'))}${row('ผู้ควบคุมงาน', esc(o.supervisor_name || '-'))}${row('เปิดใบสั่ง', esc(thDT(o.created_at)))}${o.status === 'CLOSED' && o.closed_at ? row('ปิดใบงาน', esc(thDT(o.closed_at)) + ' โดย ' + esc(o.closed_by)) : ''}${row('ปฏิบัติงาน', esc(thDT(o.start_at)))}`, { wide: true });
     showPhotos(el);
     const mf = el.querySelector('[data-mf]'); if (mf) mf.onclick = () => printMeterForm(o, i);
     el.querySelectorAll('[data-rf]').forEach(x => x.onclick = () => printReadForm(o, i, x.dataset.rf));
@@ -2740,11 +2798,8 @@ function billBind(box) {
   box.querySelectorAll('[data-bw]').forEach(el => {
     const wo = el.dataset.bw, pea = el.dataset.bp, r = ((BL.tab === 'adj' ? BL.rows : BL.rows2) || []).find(x => x.wo_no === wo && x.key === pea);
     el.querySelector('[data-bo]').onclick = () => billOpen(r);
-    const save = st => call('billSet', { wo_no: wo, pea_no: pea, status: st }).then(x => {
-      BL.rows = BL.rows.map(y => y.wo_no === wo && y.key === pea ? Object.assign({}, y, { ack_at: '', ack_by: '', adj_at: '', adj_by: '' }, x) : y);
-      Object.keys(CACHE).filter(k => k.indexOf('billList') === 0).forEach(k => delete CACHE[k]);
-      toast('บันทึกแล้ว: ' + BILL_L[st]); if (S.view === 'bill') billDraw(); refreshCounts();
-    }, e => { err(e); if (S.view === 'bill') billDraw(); });
+    const save = st => billSave([r], st), pk = el.querySelector('[data-bpick]');
+    if (pk) pk.onchange = () => { if (pk.checked) BL.sel.add(billK(r)); else BL.sel.delete(billK(r)); billDraw(); };
     el.querySelectorAll('[data-bs]').forEach(c => c.onchange = async () => {
       if (c.checked) return save(c.dataset.bs);
       const to = c.dataset.bs === 'DONE' ? 'ACK' : 'NEW';   // เอาเครื่องหมายออก = ย้อนสถานะ
