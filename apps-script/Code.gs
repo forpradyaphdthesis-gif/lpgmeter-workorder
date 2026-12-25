@@ -17,8 +17,8 @@ const SESSION_HOURS = 8;
 const REGISTER_SHEET_DEFAULT = '1KjREpFptZSyCYMgCc2XnRCsMk0fGaztj2T2MCl8kP6Y';   // BackEnd - ระบบสมาชิก Dashboard แผนกมิเตอร์
 const HEAD_EMP_DEFAULT = '497379';                                             // หผ.มต.
 
-const ROLE = { HEAD: 'HEAD', APPROVER: 'APPROVER', WORKER: 'WORKER' };
-const ROLE_LABEL = { HEAD: 'หผ.มต. (ผู้อนุมัติสูงสุด)', APPROVER: 'ผู้อนุมัติงาน', WORKER: 'ผู้ปฏิบัติงาน' };
+const ROLE = { HEAD: 'HEAD', ADMIN: 'ADMIN', APPROVER: 'APPROVER', WORKER: 'WORKER' };
+const ROLE_LABEL = { HEAD: 'หผ.มต. (ผู้อนุมัติสูงสุด)', ADMIN: 'ผู้ควบคุมระบบ', APPROVER: 'ผู้อนุมัติงาน', WORKER: 'ผู้ปฏิบัติงาน' };
 
 const ST = {
   PENDING: 'PENDING',       // รออนุมัติใบสั่งงาน
@@ -210,7 +210,7 @@ const SHEETS = {
     'item_type', 'item_qty', 'approved_at', 'approved_by', 'result_detail', 'first_submitted_at', 'submitted_at',
     'rework_count', 'closed_at', 'closed_by', 'return_note', 'updated_at', 'edit_req',
     'ins_result', 'ins_note', 'ins_at', 'ins_by', 'ins_inspect', 'ins_cause', 'ins_file_id', 'ins_lat', 'ins_lng', 'ins_meas',
-    'cust_ca', 'cust_name', 'cust_addr', 'cust_pea', 'meter_type', 'job_detail', 'note', 'cr_order_no', 'fwd_from', 'go_seq'],
+    'cust_ca', 'cust_name', 'cust_addr', 'cust_pea', 'meter_type', 'job_detail', 'note', 'cr_order_no', 'fwd_from', 'go_seq', 'open_affil', 'open_by_id'],
   OrderItems: ['wo_no', 'seq', 'item_type', 'pea_no', 'note', 'added_by', 'added_at',
     'result', 'result_note', 'done_at', 'done_by', 'file_id', 'latitude', 'longitude', 'inspect', 'cause', 'meas',
     'cust_ca', 'cust_name', 'cust_addr', 'cust_lat', 'cust_lng', 'req_no', 'req_date', 'req_note', 'cust_mru', 'new_pea', 'readings', 'fwd_wo', 'go_seq'],
@@ -234,7 +234,7 @@ function setup() {
     ['APP_NAME', 'ระบบมอบหมายและติดตามงาน ผมต. กฟจ.ลำปาง', ''],
     ['REGISTER_SHEET_ID', REGISTER_SHEET_DEFAULT, 'ชีตสมาชิก Dashboard ผมต. (ใช้ร่วม 3 ระบบ)'],
     ['REGISTER_TAB', 'Register', ''],
-    ['HEAD_EMP_ID', HEAD_EMP_DEFAULT, 'รหัสพนักงาน หผ.มต. (เห็น/อนุมัติได้ทุกใบ และกำหนดสิทธิ์ผู้อื่นได้)'],
+    ['HEAD_EMP_ID', HEAD_EMP_DEFAULT, 'รหัสพนักงาน หผ.มต. (เห็น/อนุมัติได้ทุกใบ และกำหนดสิทธิ์ผู้อื่นได้ เช่น ผู้ควบคุมระบบ)'],
     ['PHOTO_FOLDER_ID', '', 'โฟลเดอร์รูปปฏิบัติงาน (เว้นว่าง = สร้างให้อัตโนมัติ)'],
     ['CUSTOMER_FOLDER_ID', CUSTOMER_FOLDER_DEFAULT, 'โฟลเดอร์ไฟล์ข้อมูลผู้ใช้ไฟฟ้า (XLSX/Google Sheet/CSV ใช้ไฟล์ล่าสุด)'],
     ['REGISTER_ADMIN_EMAIL', '', 'อีเมลรับคำขอลงทะเบียน (เว้นว่าง = เจ้าของสคริปต์)'],
@@ -379,6 +379,7 @@ const ACTIONS = {
   saveOrder: saveOrder_,
   getOrder: getOrder_,
   listOrders: listOrders_,
+  custSearch: custSearch_,
   cancelOrder: cancelOrder_,
   requestEdit: requestEdit_,
   forwardItems: forwardItems_,
@@ -422,6 +423,7 @@ const ACTIONS = {
   billSet: billSet_,
   listUsers: listUsers_,
   setRole: setRole_,
+  deleteUser: deleteUser_,
   pendingUsers: pendingUsers_,
   decideUser: decideUser_,
   saveStaff: saveStaff_,
@@ -574,6 +576,15 @@ function setCol_(name, col, vals) {
   range.setNumberFormat('@').setValues(v);
   bump_(name);
 }
+/** เขียนหลายแถวในครั้งเดียว recs = { เลขแถว: {คอลัมน์: ค่า} } (อ่าน/เขียนช่วงเดียวจากแถวแรกถึงแถวสุดท้าย ; เลขแถวต้องมาจากการอ่านชีตใหม่ เรียก bump_ ก่อนอ่าน) */
+function setRows_(name, recs) {
+  const rows = Object.keys(recs).map(Number); if (!rows.length) return;
+  const lo = Math.min.apply(null, rows), hi = Math.max.apply(null, rows), h = values_(name)[0];
+  const range = sh_(name).getRange(lo, 1, hi - lo + 1, h.length), v = range.getDisplayValues();
+  rows.forEach(r => { h.forEach((k, j) => { if (recs[r][k] !== undefined) v[r - lo][j] = String(recs[r][k]); }); });
+  range.setNumberFormat('@').setValues(v);
+  bump_(name);
+}
 function deleteRow_(name, rowNum) { sh_(name).deleteRow(rowNum); bump_(name); }
 function config_() {
   const c = {};
@@ -640,11 +651,14 @@ function staffOf_(user) {
   }
   return s || null;
 }
-function isApprover_(u) { return u.role === ROLE.HEAD || u.role === ROLE.APPROVER; }
+/** สิทธิ์ระดับ หผ.มต.: หผ.มต. และผู้ควบคุมระบบ (ADMIN, 2026-12-25.5) มีสิทธิ์เท่ากันทุกจุด */
+function isHead_(u) { return u.role === ROLE.HEAD || u.role === ROLE.ADMIN; }
+function isApprover_(u) { return isHead_(u) || u.role === ROLE.APPROVER; }
 function needApprover_(u) { if (!isApprover_(u)) throw new Error('เฉพาะผู้มีสิทธิ์อนุมัติงาน'); }
 /** ระดับการเข้าถึงเมนู (prad กำหนดใหม่ 2026-12-21.1)
  *  ALL  = ผู้มีสิทธิ์อนุมัติ / หผ.มต. และพนักงานสังกัด ผมต. ดูได้ทุกเมนู (งานอนุมัติ/กำหนดสิทธิ์ยังเฉพาะผู้อนุมัติ)
- *  PBR  = พนักงานสังกัด ผบร. (2026-12-25.3 แทนกติกา 24.2) ข้อมูลผู้บริหาร + เปิดใบสั่งงาน/ติดตามใบสั่งงาน + การปรับปรุงค่าไฟฟ้า
+ *  2026-12-25.9 (prad): ทุกสังกัดเปิดใบสั่งงานได้ แต่สังกัดอื่นนอกจาก ผมต. (PBR/PBS/DASH) ทำได้แค่นำเข้าข้อมูล/สร้างใบสั่งย่อยแล้วบันทึก ผู้อนุมัติเป็นผู้มอบหมายช่าง (ดู canAssign_)
+ *  PBR  = พนักงานสังกัด ผบร. (2026-12-25.3 แทนกติกา 24.2) ข้อมูลผู้บริหาร + ใบงานทั้งหมด + การปรับปรุงค่าไฟฟ้า
  *  PBS  = พนักงานสังกัด ผบส. ข้อมูลผู้บริหาร + คำร้องติดตั้งและการจ่ายงานติดตั้ง/รื้อถอน (ดูสถานะการจ่ายงานได้ แก้ไม่ได้)
  *  DASH = ผจก. รจก. และสังกัดอื่นทั้งหมด ดูได้เฉพาะ Dashboard ข้อมูลผู้บริหาร (ผจก. รจก. ดูเมนูการปรับปรุงค่าไฟฟ้าได้ด้วย) */
 const PMT_AFFIL = 'ผมต.', PBS_AFFIL = 'ผบส.', PBR_AFFIL = 'ผบร.', BOSS_AFFILS = ['ผจก.', 'รจก.'];
@@ -660,7 +674,9 @@ function accessOf_(u) {
   if (isApprover_(u) || workOrderUser_(u) || isAffil_(u, PMT_AFFIL)) return ACCESS.ALL;
   return isAffil_(u, PBR_AFFIL) ? ACCESS.PBR : isAffil_(u, PBS_AFFIL) ? ACCESS.PBS : ACCESS.DASH;
 }
-/** เห็นใบสั่งงานทุกใบ และเปิดใบสั่งงานได้ */
+/** เลือกผู้ควบคุมงาน/ผู้ปฏิบัติงาน/รถ/วันเวลาตอนเปิดใบได้ ; สังกัดอื่นเปิดใบแบบรอผู้อนุมัติมอบหมาย (2026-12-25.9) */
+function canAssign_(u) { return accessOf_(u) === ACCESS.ALL; }
+/** เห็นใบสั่งงานทุกใบ */
 function canOrder_(u) { const a = accessOf_(u); return a === ACCESS.ALL || a === ACCESS.PBR; }
 function canInv_(u) { const a = accessOf_(u); return a === ACCESS.ALL || a === ACCESS.PBS; }
 /** เมนูการปรับปรุงค่าไฟฟ้า: ดูได้ = ผจก. รจก. ผมต. (รวมผู้อนุมัติ) และ ผบร. ; เลือกรับทราบ/ปรับปรุงแล้วได้ = ผบร. */
@@ -669,9 +685,10 @@ function canBillSet_(u) { return isAffil_(u, PBR_AFFIL); }
 const ACCESS_COMMON = ['bootstrap', 'counts', 'sync', 'myAccount', 'requestEmailVerify', 'confirmEmail', 'logout'];
 /* Dashboard ข้อมูลผู้บริหาร (ดูอย่างเดียว): ปฏิทินงาน, Dashboard ติดตามการดำเนินงาน, Dashboard โหลดหม้อแปลง */
 const ACCESS_DASH = ACCESS_COMMON.concat(['calendar', 'dayDetail', 'stats', 'trDashboard']);
-/* ผบร.: เปิดใบสั่งงาน ติดตาม และทำงานกับใบที่ตนเปิด (สิทธิ์ละเอียดตรวจในแต่ละฟังก์ชัน) */
-const ACCESS_PBR = ACCESS_DASH.concat(['availability', 'overlapCheck', 'saveOrder', 'getOrder', 'listOrders', 'cancelOrder', 'requestEdit', 'forwardItems', 'saveItemSeq', 'saveOrderSeq',
-  'addItems', 'removeItem', 'dupCheck', 'worklistCheck', 'mergeDup', 'lookupCustomer', 'lookupCustomers', 'customerData', 'uploadPhoto', 'removePhoto', 'photoData', 'photosData', 'recordItem', 'submitResult']);
+/* ทุกสังกัด (2026-12-25.9): เปิดใบสั่งงานแบบรอมอบหมาย และติดตามใบที่ตนเปิด (สิทธิ์ละเอียดตรวจในแต่ละฟังก์ชัน) */
+const ACCESS_OPEN = ['saveOrder', 'getOrder', 'listOrders', 'custSearch', 'cancelOrder', 'requestEdit', 'dupCheck', 'worklistCheck', 'lookupCustomer', 'lookupCustomers', 'customerData', 'photoData', 'photosData'];
+/* ผบร.: เห็นใบงานทั้งหมด และทำงานต่อกับใบที่เปิดเองก่อน 2026-12-25.9 */
+const ACCESS_PBR = ACCESS_DASH.concat(ACCESS_OPEN, ['forwardItems', 'saveItemSeq', 'saveOrderSeq', 'addItems', 'removeItem', 'uploadPhoto', 'removePhoto', 'recordItem', 'submitResult']);
 /* เมนูการปรับปรุงค่าไฟฟ้า: อ่านใบสั่งงาน รูป และแบบฟอร์มได้ (billSet ตรวจสิทธิ์ ผบร. เอง) */
 const ACCESS_BILL = ['billList', 'billSearch', 'billSet', 'getOrder', 'photosData', 'customerData', 'lookupCustomer', 'lookupCustomers'];
 function needAction_(u, action) {
@@ -682,17 +699,19 @@ function needAction_(u, action) {
     if (ACCESS_PBR.indexOf(action) < 0) throw new Error('พนักงานสังกัด ผบร. ใช้ได้เฉพาะข้อมูลผู้บริหาร ใบสั่งงาน และการปรับปรุงค่าไฟฟ้า');
     return;
   }
+  if (ACCESS_OPEN.indexOf(action) >= 0) return;
   if (a === ACCESS.PBS && CR_ACTIONS_ALL.indexOf(action) >= 0) return;               // ผบส.: ส่งคำร้อง/ติดตามคำร้อง
   if (ACCESS_DASH.indexOf(action) < 0)
-    throw new Error(a === ACCESS.PBS ? 'พนักงานสังกัด ผบส. ใช้ได้เฉพาะข้อมูลผู้บริหาร และคำร้องติดตั้ง/การจ่ายงานติดตั้ง-รื้อถอน' : 'บัญชีนี้ดูได้เฉพาะ Dashboard ข้อมูลผู้บริหาร');
+    throw new Error(a === ACCESS.PBS ? 'พนักงานสังกัด ผบส. ใช้ได้เฉพาะข้อมูลผู้บริหาร เปิดใบสั่งงาน และคำร้องติดตั้ง/การจ่ายงานติดตั้ง-รื้อถอน' : 'บัญชีนี้ใช้ได้เฉพาะ Dashboard ข้อมูลผู้บริหาร และเปิดใบสั่งงาน');
 }
 function needTrEdit_(u) { if (accessOf_(u) !== ACCESS.ALL) throw new Error('เฉพาะพนักงานสังกัด ผมต. หรือผู้อนุมัติ จึงบันทึก/แก้ไขข้อมูลการวัดโหลดได้'); }
-function needHead_(u) { if (u.role !== ROLE.HEAD) throw new Error('เฉพาะ หผ.มต.'); }
+function needHead_(u) { if (!isHead_(u)) throw new Error('เฉพาะ หผ.มต. หรือผู้ควบคุมระบบ'); }
 function getSession_(token) {
   if (!token) return null;
   const c = CacheService.getScriptCache(), raw = c.get('WS_' + token);
   if (!raw) return null;
   const u = JSON.parse(raw);
+  if (c.get(delKey_(u.username))) { c.remove('WS_' + token); return null; }   // บัญชีถูกลบระหว่างที่ยังเข้าระบบอยู่
   u.role = roleOf_(u.id, u.username);          // อ่านสิทธิ์ล่าสุดทุกครั้ง
   u.token = token;
   c.put('WS_' + token, raw, SESSION_HOURS * 3600);
@@ -829,6 +848,7 @@ function login_(username, password) {
   user.role = roleOf_(user.id, user.username);
   const rr = table_('Roles').rows.find(x => x.emp_id === user.id);
   if (rr && !rr.username) { try { update_('Roles', rr._row, { username: user.username }); } catch (e) {} }
+  cache.remove(delKey_(user.username));   // ลงทะเบียนใหม่หลังถูกลบ และได้รับอนุมัติแล้ว
   const token = Utilities.getUuid() + Utilities.getUuid().slice(0, 8);
   CacheService.getScriptCache().put('WS_' + token, JSON.stringify(user), SESSION_HOURS * 3600);
   authLog_(f.username, 'LOGIN', '', 'OK');
@@ -883,7 +903,7 @@ function register_(p) {
     put('ประเภทบุคลากร', type);
     put('สิทธิ์การเข้าถึง', access_(affil));
     put('วันที่ลงทะเบียน', stampTh_(new Date()));
-    put('ลำดับที่ลงทะเบียน', r.values.length + 1);
+    put('ลำดับที่ลงทะเบียน', r.values.reduce((m, v) => Math.max(m, parseInt(regGet_(r, v, 'ลำดับที่ลงทะเบียน'), 10) || 0), r.values.length) + 1);   // ไม่ซ้ำแม้มีการลบบัญชี
     put('สถานะบัญชี', ST_PENDING);
     put('รหัสอนุมัติ', Utilities.getUuid().replace(/-/g, ''));
     put('อีเมล', email);
@@ -1034,7 +1054,7 @@ function confirmEmail_(user, p) {
 }
 
 // ===================== ข้อมูลเริ่มต้นของหน้าเว็บ =====================
-const APP_VERSION = '2026-12-25.3';
+const APP_VERSION = '2026-12-25.9';
 function bootstrap_(user) {
   const staff = table_('Staff').rows.filter(s => String(s.active).toUpperCase() !== 'FALSE').map(strip_);
   const vehicles = table_('Vehicles').rows.filter(v => String(v.active).toUpperCase() !== 'FALSE').map(strip_);
@@ -1059,7 +1079,7 @@ function approverList_() {
   out.push({ id: head, name: nameOf(head) || (table_('Roles').rows.find(x => x.emp_id === head) || {}).name || 'หผ.มต.', role: ROLE.HEAD });
   table_('Roles').rows.forEach(r => {
     if (r.emp_id === head || String(r.active).toUpperCase() === 'FALSE') return;
-    if (r.role === ROLE.APPROVER || r.role === ROLE.HEAD) out.push({ id: r.emp_id, name: r.name || nameOf(r.emp_id), role: r.role });
+    if (isApprover_(r)) out.push({ id: r.emp_id, name: r.name || nameOf(r.emp_id), role: r.role });
   });
   return out;
 }
@@ -1087,7 +1107,7 @@ function menuCounts_(user) {
     try { Object.assign(res, inv_().cr.counts()); } catch (e) { console.warn('นับคำร้อง: ' + e); }
   }
   if (isApprover_(user)) {
-    const mineAp = o => user.role === ROLE.HEAD || o.approver_id === user.id;
+    const mineAp = o => isHead_(user) || o.approver_id === user.id;
     res.toApprove = orders.filter(o => o.status === ST.PENDING).length;          // ผู้อนุมัติทุกคนเห็นใบรออนุมัติทั้งหมด
     res.toReview = orders.filter(o => o.status === ST.SUBMITTED && mineAp(o)).length;
     res.pendingUsers = pendingUserCount_();
@@ -1143,7 +1163,7 @@ function timing_(o) {
 }
 function canView_(user, o) {
   if (canOrder_(user)) return true;   // ผู้อนุมัติ + พนักงาน ผมต. และ ผบร. เห็นใบสั่งงานทั้งหมด
-  if (o.approver_id === user.id || o.created_by_id === user.id) return true;
+  if (o.approver_id === user.id || o.created_by_id === user.id || isOpener_(user, o)) return true;
   const me = staffOf_(user);
   if (me && o.supervisor_id === me.staff_id) return true;
   if (me && parseJson_(o.workers, []).some(w => w.id === me.staff_id)) return true;
@@ -1151,20 +1171,22 @@ function canView_(user, o) {
 }
 /** ใบรออนุมัติ: ผู้อนุมัติคนใดก็รับไปอนุมัติได้ · หลังอนุมัติ: ติดตาม/ตรวจ/ปิดงานได้เฉพาะผู้ที่อนุมัติใบนั้น (และ หผ.มต.) */
 function canApprove_(user, o) {
-  if (user.role === ROLE.HEAD) return true;
+  if (isHead_(user)) return true;
   if (user.role !== ROLE.APPROVER) return false;
   return o.status === ST.PENDING ? true : o.approver_id === user.id;
 }
 /** ผู้แก้ไขใบสั่งงาน: ผู้อนุมัติ/หผ.มต. แก้ได้ตั้งแต่เปิดใบจนถึงระหว่างปฏิบัติงาน ส่วนผู้ปฏิบัติงานแก้เองได้เมื่อถูกส่งกลับ
     (กรณีอื่นผู้ปฏิบัติงานกด "ขอแก้ไขใบสั่งงาน" ให้ผู้อนุมัติแก้ให้) */
 function canEditOrder_(user, o) {
-  const ap = user.role === ROLE.HEAD || user.role === ROLE.APPROVER;
+  const ap = isApprover_(user);
   if ([ST.PENDING, ST.RETURNED].indexOf(o.status) >= 0 && ap) return true;
   if ([ST.APPROVED, ST.REWORK].indexOf(o.status) >= 0 && canApprove_(user, o)) return true;
   return o.status === ST.RETURNED && isSupervisor_(user, o);
 }
 /** ผู้เปิดใบสั่งงาน ; ใบส่งต่อ (fwd_from) ที่อนุมัติแล้วเป็นงานของผู้รับ ผู้ส่งต่อไม่ใช่เจ้าของใบอีก */
-function isCreator_(user, o) { return o.created_by_id === user.id && !(o.fwd_from && o.approved_at); }
+function isCreator_(user, o) { return o.created_by_id === user.id && !((o.fwd_from || isOpener_(user, o)) && o.approved_at); }
+/** 2026-12-25.9: ผู้เปิดใบจากสังกัดอื่น (ใบรอผู้อนุมัติมอบหมาย) แก้ไข/ยกเลิกได้ก่อนอนุมัติ หลังอนุมัติติดตามได้อย่างเดียว รวมใบงานคงค้าง/ใบส่งต่อที่แตกออกจากใบนั้น */
+function isOpener_(user, o) { return !!o.open_by_id && o.open_by_id === user.id; }
 function isSupervisor_(user, o) {
   if (isCreator_(user, o)) return true;
   const me = staffOf_(user);
@@ -1194,11 +1216,12 @@ function getOrder_(user, p) {
   const left = x.items.filter(i => !i.result && !i.fwd);
   x.can = {
     edit: canEditOrder_(user, o),
-    requestEdit: [ST.PENDING, ST.APPROVED, ST.REWORK].indexOf(o.status) >= 0 && isSupervisor_(user, o) && !canEditOrder_(user, o),
-    cancel: ([ST.PENDING, ST.RETURNED].indexOf(o.status) >= 0 && isSupervisor_(user, o)) || (user.role === ROLE.HEAD && [ST.CLOSED, ST.CANCELLED].indexOf(o.status) < 0),
+    requestEdit: [ST.PENDING, ST.APPROVED, ST.REWORK].indexOf(o.status) >= 0 && (isSupervisor_(user, o) || isOpener_(user, o)) && !canEditOrder_(user, o),
+    cancel: ([ST.PENDING, ST.RETURNED].indexOf(o.status) >= 0 && isSupervisor_(user, o)) || (isHead_(user) && [ST.CLOSED, ST.CANCELLED].indexOf(o.status) < 0),
     approve: o.status === ST.PENDING && canApprove_(user, o),
-    report: [ST.APPROVED, ST.REWORK].indexOf(o.status) >= 0 && (isSupervisor_(user, o) || user.role === ROLE.HEAD),
+    report: [ST.APPROVED, ST.REWORK].indexOf(o.status) >= 0 && (isSupervisor_(user, o) || isHead_(user)),
     review: o.status === ST.SUBMITTED && canApprove_(user, o),
+    close: o.status === ST.SUBMITTED && isApprover_(user),   // 2026-12-25.9 (prad): ผู้อนุมัติทุกคนปิดงานแทนกันได้ ; ตีกลับยังเป็นของผู้อนุมัติใบนั้น
     forward: canWork_(user, o) && left.length > 0,
     seq: canWork_(user, o) && x.items.length > 1,
     sendBack: o.status === ST.APPROVED && canApprove_(user, o)
@@ -1221,7 +1244,7 @@ function sortItems_(items) {
   return seq.concat(rest, sorted.filter(i => i.fwd).map(i => Object.assign(i, { go_seq: '' })));
 }
 /** ผู้ปฏิบัติงานของใบนี้ (ผู้ควบคุมงาน/ผู้เปิดใบ หรือ หผ.มต.) ระหว่างปฏิบัติงาน */
-function canWork_(user, o) { return [ST.APPROVED, ST.REWORK].indexOf(o.status) >= 0 && (isSupervisor_(user, o) || user.role === ROLE.HEAD); }
+function canWork_(user, o) { return [ST.APPROVED, ST.REWORK].indexOf(o.status) >= 0 && (isSupervisor_(user, o) || isHead_(user)); }
 function needWork_(user, o) {
   if ([ST.APPROVED, ST.REWORK].indexOf(o.status) < 0) throw new Error('ทำรายการนี้ได้เมื่อใบสั่งงานอนุมัติแล้วและยังไม่ส่งปิดงาน');
   if (!canWork_(user, o)) throw new Error('เฉพาะผู้ควบคุมงานของใบสั่งงานนี้');
@@ -1289,7 +1312,7 @@ function forwardItems_(user, p) {
     its.forEach(i => { if (i.result) throw new Error('PEA ' + i.pea_no + ' บันทึกผลแล้ว ส่งต่อไม่ได้'); needNotFwd_(i); });
     const list = sortItems_(its.map(strip_)), wo = newWoNo_(), t = now_(), why = clean_(p.note), cat = o.category || o.sug_category;
     const rec = {};
-    ['title', 'start_at', 'category_other', 'item_type', 'job_detail', 'meter_type', 'priority'].forEach(k => { rec[k] = o[k]; });   // ชื่องาน/รายละเอียด/วันเวลา เหมือนใบเดิม
+    ['title', 'start_at', 'category_other', 'item_type', 'job_detail', 'meter_type', 'priority', 'open_affil', 'open_by_id'].forEach(k => { rec[k] = o[k] || ''; });   // ชื่องาน/รายละเอียด/วันเวลา เหมือนใบเดิม
     Object.assign(rec, custOfItems_(list), {
       wo_no: wo, status: ST.PENDING, created_at: t, created_by_id: user.id, created_by_name: user.name, updated_at: t,
       due_req: o.due_date || o.due_req, supervisor_id: sup.staff_id, supervisor_name: sup.name, workers: '[]', vehicles: '[]',
@@ -1330,6 +1353,8 @@ function forwardDone_(user, wo) {
   update_('Orders', o._row, patch);
   event_(src, 'TRANSFER', user, 'อนุมัติส่งต่อ PEA ' + list + ' ให้ ' + nw.supervisor_name + ' (' + wo + ')' + (closed ? ' และปิดใบสั่งงาน เพราะไม่เหลือใบสั่งย่อย' : ''));
 }
+/** ใบงานของฉัน: ใบที่ผู้ใช้เปิด เป็นผู้ควบคุมงาน หรือเป็นผู้ปฏิบัติงาน (me = staffOf_(user)) */
+function isMine_(user, me, o) { return isCreator_(user, o) || isOpener_(user, o) || (!!me && (o.supervisor_id === me.staff_id || parseJson_(o.workers, []).some(w => w.id === me.staff_id))); }
 /** รายการใบสั่งงานตามมุมมอง: mine | approve | review | all */
 function listOrders_(user, p) {
   const view = p.view || 'mine';
@@ -1339,11 +1364,11 @@ function listOrders_(user, p) {
   const me = staffOf_(user);
   let list;
   if (view === 'mine') {
-    list = rows.filter(o => isCreator_(user, o) || (me && (o.supervisor_id === me.staff_id || parseJson_(o.workers, []).some(w => w.id === me.staff_id))));
+    list = rows.filter(o => isMine_(user, me, o));
   } else {
     if (view === 'all') { if (!canOrder_(user)) throw new Error('ไม่มีสิทธิ์'); }   // ใบงานทั้งหมด: ผู้อนุมัติ + พนักงาน ผมต. และ ผบร.
     else needApprover_(user);
-    const mineAp = o => user.role === ROLE.HEAD || o.approver_id === user.id;
+    const mineAp = o => isHead_(user) || o.approver_id === user.id;
     if (view === 'approve') list = rows.filter(o => o.status === ST.PENDING);                          // ใบรออนุมัติทั้งหมด
     else if (view === 'review') list = rows.filter(o => o.status === ST.SUBMITTED && mineAp(o));       // รอตรวจ เฉพาะใบที่ตนอนุมัติ
     else if (view === 'tracking') list = rows.filter(o => o.approver_id === user.id && [ST.APPROVED, ST.REWORK, ST.RETURNED].indexOf(o.status) >= 0);
@@ -1361,6 +1386,71 @@ function listOrders_(user, p) {
     if (view === 'mine' && !p.status && !p.month && mySeqOrder_(me, o)) x.canSeq = true;
     return x;
   }).sort((a, b) => (a.go_seq || 1e9) - (b.go_seq || 1e9) || (b.created_at < a.created_at ? -1 : 1));
+}
+
+// ===================== ค้นหาใบสั่งงานตามผู้ใช้ไฟ (2026-12-25.8) =====================
+/* ช่องค้นหาในหน้า "ใบงานของฉัน" และ "ใบงานทั้งหมด": พิมพ์บางส่วนของ CA / หมายเลข PEA (เดิมหรือใหม่) / ชื่อ → ผู้ใช้ไฟรายนั้นอยู่ในใบสั่งไหน สถานะอะไร
+ * ผลจัดกลุ่มตามผู้ใช้ไฟ และแสดงทุกใบของรายนั้น (รวมใบของทีมอื่น) เพราะงานอาจถูกย้ายไปใบใหม่ (งานคงค้าง/ส่งต่อ) หรือเปลี่ยนหมายเลข PEA แล้ว */
+const CUST_SEARCH_MAX = 50;
+/** 1 แถว = ผู้ใช้ไฟ 1 รายในใบสั่งงาน 1 ใบ */
+function custRows_() {
+  const by = {}, seen = {}, out = [];
+  table_('OrderItems').rows.forEach(i => {
+    (by[i.wo_no] = by[i.wo_no] || []).push(i);
+    [i.cust_ca, i.pea_no].map(custKey_).filter(Boolean).forEach(k => { seen[k] = 1; });
+  });
+  table_('Orders').rows.forEach(o => {
+    const its = by[o.wo_no] || [], many = /,/.test(o.cust_ca + '' + o.cust_pea);   // ใบหลายราย: ข้อมูลที่ใบหลักเป็นของหลายคน ใช้แทนรายใดรายหนึ่งไม่ได้
+    const ck = custKey_(o.cust_ca), pk = custKey_(o.cust_pea), known = !!((ck && seen[ck]) || (pk && seen[pk]));   // มีใบสั่งย่อยของรายนี้อยู่แล้ว (ใบงานคงค้างคัดลอกข้อมูลใบหลักของใบเดิมมาด้วย)
+    let used = false;
+    its.forEach(i => {
+      const own = !many && ((pk && custKey_(i.pea_no) === pk) || (its.length === 1 && !known));
+      if (own) used = true;
+      const cu = k => String(i[k] || '').trim() || (own ? String(o[k] || '') : '');
+      out.push({ o: o, i: i, key: String(i.pea_no), pea: String(i.pea_no), new_pea: String(i.new_pea || ''), ca: cu('cust_ca'), name: cu('cust_name'), addr: cu('cust_addr') });
+    });
+    if (!its.length && many)   // ใบหลายรายที่ใบสั่งย่อยถูกย้ายไปหมดแล้ว: แยกเป็นรายตาม CA
+      return String(o.cust_ca || '').split(',').map(x => x.trim()).filter(Boolean).forEach(c => out.push({ o: o, i: orderIns_(o), key: '', pea: '', new_pea: '', ca: c, name: '', addr: '' }));
+    if (!its.length || (!many && !used && !known && (ck || pk)))
+      out.push({ o: o, i: orderIns_(o), key: '', pea: String(o.cust_pea || ''), new_pea: '', ca: String(o.cust_ca || ''), name: String(o.cust_name || ''), addr: String(o.cust_addr || '') });
+  });
+  return out;
+}
+/** ทุกคำที่พิมพ์ต้องพบใน CA, หมายเลข PEA หรือชื่อ ; เลข 0 นำหน้าและขีดไม่มีผล */
+function custHit_(r, words) {
+  const nums = [r.ca, r.pea, r.new_pea].filter(x => x && !/^CA-/i.test(x)).map(x => x.toLowerCase().replace(/[\s-]/g, '')), name = r.name.toLowerCase();
+  return words.every(t => {
+    const n = t.replace(/-/g, ''), z = /^0+\d+$/.test(n) ? n.replace(/^0+/, '') : '';
+    return name.indexOf(t) >= 0 || (!!n && nums.some(x => x.indexOf(n) >= 0 || (!!z && x.replace(/^0+/, '').indexOf(z) === 0)));
+  });
+}
+/** p = {view: mine|all, q} → {total, other, groups: [{ca, name, addr, open, rows}]} ; other = จำนวนรายที่พบแต่ไม่มีในใบงานของฉัน */
+function custSearch_(user, p) {
+  if (p.view === 'all' && !canOrder_(user)) throw new Error('ไม่มีสิทธิ์');
+  const words = String(p.q || '').toLowerCase().split(/\s+/).filter(Boolean);
+  if (words.join('').length < 2) throw new Error('กรุณาพิมพ์อย่างน้อย 2 ตัวอักษร');
+  const me = staffOf_(user), caOf = {}, g = {};
+  const all = custRows_().filter(r => canOrder_(user) || isMine_(user, me, r.o));   // สังกัดอื่น: ค้นได้เฉพาะใบงานของตน
+  all.forEach(r => { const c = custKey_(r.ca); if (c) [r.pea, r.new_pea].map(custKey_).filter(Boolean).forEach(k => { caOf[k] = caOf[k] && caOf[k] !== c ? '-' : c; }); });
+  all.forEach((r, n) => {   // กลุ่ม = CA ; แถวที่ไม่มี CA ใช้ CA ที่เคยคู่กับหมายเลข PEA นั้น (ถ้ามีรายเดียว)
+    const k = custKey_(r.pea), c = custKey_(r.ca) || (caOf[k] && caOf[k] !== '-' ? caOf[k] : ''), key = c ? 'C' + c : k ? 'P' + k : 'N' + (r.name || n);
+    r.mine = isMine_(user, me, r.o); (g[key] = g[key] || []).push(r);
+  });
+  let hit = Object.keys(g).map(k => g[k]).filter(l => l.some(r => custHit_(r, words))), other = 0;
+  if (p.view !== 'all') { const m = hit.filter(l => l.some(r => r.mine)); other = hit.length - m.length; hit = m; }
+  const rank = r => r.o.status === ST.CANCELLED ? 2 : r.o.status === ST.CLOSED ? 1 : 0;   // ยังไม่ปิด → ปิดแล้ว → ยกเลิก
+  const desc = (a, b) => (a < b ? 1 : a > b ? -1 : 0);
+  hit.forEach(l => l.sort((a, b) => rank(a) - rank(b) || desc(a.o.created_at, b.o.created_at) || desc(a.o.wo_no, b.o.wo_no)));
+  hit.sort((a, b) => rank(a[0]) - rank(b[0]) || desc(a[0].o.created_at, b[0].o.created_at));
+  return { total: hit.length, other: other, groups: hit.slice(0, CUST_SEARCH_MAX).map(l => {
+    const f = k => (l.find(r => r[k]) || {})[k] || '';
+    return { ca: f('ca'), name: f('name'), addr: f('addr'), open: l.filter(r => !rank(r)).length, rows: l.map(r => {
+      const o = r.o, i = r.i, code = o.category || o.sug_category, cat = CATEGORIES.find(c => c.code === code), fw = r.key ? fwdOrder_(i) : null;
+      return { wo_no: o.wo_no, key: r.key, pea: r.pea, new_pea: r.new_pea, status: o.status, title: o.title, cat: cat ? cat.code + ' ' + cat.label : '', start_at: o.open_by_id && !o.supervisor_id ? '' : o.start_at, closed_at: o.status === ST.CLOSED ? o.closed_at || '' : '',
+        supervisor: o.supervisor_name || '', mine: r.mine, result: i.result || '', inspect: i.inspect || '', cause: i.cause || '', done_at: i.done_at || '', detail: r.key ? '' : String(o.result_detail || '').slice(0, 200),
+        fwd: fw ? { wo_no: fw.wo_no, supervisor: fw.supervisor_name } : null };
+    }) };
+  }) };
 }
 
 // ===================== ปฏิทิน / ว่าง-ไม่ว่าง =====================
@@ -1499,6 +1589,13 @@ function overlapCheck_(user, p) {
   return { people: c.people };
 }
 function saveOrder_(user, p) {
+  // 2026-12-25.9 สังกัดอื่น: เปิดใบได้ถึงขั้นนำเข้าข้อมูล/ใบสั่งย่อย ผู้อนุมัติเป็นผู้กำหนดทีมและวันเวลา
+  // วันเริ่ม/กำหนดเสร็จเป็นค่าชั่วคราว (วันถัดไป) ; แก้ไขใบเดิมที่ถูกส่งกลับ = คงทีมและวันเวลาเดิม ค่าที่ส่งมาจากหน้าเว็บไม่ถูกใช้
+  const intake = !canAssign_(user), prev = intake && p.wo_no ? findOrder_(p.wo_no) : null;
+  if (intake) {
+    const nx = dayStr_(dayNum_(todayStr_()) + 1);
+    p = Object.assign({}, p, { start_at: prev ? prev.start_at : nx + ' 08:30', end_at: prev ? prev.end_at : '', due_req: prev ? prev.due_req : nx + ' ' + DUE_TIME, take_over: [], allow_overlap: [] });
+  }
   const title = clean_(p.title);
   // ข้อมูลผู้ใช้ไฟฟ้า (แทนช่องรายละเอียดงาน): CA และ/หรือ PEA No. + ประเภทมิเตอร์
   // p.multi: กรอกหลายหมายเลข (เว้นวรรค) → ใบสั่งย่อยหนึ่งรายการต่อหนึ่งหมายเลข ข้อมูลผู้ใช้ไฟของแต่ละรายการอยู่ที่ใบสั่งย่อย
@@ -1518,7 +1615,7 @@ function saveOrder_(user, p) {
   if (dueReq.length > 10 && ms_(dueReq) <= ms_(startAt)) throw new Error('เวลากำหนดแล้วเสร็จต้องหลังเวลาเริ่มปฏิบัติงาน');
   if (p.sug_category === '4.12' && !clean_(p.category_other)) throw new Error('งานอื่นๆ (4.12) กรุณาระบุรายละเอียดประเภทงาน');
 
-  const staff = table_('Staff').rows, team = parseTeam_(p, staff), sup = team.sup, workers = team.workers, vehicles = team.vehicles;
+  const staff = table_('Staff').rows, team = !intake ? parseTeam_(p, staff) : { sup: { staff_id: prev ? prev.supervisor_id : '', name: prev ? prev.supervisor_name : '' }, workers: prev ? parseJson_(prev.workers, []) : [], vehicles: prev ? parseJson_(prev.vehicles, []) : [] }, sup = team.sup, workers = team.workers, vehicles = team.vehicles;
   const itemType = ITEM_TYPES[p.item_type] ? p.item_type : 'NONE';
   const peas = itemType === 'NONE' ? [] : splitPea_(p.pea_list);
   const qty = itemType === 'NONE' ? '' : Math.max(parseInt(p.item_qty, 10) || 0, peas.length);
@@ -1535,7 +1632,7 @@ function saveOrder_(user, p) {
     // ตรวจเวลาซ้อน: คนซ้ำจ่ายงานได้เมื่อผู้จ่ายงานยืนยันจากป๊อบอัพแล้ว (allow_overlap = เลขที่ใบที่ยืนยัน, ตั้งแต่ 2026-12-22.5) ; รถที่ทีมอื่นใช้อยู่ยังใช้ซ้ำไม่ได้
     // ใบเดิมของผู้ใช้ไฟรายเดียวกันที่ทีมนี้รับไปทำแทน (take_over) ไม่นับว่าซ้อน เพราะจะปิด/โอนงานหลังบันทึก
     const takeOver = existing ? [] : [].concat(p.take_over || []).map(String);
-    const conf = teamConflicts_(team, startAt, endAt, (existing ? [existing.wo_no] : []).concat(takeOver), staff);
+    const conf = intake ? { people: [], cars: [] } : teamConflicts_(team, startAt, endAt, (existing ? [existing.wo_no] : []).concat(takeOver), staff);
     const okWo = [].concat(p.allow_overlap || []).map(String);
     const block = conf.people.filter(c => okWo.indexOf(c.wo_no) < 0), dupNote = conf.people.length ? 'ยืนยันจ่ายงานซ้ำช่วงเวลาเดียวกัน: ' + conf.people.map(c => c.names.join(', ') + ' (' + c.wo_no + ')').join(' · ') : '';
     if (block.length || conf.cars.length) throw new Error((block.length ? 'ผู้ควบคุมงาน/ผู้ปฏิบัติงานติดงานในช่วงเวลาเดียวกัน ต้องยืนยันการจ่ายงานซ้ำก่อน:\n• ' + block.map(c => c.names.map(n => n + ' ติดงาน ' + c.wo_no + c.when).join('\n• ')).join('\n• ') : '')
@@ -1578,15 +1675,15 @@ function saveOrder_(user, p) {
       wo = newWoNo_();
       append_('Orders', Object.assign(rec, {
         wo_no: wo, created_at: now_(), created_by_id: user.id, created_by_name: user.name, rework_count: '0'
-      }));
+      }, intake ? { open_affil: clean_(user.affil) || 'สังกัดอื่น', open_by_id: user.id } : {}));
       replaceItems_(wo, itemType, peas, user, custMap);
-      event_(wo, 'CREATE', user, dupNote);
+      event_(wo, 'CREATE', user, intake ? 'เปิดโดยสังกัด ' + (clean_(user.affil) || 'อื่น') + ' รอผู้อนุมัติมอบหมายผู้ควบคุมงาน' : dupNote);
       if (takeOver.length) {
         const cas = caList_(cust.cust_ca).concat(Object.keys(custMap).map(k => custMap[k].cust_ca)).filter(Boolean);
         takeOver.forEach(t => transferDup_(user, t, cas, peas.concat(cust.cust_pea ? [cust.cust_pea] : []), wo, sup.name));
       }
     }
-    notifyOrder_(wo, 'มีใบสั่งงานรออนุมัติ', '*');
+    notifyOrder_(wo, intake ? 'มีใบสั่งงานจากสังกัด ' + (clean_(user.affil) || 'อื่น') + ' รอมอบหมายผู้ควบคุมงาน' : 'มีใบสั่งงานรออนุมัติ', '*');
     return { wo_no: wo };
   });
 }
@@ -1669,11 +1766,11 @@ function requestEdit_(user, p) {
   return withLock_(() => {
     MEMO_ = {};
     const o = findOrder_(p.wo_no);
-    if (!isSupervisor_(user, o)) throw new Error('เฉพาะผู้ควบคุมงาน/ผู้เปิดใบสั่งงาน');
+    if (!isSupervisor_(user, o) && !isOpener_(user, o)) throw new Error('เฉพาะผู้ควบคุมงาน/ผู้เปิดใบสั่งงาน');
     if ([ST.PENDING, ST.APPROVED, ST.REWORK].indexOf(o.status) < 0) throw new Error('ใบสั่งงานนี้ไม่อยู่ในสถานะที่ขอแก้ไขได้');
     update_('Orders', o._row, { edit_req: note + ' (' + user.name + ' ' + thD_(now_()) + ')', updated_at: now_() });
     event_(o.wo_no, 'EDIT_REQ', user, note);
-    notifyOrder_(o.wo_no, 'ผู้ปฏิบัติงานขอแก้ไขใบสั่งงาน: ' + note, o.approver_id || '*');
+    notifyOrder_(o.wo_no, (isOpener_(user, o) ? 'ผู้เปิดใบ' : 'ผู้ปฏิบัติงาน') + 'ขอแก้ไขใบสั่งงาน: ' + note, o.approver_id || '*');
     return true;
   });
 }
@@ -1682,13 +1779,13 @@ function requestEdit_(user, p) {
 const OPEN_ST = [ST.PENDING, ST.RETURNED, ST.APPROVED, ST.REWORK];
 function caList_(s) { return String(s || '').split(/[\s,;]+/).map(custKey_).filter(Boolean); }
 /** ใบสั่งงานวันเดียวกันที่มีผู้ใช้ไฟ CA ตรงกัน (ทั้ง CA ของใบ และ CA ของใบสั่งย่อย) */
-function dupOrders_(cas, startAt, excludeWo) {
+function dupOrders_(cas, startAt, excludeWo, anyDay) {
   const keys = {}; cas.map(custKey_).filter(Boolean).forEach(k => { keys[k] = 1; });
   const day = String(startAt || '').slice(0, 10), out = [];
-  if (!day || !Object.keys(keys).length) return out;
+  if ((!day && !anyDay) || !Object.keys(keys).length) return out;
   const items = table_('OrderItems').rows;
   table_('Orders').rows.forEach(o => {
-    if (o.wo_no === excludeWo || o.status === ST.CANCELLED || String(o.start_at || '').slice(0, 10) !== day) return;
+    if (o.wo_no === excludeWo || o.status === ST.CANCELLED || (anyDay ? o.status === ST.CLOSED : String(o.start_at || '').slice(0, 10) !== day)) return;
     const its = items.filter(i => i.wo_no === o.wo_no), hit = its.filter(i => keys[custKey_(i.cust_ca)]);
     const orderHit = caList_(o.cust_ca).some(k => keys[k]);
     if (!orderHit && !hit.length) return;
@@ -1723,7 +1820,8 @@ function worklistCheck_(user, p) {
   return out;
 }
 function dupCheck_(user, p) {
-  return { dups: dupOrders_(caList_(p.cust_ca).concat((p.items_cust || []).map(x => x && x.ca)), normDT_(p.start_at), String(p.wo_no || '')) };
+  // สังกัดอื่นยังไม่รู้วันปฏิบัติงาน: เตือนทุกใบที่ยังไม่ปิดของผู้ใช้ไฟรายเดียวกัน
+  return { dups: dupOrders_(caList_(p.cust_ca).concat((p.items_cust || []).map(x => x && x.ca)), normDT_(p.start_at), String(p.wo_no || ''), !canAssign_(user)) };
 }
 /** เลือก "เพิ่มใบสั่งให้คนก่อนหน้า": เพิ่มหมายเลข PEA ของงานใหม่เป็นใบสั่งย่อยในใบเดิม (ไม่เปิดใบใหม่) */
 function mergeDup_(user, p) {
@@ -1810,7 +1908,7 @@ function removeItem_(user, p) {
 function cancelOrder_(user, p) {
   return withLock_(() => {
     const o = findOrder_(p.wo_no);
-    const ok = ([ST.PENDING, ST.RETURNED].indexOf(o.status) >= 0 && isSupervisor_(user, o)) || (user.role === ROLE.HEAD && [ST.CLOSED, ST.CANCELLED].indexOf(o.status) < 0);
+    const ok = ([ST.PENDING, ST.RETURNED].indexOf(o.status) >= 0 && isSupervisor_(user, o)) || (isHead_(user) && [ST.CLOSED, ST.CANCELLED].indexOf(o.status) < 0);
     if (!ok) throw new Error('ยกเลิกใบสั่งงานนี้ไม่ได้');
     update_('Orders', o._row, { status: ST.CANCELLED, updated_at: now_() });
     event_(o.wo_no, 'CANCEL', user, clean_(p.note));
@@ -1950,7 +2048,7 @@ function returnOrder_(user, p) {
     if (!canApprove_(user, o)) throw new Error('คุณไม่ใช่ผู้อนุมัติของใบสั่งงานนี้');
     update_('Orders', o._row, { status: ST.RETURNED, return_note: note, updated_at: now_() });
     event_(o.wo_no, 'RETURN', user, note);
-    notifyOrder_(o.wo_no, 'ใบสั่งงานถูกส่งกลับให้แก้ไข', null, o.supervisor_id);
+    notifyOrder_(o.wo_no, 'ใบสั่งงานถูกส่งกลับให้แก้ไข', o.supervisor_id ? null : o.open_by_id, o.supervisor_id);
     return true;
   });
 }
@@ -1997,7 +2095,7 @@ function recordItem_(user, p) {
   if (byOrder) ensureCols_('Orders', SHEETS.Orders); else ensureCols_('OrderItems', SHEETS.OrderItems);
   const o = findOrder_(p.wo_no);
   if ([ST.APPROVED, ST.REWORK].indexOf(o.status) < 0) throw new Error('บันทึกได้เมื่อใบสั่งงานอนุมัติแล้วและยังไม่ส่งปิดงาน');
-  if (!isSupervisor_(user, o) && user.role !== ROLE.HEAD) throw new Error('เฉพาะผู้ควบคุมงานของใบสั่งงานนี้');
+  if (!isSupervisor_(user, o) && !isHead_(user)) throw new Error('เฉพาะผู้ควบคุมงานของใบสั่งงานนี้');
   if (!byOrder) needNotFwd_(table_('OrderItems').rows.find(i => i.wo_no === o.wo_no && i.pea_no === String(p.pea_no)) || {});
   // หมายเหตุที่ระบบใส่ให้จากรายงาน (สาเหตุที่กา x) ไม่นับเป็นเหตุผลที่ทำไม่ได้/รายละเอียดการละเมิด ต้องพิมพ์เพิ่ม
   if (!byOrder && (result === 'FAIL' || p.inspect === 'VIOLATION') && clean_(p.note)) {
@@ -2110,7 +2208,7 @@ function uploadPhoto_(user, p) {
     if (/^SW_/.test(kind.code) && !isSwapItem_(o, it)) throw new Error('ประเภทรูปไม่ถูกต้อง');
   }
   if ([ST.APPROVED, ST.REWORK].indexOf(o.status) < 0) throw new Error('แนบรูปได้เมื่อใบสั่งงานอนุมัติแล้วและยังไม่ส่งปิดงาน');
-  if (!isSupervisor_(user, o) && user.role !== ROLE.HEAD) throw new Error('เฉพาะผู้ควบคุมงานของใบสั่งงานนี้');
+  if (!isSupervisor_(user, o) && !isHead_(user)) throw new Error('เฉพาะผู้ควบคุมงานของใบสั่งงานนี้');
   const countActive = () => table_('Photos').rows.filter(f => f.wo_no === o.wo_no && (f.pea_no || '') === pea && f.kind === kind.code && f.active !== 'FALSE').length;
   if (countActive() >= MAX_PHOTOS_PER_KIND[kind.code]) throw new Error(kind.label + ' แนบได้ไม่เกิน ' + MAX_PHOTOS_PER_KIND[kind.code] + ' รูป (ลบรูปเดิมก่อน)');
   const takenAt = normDT_(p.taken_at) ? String(p.taken_at).slice(0, 19) : now_();
@@ -2135,7 +2233,7 @@ function removePhoto_(user, p) {
     if (!f) throw new Error('ไม่พบรูป');
     const o = findOrder_(f.wo_no);
     if ([ST.APPROVED, ST.REWORK].indexOf(o.status) < 0) throw new Error('ลบรูปไม่ได้ในสถานะนี้');
-    if (!isSupervisor_(user, o) && user.role !== ROLE.HEAD) throw new Error('ไม่มีสิทธิ์');
+    if (!isSupervisor_(user, o) && !isHead_(user)) throw new Error('ไม่มีสิทธิ์');
     update_('Photos', f._row, { active: 'FALSE' });
     try { DriveApp.getFileById(f.file_id).setTrashed(true); } catch (e) {}
     return true;
@@ -2147,7 +2245,7 @@ function photosData_(user, p) {
   const photos = table_('Photos').rows, items = table_('OrderItems').rows, ok = {}, out = {};
   ids.forEach(id => {
     const ref = photos.find(x => x.file_id === id) || items.find(x => x.file_id === id) || table_('Orders').rows.find(x => x.ins_file_id && x.ins_file_id === id);
-    if (!ref || !canBill_(user)) { if (trPhoto_(id)) { try { const b = DriveApp.getFileById(id).getBlob(); out[id] = 'data:' + b.getContentType() + ';base64,' + Utilities.base64Encode(b.getBytes()); } catch (e) {} } return; }
+    if (!ref) { if (trPhoto_(id)) { try { const b = DriveApp.getFileById(id).getBlob(); out[id] = 'data:' + b.getContentType() + ';base64,' + Utilities.base64Encode(b.getBytes()); } catch (e) {} } return; }
     if (ok[ref.wo_no] === undefined) ok[ref.wo_no] = canBill_(user) || canView_(user, findOrder_(ref.wo_no));
     if (!ok[ref.wo_no]) return;
     try { const b = DriveApp.getFileById(id).getBlob(); out[id] = 'data:' + b.getContentType() + ';base64,' + Utilities.base64Encode(b.getBytes()); } catch (e) {}
@@ -2175,7 +2273,7 @@ function submitResult_(user, p) {
     if (fw.length) throw new Error('มีใบสั่งย่อย ' + fw.length + ' รายการรออนุมัติส่งต่อ (' + fw.map(i => i.fwd_wo).filter((x, k, a) => a.indexOf(x) === k).join(', ') + ') ส่งปิดงานได้เมื่อผู้อนุมัติอนุมัติแล้ว หรือยกเลิกใบส่งต่อก่อน');
     if (!detail && !isInspect_(o)) throw new Error('กรุณากรอกรายละเอียดการปฏิบัติงาน');
     if ([ST.APPROVED, ST.REWORK].indexOf(o.status) < 0) throw new Error('ใบสั่งงานไม่อยู่ในสถานะที่บันทึกปิดงานได้');
-    if (!isSupervisor_(user, o) && user.role !== ROLE.HEAD) throw new Error('เฉพาะผู้ควบคุมงานของใบสั่งงานนี้');
+    if (!isSupervisor_(user, o) && !isHead_(user)) throw new Error('เฉพาะผู้ควบคุมงานของใบสั่งงานนี้');
     const ph = table_('Photos').rows.filter(f => f.wo_no === o.wo_no && f.active !== 'FALSE');
     const main = ph.filter(f => !f.pea_no);
     const items0 = table_('OrderItems').rows.filter(i => i.wo_no === o.wo_no);
@@ -2313,9 +2411,9 @@ function closeOrder_(user, p) {
   return withLock_(() => {
     const o = findOrder_(p.wo_no);
     if (o.status !== ST.SUBMITTED) throw new Error('ปิดงานได้เฉพาะใบที่ผู้ปฏิบัติงานส่งปิดงานแล้ว');
-    if (!canApprove_(user, o)) throw new Error('คุณไม่ใช่ผู้อนุมัติของใบสั่งงานนี้');
+    needApprover_(user);
     update_('Orders', o._row, { status: ST.CLOSED, closed_at: now_(), closed_by: user.name, updated_at: now_() });
-    event_(o.wo_no, 'CLOSE', user, clean_(p.note));
+    event_(o.wo_no, 'CLOSE', user, [canApprove_(user, o) ? '' : 'ปิดงานแทน ' + (o.approver_name || 'ผู้อนุมัติของใบนี้'), clean_(p.note)].filter(Boolean).join(' · '));
     notifyOrder_(o.wo_no, 'ใบสั่งงานปิดงานเรียบร้อย', null, o.supervisor_id);
     return true;
   });
@@ -2443,20 +2541,60 @@ function listUsers_(user) {
       email: regGet_(r, v, 'อีเมล') ? maskEmail_(regGet_(r, v, 'อีเมล')) : '', role: roleOf_(id, username) };
   }).filter(u => u.username);
 }
-/** หผ.มต. กำหนดสิทธิ์ผู้อนุมัติงานให้ผู้ที่ลงทะเบียนแล้ว */
+/** หผ.มต./ผู้ควบคุมระบบ กำหนดสิทธิ์ (ผู้ปฏิบัติงาน / ผู้อนุมัติงาน / ผู้ควบคุมระบบ) ให้ผู้ที่ลงทะเบียนแล้ว */
 function setRole_(user, p) {
   needHead_(user);
-  const role = p.role === ROLE.APPROVER ? ROLE.APPROVER : ROLE.WORKER;
+  const role = [ROLE.APPROVER, ROLE.ADMIN].indexOf(p.role) >= 0 ? p.role : ROLE.WORKER;
   const id = String(p.id || '').trim();
   if (!id) throw new Error('ไม่พบผู้ใช้');
   if (id === headId_()) throw new Error('เปลี่ยนสิทธิ์ หผ.มต. ไม่ได้ (แก้ HEAD_EMP_ID ในชีต Config)');
   return withLock_(() => {
     const r = reg_(), f = regFind_(r, id);
     if (!f) throw new Error('ไม่พบผู้ใช้ในชีต Register');
+    if (f.empId === headId_()) throw new Error('เปลี่ยนสิทธิ์ หผ.มต. ไม่ได้ (แก้ HEAD_EMP_ID ในชีต Config)');
+    if (f.empId === user.id) throw new Error('เปลี่ยนสิทธิ์ของตัวเองไม่ได้');
     const ex = table_('Roles').rows.find(x => x.emp_id === f.empId);
     const rec = { emp_id: f.empId, username: f.username, name: f.name, role: role, active: 'TRUE', updated_at: now_(), updated_by: user.name };
     if (ex) update_('Roles', ex._row, rec); else append_('Roles', rec);
     return true;
+  });
+}
+function delKey_(username) { return 'WDEL_' + Utilities.base64EncodeWebSafe(String(username || '').toLowerCase(), Utilities.Charset.UTF_8).slice(0, 200); }
+/** ลบบัญชีผู้ใช้ออกจากชีต Register (2026-12-25.5) เฉพาะ หผ.มต./ผู้ควบคุมระบบ
+ *  Register ใช้ร่วมกัน 3 ระบบ บัญชีจึงใช้ไม่ได้ทั้ง Dashboard และระบบพัสดุด้วย · ใบสั่งงานเดิมไม่ถูกแก้
+ *  p.check = true: ยังไม่ลบ คืนจำนวนใบสั่งงานที่ยังไม่ปิดของผู้ใช้นี้ ให้หน้าเว็บแสดงก่อนยืนยัน */
+function deleteUser_(user, p) {
+  needHead_(user);
+  const key = String(p.username || '').trim().toLowerCase();
+  if (!key) throw new Error('ไม่พบผู้ใช้');
+  return withLock_(() => {
+    const r = reg_(), hits = [];
+    r.values.forEach((v, i) => { if (regGet_(r, v, 'Username').toLowerCase() === key) hits.push(i); });
+    if (!hits.length) throw new Error('ไม่พบผู้ใช้ในชีต Register (อาจถูกลบไปแล้ว)');
+    if (hits.length > 1) throw new Error('มี Username นี้ซ้ำกัน ' + hits.length + ' แถวในชีต Register กรุณาลบแถวที่ไม่ใช้ในชีตเอง');
+    const rec = r.values[hits[0]], row = hits[0] + 2;
+    const username = regGet_(r, rec, 'Username'), empId = regGet_(r, rec, 'รหัสพนักงาน') || username, name = regGet_(r, rec, 'ชื่อ - สกุล');
+    if (empId === headId_()) throw new Error('ลบบัญชี หผ.มต. ไม่ได้');
+    if (empId === user.id || key === String(user.username).toLowerCase()) throw new Error('ลบบัญชีของตัวเองไม่ได้');
+    const same = x => String(x.username || '').toLowerCase() === key;
+    if (p.check) {
+      const s = table_('Staff').rows.find(x => x.staff_id === empId || same(x));
+      const open = table_('Orders').rows.filter(o => [ST.CLOSED, ST.CANCELLED].indexOf(o.status) < 0);
+      return { name: name, username: username, own: open.filter(o => o.created_by_id === empId || (s && o.supervisor_id === s.staff_id)).length,
+        approving: open.filter(o => o.approver_id === empId && o.status !== ST.PENDING).length };
+    }
+    const sheet = r.sheet;
+    // ระบบอื่นเขียนชีตนี้ได้โดยไม่ผ่านล็อกของเรา: อ่านแถวซ้ำก่อนลบ กันลบผิดคน
+    if (String(sheet.getRange(row, r.c['Username'] + 1, 1, 1).getValues()[0][0]).trim() !== username) throw new Error('ชีต Register เพิ่งถูกแก้ไข กรุณาลองอีกครั้ง');
+    sheet.deleteRow(row);
+    // ถอนสิทธิ์พิเศษ: ถ้าลงทะเบียนใหม่จะเริ่มที่ผู้ปฏิบัติงาน
+    table_('Roles').rows.filter(x => x.emp_id === empId || same(x))
+      .forEach(x => update_('Roles', x._row, { role: ROLE.WORKER, active: 'FALSE', updated_at: now_(), updated_by: user.name }));
+    const c = CacheService.getScriptCache();
+    c.put(delKey_(username), '1', 21600);   // หลุดจากระบบทันทีถ้ากำลังใช้งานอยู่
+    c.remove('PENDING_USERS');
+    authLog_(username, 'DELETE_USER', '', name + ' BY ' + user.name);
+    return { name: name, username: username };
   });
 }
 function pendingUsers_(user) {
@@ -2856,7 +2994,7 @@ function billOut_(x) {
   const o = x.o, i = x.i, code = o.category || o.sug_category, cat = CATEGORIES.find(c => c.code === code);
   const own = x.one || (!!o.cust_pea && custKey_(x.pea) === custKey_(o.cust_pea));   // ข้อมูลผู้ใช้ไฟของใบสั่งหลักใช้แทนได้เมื่อเป็นรายเดียวกัน
   const cu = k => String(i[k] || '').trim() || (own ? o[k] || '' : '');
-  return { wo_no: o.wo_no, key: x.pea, pea: x.pea || o.cust_pea || '', new_pea: i.new_pea || '', title: o.title, cat: code, catLabel: cat ? cat.label : '', status: o.status, start_at: o.start_at, supervisor: o.supervisor_name,
+  return { wo_no: o.wo_no, key: x.pea, pea: x.pea || o.cust_pea || '', new_pea: i.new_pea || '', title: o.title, cat: code, catLabel: cat ? cat.label : '', status: o.status, open_at: o.created_at || '', closed_at: o.status === ST.CLOSED ? o.closed_at || '' : '', start_at: o.start_at, supervisor: o.supervisor_name,
     ca: cu('cust_ca'), name: cu('cust_name'), addr: cu('cust_addr'), mru: i.cust_mru || '', req_no: i.req_no || '',
     result: i.result, inspect: i.inspect, cause: i.cause, leak: i.cause === BILL_LEAK, note: i.result_note || '', meas: i.meas || '', at: i.done_at || '', by: i.done_by || '' };
 }
@@ -2893,29 +3031,48 @@ function billHit_(r, q) {
     return h.indexOf(t) >= 0 || (n && tight.indexOf(n) >= 0) || (/^0+\d+$/.test(n) && pea.indexOf(' ' + n.replace(/^0+/, '')) >= 0);
   });
 }
+/** ช่วงวันที่ผู้ตรวจสอบปิดใบงาน 'yyyy-MM-dd' รวมวันแรกและวันสุดท้าย ว่าง = ไม่จำกัด ; เลือกช่วงแล้ว ใบที่ยังไม่ปิดไม่แสดง (หลักเดียวกับ billIn ในหน้าเว็บ) */
+function billIn_(r, from, to) { const d = String(r.closed_at).slice(0, 10); return (!from && !to) || (!!d && (!from || d >= from) && (!to || d <= to)); }
 /** แถบ "ใบสั่งงานอื่น": ทุกใบสั่งย่อยที่ไม่อยู่ในรายการปรับปรุงค่าไฟ ล่าสุดก่อน ส่งครั้งละไม่เกิน 100 รายการ */
 function billSearch_(user, p) {
   needBill_(user);
-  const rows = billAll_().filter(x => !isBill_(x)).map(billOut_).filter(r => billHit_(r, p.q)).sort((a, b) => (a.start_at < b.start_at ? 1 : a.start_at > b.start_at ? -1 : a.wo_no < b.wo_no ? 1 : a.wo_no > b.wo_no ? -1 : 0));
+  const from = normDate_(p.from), to = normDate_(p.to);
+  const rows = billAll_().filter(x => !isBill_(x)).map(billOut_).filter(r => billIn_(r, from, to) && billHit_(r, p.q)).sort((a, b) => (a.start_at < b.start_at ? 1 : a.start_at > b.start_at ? -1 : a.wo_no < b.wo_no ? 1 : a.wo_no > b.wo_no ? -1 : 0));
   return { total: rows.length, rows: rows.slice(0, BILL_SEARCH_MAX) };
 }
-/** ผบร. เลือกสถานะ p = {wo_no, pea_no, status} ; ส่งสถานะเดิมซ้ำ = ตรวจทานผลที่ถูกแก้ไขแล้ว */
+/** ผบร. เลือกสถานะ p = {status, items: [{wo_no, pea_no}]} หลายรายการเขียนชีตครั้งเดียว ; ส่งสถานะเดิมซ้ำ = ตรวจทานผลที่ถูกแก้ไขแล้ว
+ *  คืน {rows, skipped} ; skipped = รายการที่ไม่อยู่ในงานปรับปรุงค่าไฟฟ้าแล้ว (หน้าเว็บรุ่นก่อนส่ง {wo_no, pea_no, status} ทีละรายการ ได้ผลรายการเดียว) */
+const BILL_SET_MAX = 1000;
 function billSet_(user, p) {
   if (!canBillSet_(user)) throw new Error('เฉพาะพนักงานสังกัด ผบร. เลือกสถานะการปรับปรุงค่าไฟฟ้าได้');
   if (!BILL_ST[p.status]) throw new Error('สถานะไม่ถูกต้อง');
+  const many = Array.isArray(p.items), want = many ? p.items : [p];
+  if (!want.length) throw new Error('กรุณาเลือกใบสั่งงานอย่างน้อย 1 รายการ');
+  if (want.length > BILL_SET_MAX) throw new Error('เปลี่ยนสถานะได้ครั้งละไม่เกิน ' + BILL_SET_MAX + ' รายการ');
   billReady_();
-  return withLock_(() => {
+  const res = withLock_(() => {
     MEMO_ = {}; bump_('BillAdj');
-    const wo = String(p.wo_no || ''), pea = String(p.pea_no || ''), x = billAll_().find(r => r.o.wo_no === wo && r.pea === pea);
-    if (!x || !isBill_(x)) throw new Error('รายการนี้ไม่อยู่ในงานปรับปรุงค่าไฟฟ้าแล้ว (ผลตรวจสอบอาจถูกแก้ไข) กรุณาโหลดหน้าใหม่');
-    const old = table_('BillAdj').rows.find(b => b.wo_no === wo && b.pea_no === pea), was = old && BILL_ST[old.status] ? old.status : 'NEW', t = now_(), on = p.status !== 'NEW', done = p.status === 'DONE';
-    const keep = (k, use, v) => !use ? '' : (old && old[k]) || v;
-    const rec = { wo_no: wo, pea_no: pea, status: p.status, ack_at: keep('ack_at', on, t), ack_by: keep('ack_by', on, user.name), adj_at: keep('adj_at', done, t), adj_by: keep('adj_by', done, user.name),
-      res_sig: on ? billSig_(x.i) : '', updated_at: t, updated_by: user.name };
-    if (old) update_('BillAdj', old._row, rec); else append_('BillAdj', rec);
-    if (was !== p.status) event_(wo, 'BILL', user, 'PEA ' + (pea || x.o.cust_pea || '-') + ': ' + BILL_ST[p.status]);
-    return { wo_no: wo, key: pea, st: p.status, ack_at: rec.ack_at, ack_by: rec.ack_by, adj_at: rec.adj_at, adj_by: rec.adj_by, changed: false };
+    const all = {}, old = {}, seen = {}, t = now_(), on = p.status !== 'NEW', done = p.status === 'DONE';
+    billAll_().forEach(x => { all[billKey_(x.o.wo_no, x.pea)] = x; });
+    table_('BillAdj').rows.forEach(b => { old[billKey_(b.wo_no, b.pea_no)] = b; });
+    const out = { rows: [], skipped: [] }, upd = {}, add = [], ev = [];
+    want.forEach(w => {
+      const wo = String((w && w.wo_no) || ''), pea = String((w && w.pea_no) || ''), k = billKey_(wo, pea), x = all[k], b = old[k];
+      if (seen[k]) return; seen[k] = 1;
+      if (!x || !isBill_(x)) { out.skipped.push({ wo_no: wo, key: pea }); return; }
+      const was = b && BILL_ST[b.status] ? b.status : 'NEW', keep = (c, use, v) => !use ? '' : (b && b[c]) || v;
+      const rec = { wo_no: wo, pea_no: pea, status: p.status, ack_at: keep('ack_at', on, t), ack_by: keep('ack_by', on, user.name), adj_at: keep('adj_at', done, t), adj_by: keep('adj_by', done, user.name),
+        res_sig: on ? billSig_(x.i) : '', updated_at: t, updated_by: user.name };
+      if (b) upd[b._row] = rec; else add.push(rec);
+      if (was !== p.status) ev.push({ ts: t, wo_no: wo, action: 'BILL', by_id: user.id, by_name: user.name, note: 'PEA ' + (pea || x.o.cust_pea || '-') + ': ' + BILL_ST[p.status] });
+      out.rows.push({ wo_no: wo, key: pea, st: p.status, ack_at: rec.ack_at, ack_by: rec.ack_by, adj_at: rec.adj_at, adj_by: rec.adj_by, changed: false });
+    });
+    setRows_('BillAdj', upd); appendMany_('BillAdj', add); appendMany_('Events', ev);
+    return out;
   });
+  if (many) return res;
+  if (!res.rows.length) throw new Error('รายการนี้ไม่อยู่ในงานปรับปรุงค่าไฟฟ้าแล้ว (ผลตรวจสอบอาจถูกแก้ไข) กรุณาโหลดหน้าใหม่');
+  return res.rows[0];
 }
 
 // ===================== บันทึกผลการวัดโหลดหม้อแปลง =====================
