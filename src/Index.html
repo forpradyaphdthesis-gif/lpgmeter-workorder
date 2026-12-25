@@ -195,7 +195,7 @@ window.addEventListener('error', function (e) {
 const START_PAGE = (function () {   /* GitHub Pages อ่านจาก ?page=register (Apps Script ดูท้ายไฟล์) */
   try { return new URLSearchParams(location.search).get('page') || ''; } catch (e) { return ''; }
 })();
-const APP_VERSION = '2026-12-25.7';
+const APP_VERSION = '2026-12-25.9';
 try { document.getElementById('verTxt').textContent = 'เวอร์ชัน ' + APP_VERSION; } catch (e) {}   // เลขบนหน้า login มาจากตัวแปรนี้เสมอ (กันลืมแก้ในสองที่)
 // Apps Script ตัดข้อความระหว่างเครื่องหมายคอมเมนต์ออกจากสคริปต์ จึงห้ามมีสแลชตามด้วยดอกจันในสตริง (เช่น image/ดอกจัน) ต้องต่อสตริงแบบนี้แทน
 const IMG_ACCEPT = 'image/' + '*';
@@ -344,7 +344,10 @@ const isHead = () => S.user && (S.user.role === 'HEAD' || S.user.role === 'ADMIN
 const isAp = () => S.user && (isHead() || S.user.role === 'APPROVER');
 /* ระดับการเข้าถึง: ALL = ผู้อนุมัติ/ผมต. ทุกเมนู · PBR = ผบร. ใบสั่งงาน + การปรับปรุงค่าไฟฟ้า · PBS = ผบส. คำร้อง · DASH = สังกัดอื่น ข้อมูลผู้บริหาร */
 const acc = () => (S.user && S.user.access) || 'ALL';
-const canOrder = () => acc() === 'ALL' || acc() === 'PBR';   // เปิดใบสั่งงานและเห็นใบสั่งงานทุกใบ
+const canOrder = () => acc() === 'ALL' || acc() === 'PBR';   // เห็นใบสั่งงานทุกใบ
+const canAssign = () => acc() === 'ALL';   // เลือกช่าง/รถ/วันเวลาตอนเปิดใบได้ ; สังกัดอื่นเปิดใบแบบรอผู้อนุมัติมอบหมาย (2026-12-25.9)
+const waitAsg = o => !o.supervisor_id && ['PENDING', 'RETURNED'].includes(o.status);   // ยังไม่มีผู้ควบคุมงาน
+const provDate = o => !!o.open_by_id && waitAsg(o);   // วันเวลาในใบเป็นค่าชั่วคราว ผู้อนุมัติกำหนดตอนมอบหมาย
 const homeView = () => canOrder() ? 'calendar' : 'stats';   // ผบส./สังกัดอื่น เริ่มที่ Dashboard ข้อมูลผู้บริหาร
 /* สแกนบาร์โค้ด/QR ด้วยกล้อง: ใช้ BarcodeDetector ของเบราว์เซอร์ ถ้าไม่มี (เช่น iPhone) โหลด ZXing มาใช้แทน */
 const ZXING_URL = 'https://cdn.jsdelivr.net/npm/@zxing/library@0.20.0/umd/index.min.js';
@@ -711,10 +714,11 @@ const EXEC_MENU = () => ['ข้อมูลผู้บริหาร', [['sta
 /* การปรับปรุงค่าไฟฟ้า: ผจก. รจก. ผมต. ผบร. (ตัวเลขบนเมนู = ยังไม่รับทราบ แสดงเฉพาะ ผบร.) */
 const billMenu = () => S.boot.bill ? ['การปรับปรุงค่าไฟฟ้า', [['bill', '💡 การปรับปรุงค่าไฟฟ้า', (S.boot.counts || {}).billNew]]] : null;
 const MENU_ = () => {
-  if (acc() === 'PBS') return [EXEC_MENU(), crMenu()];
-  if (!canOrder()) return [EXEC_MENU(), billMenu()];
-  const c = S.boot.counts || {}, ap = isAp(), exec = ['ข้อมูลผู้บริหาร', [['calendar', '📅 ปฏิทินงาน'], ['stats', '📊 Dashboard'], ['trdash', '📈 Dashboard โหลดหม้อแปลง (kW/kWh)'], ['all', '🗃️ ใบงานทั้งหมด']]];
-  if (acc() === 'PBR') return [exec, ['ใบงานของฉัน', [['new', '➕ เปิดใบสั่งงาน'], ['mine', '📋 ใบงานของฉัน', c.myOpen]]], billMenu()];
+  const c = S.boot.counts || {}, myMenu = ['ใบงานของฉัน', [['new', '➕ เปิดใบสั่งงาน'], ['mine', '📋 ใบงานของฉัน', c.myOpen]]];
+  if (acc() === 'PBS') return [EXEC_MENU(), crMenu(), myMenu];
+  if (!canOrder()) return [EXEC_MENU(), myMenu, billMenu()];
+  const ap = isAp(), exec = ['ข้อมูลผู้บริหาร', [['calendar', '📅 ปฏิทินงาน'], ['stats', '📊 Dashboard'], ['trdash', '📈 Dashboard โหลดหม้อแปลง (kW/kWh)'], ['all', '🗃️ ใบงานทั้งหมด']]];
+  if (acc() === 'PBR') return [exec, myMenu, billMenu()];
   return [
     exec,
     crMenu(),
@@ -844,7 +848,7 @@ function loadDay(ds) {
         <div><div class="text-sm font-semibold text-red-700 mb-1">ยานพาหนะใช้งาน (${vBusy.length})</div>${vBusy.map(v => `<div class="text-xs mb-1"><b>${esc(v.plate)}</b>${busyTxt(v.busy)}</div>`).join('') || '<div class="text-xs text-zinc-400">-</div>'}</div>
       </div>
       <p class="text-[11px] text-zinc-400 mt-2">ช่วงเวลาที่แสดงคือช่วงที่ติดงาน เวลาอื่นของวันถือว่าว่าง</p>
-      ${canOrder() ? `<button class="btn btn-p btn-s mt-3 w-full" onclick="go('new', {date:'${ds}'})">➕ เปิดใบสั่งงานวันนี้</button>` : ''}`;
+      ${canAssign() ? `<button class="btn btn-p btn-s mt-3 w-full" onclick="go('new', {date:'${ds}'})">➕ เปิดใบสั่งงานวันนี้</button>` : ''}`;
   }, err);
 }
 
@@ -852,7 +856,8 @@ function loadDay(ds) {
 function viewOrderForm(arg) {
   arg = arg || {};
   const o = arg.order || null, b = S.boot;
-  const day = arg.date || b.today;
+  const day = arg.date || b.today, full = canAssign(), prov = o && provDate(o);
+  const startV = !o ? day + 'T08:30' : (prov && o.start_at.slice(0, 10) < b.today ? b.today + ' 08:30' : o.start_at).replace(' ', 'T');   // ใบรอมอบหมายที่วันชั่วคราวผ่านไปแล้ว: เริ่มวันนี้
   const val = (k, d) => esc(o ? (o[k] == null ? '' : o[k]) : (d || ''));
   const meStaff = S.user.staffId;
   const staffOpts = b.staff.map(s => `<option value="${esc(s.staff_id)}" ${(o ? o.supervisor_id : meStaff) === s.staff_id ? 'selected' : ''}>${esc(s.name)}${s.nickname ? ' (' + esc(s.nickname) + ')' : ''} · ${esc(s.position)}</option>`).join('');
@@ -865,6 +870,8 @@ function viewOrderForm(arg) {
   $('#view').innerHTML = `<div class="card p-4 max-w-4xl mx-auto">
     <h2 class="font-bold text-lg mb-1">${o ? 'แก้ไขใบสั่งงาน ' + esc(o.wo_no) : 'เปิดใบสั่งงานใหม่'}</h2>
     <p class="text-xs text-zinc-500 mb-3">${o ? '' : 'เลขที่ใบสั่งงานจะออกให้อัตโนมัติเมื่อบันทึก รูปแบบ WO-ปปดดวว-ลำดับ (เช่น WO-691201-001 = ใบที่ 1 ของวันที่ 1 ธ.ค. 2569)'}</p>
+    ${full ? '' : `<div class="bg-[#f3edf8] text-[#3f2a56] rounded-lg p-2 text-sm mb-3">นำเข้าหรือกรอกข้อมูลผู้ใช้ไฟ ตรวจใบสั่งย่อย แล้วกดบันทึก ผู้อนุมัติของ ผมต. จะเลือกช่างผู้ควบคุมงานและกำหนดวันปฏิบัติงานให้</div>`}
+    ${prov && full ? `<div class="bg-amber-50 text-amber-900 rounded-lg p-2 text-sm mb-3"><b>รอมอบหมายงาน:</b> เปิดโดย ${esc(o.created_by_name)} (${esc(o.open_affil)}) เลือกช่างผู้ควบคุมงานและวันเวลา แล้วบันทึก</div>` : ''}
     ${o && o.return_note ? `<div class="bg-red-50 text-red-800 rounded-lg p-2 text-sm mb-3">ผู้อนุมัติส่งกลับให้แก้ไข: ${esc(o.return_note)}</div>` : ''}
     <div class="grid sm:grid-cols-2 gap-3">
       <div class="sm:col-span-2"><label class="lb">ชื่องาน *</label><input id="oTitle" class="inp" value="${val('title')}"></div>
@@ -886,13 +893,13 @@ function viewOrderForm(arg) {
       <div class="sm:col-span-2"><label class="lb">หมายเหตุ</label><textarea id="oNote" class="inp" rows="1" placeholder="เช่น เบอร์โทรติดต่อผู้ใช้ไฟ">${val('note')}</textarea></div>
       <div><label class="lb">หมวดหมู่งาน (เสนอ)</label><select id="oCat" class="inp">${catOpts}</select></div>
       <div id="oOtherBox" class="hidden"><label class="lb">ระบุรายละเอียดงานอื่นๆ (4.12) *</label><input id="oOther" class="inp" value="${val('category_other')}"></div>
-      <div><label class="lb">วัน-เวลาเริ่มปฏิบัติงาน *</label><input id="oStart" type="datetime-local" class="inp" value="${o ? val('start_at').replace(' ', 'T') : day + 'T08:30'}"></div>
-      <div><label class="lb">กำหนดการแล้วเสร็จ *</label><input id="oDue" type="datetime-local" class="inp" value="${o ? dueIn(['APPROVED', 'REWORK'].includes(o.status) && o.due_date || o.due_req) : day + 'T' + DUE_T}"></div>
+      ${full ? `<div><label class="lb">วัน-เวลาเริ่มปฏิบัติงาน *</label><input id="oStart" type="datetime-local" class="inp" value="${esc(startV)}"></div>
+      <div><label class="lb">กำหนดการแล้วเสร็จ *</label><input id="oDue" type="datetime-local" class="inp" value="${prov ? startV.slice(0, 10) + 'T' + DUE_T : o ? dueIn(['APPROVED', 'REWORK'].includes(o.status) && o.due_date || o.due_req) : day + 'T' + DUE_T}"></div>
       <div class="text-xs text-zinc-500 self-end pb-2">ไม่ต้องเลือกผู้อนุมัติ: ผู้มีสิทธิ์อนุมัติทุกท่านจะเห็นใบสั่งงานนี้ และผู้ที่กดอนุมัติจะเป็นผู้ติดตามงานใบนี้</div>
-      <div class="sm:col-span-2"><label class="lb">ช่างผู้ควบคุมงาน *</label><select id="oSup" class="inp"><option value="">— เลือก —</option>${staffOpts}</select></div>
+      <div class="sm:col-span-2"><label class="lb">ช่างผู้ควบคุมงาน *</label><select id="oSup" class="inp"><option value="">— เลือก —</option>${staffOpts}</select></div>` : ''}
     </div>
 
-    <div class="mt-4"><div class="flex items-center justify-between"><label class="lb">ผู้ปฏิบัติงานในสังกัด ผมต.</label><span class="text-xs text-zinc-500" id="availNote"></span></div>
+    ${full ? `<div class="mt-4"><div class="flex items-center justify-between"><label class="lb">ผู้ปฏิบัติงานในสังกัด ผมต.</label><span class="text-xs text-zinc-500" id="availNote"></span></div>
       <div id="oWorkers" class="space-y-2">${Object.keys(groups).map(g => `<div><div class="text-xs font-semibold text-zinc-500 mt-1">${esc(g)}</div>
         <div class="grid sm:grid-cols-2 lg:grid-cols-3 gap-1">${groups[g].map(s => `<label class="person" data-p="${esc(s.staff_id)}"><input type="checkbox" class="mt-1" value="${esc(s.staff_id)}" ${selW.includes(s.staff_id) ? 'checked' : ''}>
           <span class="text-sm">${esc(s.name)}${s.nickname ? ' (' + esc(s.nickname) + ')' : ''}<span class="block text-[11px] text-zinc-500">${esc(s.position)}</span><span class="av block text-[11px]"></span></span></label>`).join('')}</div></div>`).join('')}</div>
@@ -904,7 +911,7 @@ function viewOrderForm(arg) {
       <div id="oVeh" class="grid sm:grid-cols-2 lg:grid-cols-3 gap-1">${b.vehicles.map(v => `<label class="person" data-v="${esc(v.plate)}"><input type="checkbox" class="mt-1" value="${esc(v.plate)}" ${selV.includes(v.plate) ? 'checked' : ''}>
         <span class="text-sm">${esc(v.plate)}<span class="block text-[11px] text-zinc-500">${esc(v.type)}</span><span class="av block text-[11px]"></span></span></label>`).join('')}</div></div>
     <div class="mt-3"><label class="lb">ยานพาหนะนอกสังกัด ผมต.</label>
-      <div id="oExtV" class="space-y-2"></div><button class="btn btn-o btn-s mt-1" id="addExtV">+ เพิ่มทะเบียนรถ</button></div>
+      <div id="oExtV" class="space-y-2"></div><button class="btn btn-o btn-s mt-1" id="addExtV">+ เพิ่มทะเบียนรถ</button></div>` : ''}
 
     <div class="mt-4 border-t pt-3"><label class="lb">ใบสั่งย่อย (งานติดตั้ง/ตรวจสอบมิเตอร์ หรือหม้อแปลง หลายเครื่อง)</label>
       <div class="grid sm:grid-cols-3 gap-3">
@@ -915,7 +922,7 @@ function viewOrderForm(arg) {
           <div class="text-xs text-zinc-500 mt-1" id="peaCount"></div></div>
       </div></div>
 
-    ${o && o.edit_req ? `<div class="bg-amber-50 text-amber-900 rounded-lg p-2 text-sm mt-3">ผู้ปฏิบัติงานขอแก้ไข: ${esc(o.edit_req)}</div>` : ''}
+    ${o && o.edit_req ? `<div class="bg-amber-50 text-amber-900 rounded-lg p-2 text-sm mt-3">ขอแก้ไข: ${esc(o.edit_req)}</div>` : ''}
     ${isAp() && !(o && ['APPROVED', 'REWORK'].includes(o.status)) ? `<div class="mt-5 border-2 border-[#5b2c83] rounded-xl p-3">
       <label class="flex items-center gap-2 font-bold text-[#5b2c83] cursor-pointer"><input type="checkbox" id="saOn" checked> อนุมัติใบสั่งงานนี้ทันที (ท่านเป็นผู้มีสิทธิ์อนุมัติ)</label>
       <div id="saBody" class="grid sm:grid-cols-3 gap-3 mt-2">
@@ -926,7 +933,7 @@ function viewOrderForm(arg) {
       </div></div>` : ''}
     <div class="flex flex-wrap gap-2 justify-end mt-5">
       ${o ? `<button class="btn btn-o" onclick="openOrder('${esc(o.wo_no)}')">ยกเลิกการแก้ไข</button>` : ''}
-      <button class="btn btn-p" id="oSave">${o && ['APPROVED', 'REWORK'].includes(o.status) ? 'บันทึกการแก้ไขใบสั่งงาน' : o ? 'บันทึกและส่งขออนุมัติอีกครั้ง' : 'บันทึกและส่งขออนุมัติ'}</button>
+      <button class="btn btn-p" id="oSave">${!full ? 'บันทึกและส่งให้ผู้อนุมัติมอบหมายงาน' : o && ['APPROVED', 'REWORK'].includes(o.status) ? 'บันทึกการแก้ไขใบสั่งงาน' : o ? 'บันทึกและส่งขออนุมัติอีกครั้ง' : 'บันทึกและส่งขออนุมัติ'}</button>
     </div>
   </div>`;
   /* ข้อมูลผู้ใช้ไฟฟ้า: ค้นจาก CA / PEA No. แล้วเลือกประเภทมิเตอร์ */
@@ -1044,18 +1051,21 @@ function viewOrderForm(arg) {
   const extV = v => { const d = document.createElement('div'); d.className = 'flex gap-2 extv';
     d.innerHTML = `<input class="inp" placeholder="ทะเบียนรถ" value="${esc(v && v.plate)}"><input class="inp" placeholder="หน่วยงานเจ้าของรถ/หมายเหตุ" value="${esc(v && v.note)}"><button class="btn btn-o btn-s">ลบ</button>`;
     d.querySelector('button').onclick = () => d.remove(); $('#oExtV').appendChild(d); };
-  if (o) { o.workers.filter(w => w.ext).forEach(extW); o.vehicles.filter(v => v.ext).forEach(extV); }
-  $('#addExtW').onclick = () => extW(); $('#addExtV').onclick = () => extV();
+  if (full) {
+    if (o) { o.workers.filter(w => w.ext).forEach(extW); o.vehicles.filter(v => v.ext).forEach(extV); }
+    $('#addExtW').onclick = () => extW(); $('#addExtV').onclick = () => extV();
+  }
   const togOther = () => $('#oOtherBox').classList.toggle('hidden', $('#oCat').value !== '4.12');
   $('#oCat').onchange = togOther; togOther();
   const togIt = () => { $$('.itBox').forEach(x => x.classList.toggle('hidden', $('#oItType').value === 'NONE')); };
   $('#oItType').onchange = togIt; togIt();
   const peaCnt = () => { const n = $('#oPea').value.split(/[\n,;\t]+/).map(x => x.trim()).filter(Boolean).length; $('#peaCount').textContent = n ? `${n} หมายเลข (นับเป็นจำนวนชิ้นงานของผู้ควบคุมงาน)` : ''; if (n && +$('#oQty').value < n) $('#oQty').value = n; };
   $('#oPea').oninput = peaCnt; peaCnt();
-  $('#oStart').onchange = () => { const s = $('#oStart').value, d = $('#oDue'); if (s && d.value <= s) { const t = s.slice(0, 10) + 'T' + DUE_T; d.value = t > s ? t : s.slice(0, 10) + 'T23:55'; if (d._thUp) d._thUp(); } upSa(); refreshHints(); checkAvail(); };
-  $('#oSup').onchange = checkAvail;
+  if (full) $('#oStart').onchange = () => { const s = $('#oStart').value, d = $('#oDue'); if (s && d.value <= s) { const t = s.slice(0, 10) + 'T' + DUE_T; d.value = t > s ? t : s.slice(0, 10) + 'T23:55'; if (d._thUp) d._thUp(); } upSa(); refreshHints(); checkAvail(); };
+  if (full) $('#oSup').onchange = checkAvail;
   let avail = { people: {}, vehicles: {} };
   function checkAvail() {
+    if (!full) return;
     const s = $('#oStart').value, e = o && o.end_at ? o.end_at : '';
     if (!s) return;
     call('availability', { start_at: s.replace('T', ' '), end_at: e.replace('T', ' '), wo_no: o ? o.wo_no : '' }, { silent: true }).then(a => { avail = a; paintAvail(); }).catch(() => {});
@@ -1076,19 +1086,19 @@ function viewOrderForm(arg) {
     });
     $('#availNote').textContent = 'ตรวจสถานะว่างตามช่วงเวลาที่เลือกแล้ว คนที่ติดงานยังเลือกได้ ระบบจะถามยืนยันก่อนบันทึก';
   }
-  const saveTxt = $('#oSave').textContent;
+  const saveTxt = $('#oSave').textContent; let dueSet = !prov;   // ใบรอมอบหมาย: กำหนดเสร็จชั่วคราวไม่ใช้เป็นกำหนดตอนอนุมัติ จนกว่าผู้อนุมัติจะแก้เอง
   function upSa() {
     if (!$('#saOn')) return;
     const on = $('#saOn').checked;
     $('#saBody').classList.toggle('hidden', !on); $('#oSave').textContent = on ? (o ? 'บันทึกและอนุมัติ' : 'บันทึกและอนุมัติใบสั่งงาน') : saveTxt;
     const p = b.priorities[$('#saPr').value], st = $('#oStart').value.slice(0, 10);
     if (!p || !st) return;
-    const mx = addDays(st, p.max - 1), due = $('#saDue'), req = $('#oDue').value, inR = v => v && v.slice(0, 10) >= st && v.slice(0, 10) <= mx;
+    const mx = addDays(st, p.max - 1), due = $('#saDue'), req = dueSet ? $('#oDue').value : '', inR = v => v && v.slice(0, 10) >= st && v.slice(0, 10) <= mx;
     due.min = st; due.max = mx; if (!inR(due.value)) due.value = inR(req) ? req : mx + 'T' + DUE_T;
     $('#saHint').textContent = `${p.label}: แล้วเสร็จภายใน ${p.min}-${p.max} วัน นับจากวันเริ่มงาน (ไม่เกิน ${thDate(mx)})`;
     refreshHints();
   }
-  if ($('#saOn')) { $('#saOn').onchange = upSa; $('#saPr').onchange = () => { $('#saDue').value = ''; upSa(); }; $('#oDue').addEventListener('change', () => { $('#saDue').value = ''; upSa(); }); }
+  if ($('#saOn')) { $('#saOn').onchange = upSa; $('#saPr').onchange = () => { $('#saDue').value = ''; upSa(); }; $('#oDue').addEventListener('change', () => { dueSet = true; $('#saDue').value = ''; upSa(); }); }
   upSa(); thHints($('#view'));
   checkAvail();
   $('#oSave').onclick = () => {
@@ -1103,14 +1113,14 @@ function viewOrderForm(arg) {
           items_cust: cust.multi.filter(x => x.pea && (x.rec || x.man)).map(x => x.rec ? x : Object.assign({}, x, { rec: { ca: x.kind === 'ca' ? x.key : '', name: x.man.name.trim(), addr: x.man.addr.trim() } })).map(x => ({ pea: x.pea, ca: x.rec.ca, name: x.rec.name, addr: x.rec.addr, lat: x.rec.lat || '', lng: x.rec.lng || '', mru: x.rec.mru || '', req: x.rec.req || '', jdate: x.rec.jdate || '', rnote: x.rec.rnote || '', inote: x.rec.inote || '' })) }
         : { cust_ca: $('#cCa').value.trim(), cust_pea: $('#cPea').value.trim(), cust_name: custName(), cust_addr: custAddr() }),
       meter_type: cust.mt, sug_category: $('#oCat').value, category_other: $('#oOther').value, job_detail: $('#oJob').value, note: $('#oNote').value,
-      start_at: $('#oStart').value.replace('T', ' '), end_at: o && o.end_at ? o.end_at : '', due_req: dueOut($('#oDue').value),
-      supervisor_id: $('#oSup').value,
+      ...(full ? { start_at: $('#oStart').value.replace('T', ' '), end_at: o && o.end_at ? o.end_at : '', due_req: dueOut($('#oDue').value), supervisor_id: $('#oSup').value } : {}),
       workers: $$('#oWorkers input:checked').map(c => ({ id: c.value })).concat($$('.extw').map(d => { const i = d.querySelectorAll('input'); return { ext: true, name: i[0].value, dept: i[1].value }; })),
       vehicles: $$('#oVeh input:checked').map(c => ({ plate: c.value })).concat($$('.extv').map(d => { const i = d.querySelectorAll('input'); return { ext: true, plate: i[0].value, note: i[1].value }; })),
       item_type: $('#oItType').value, item_qty: $('#oQty').value, pea_list: $('#oPea').value
     };
     // คนซ้ำในช่วงเวลาเดียวกัน: ถามก่อนว่าต้องการจ่ายงานซ้ำหรือไม่ ใช่ = ส่งเลขที่ใบที่ยืนยันแล้วไปกับการบันทึก
     const doSave = async extra => {
+      if (!full) return saveNow(payload);
       try {
         const p = Object.assign({}, payload, extra || {}), c = await call('overlapCheck', { wo_no: p.wo_no, start_at: p.start_at, end_at: p.end_at, supervisor_id: p.supervisor_id, workers: p.workers, vehicles: p.vehicles, take_over: p.take_over || [] });
         if (c.people.length) { if (!(await overlapDialog(c.people, !!o))) return; p.allow_overlap = c.people.map(x => x.wo_no); }
@@ -1127,12 +1137,12 @@ function viewOrderForm(arg) {
           else { const a = await call('approveOrder', Object.assign({ wo_no: r.wo_no }, ap)); toast('บันทึกและอนุมัติ ' + r.wo_no + ' แล้ว กำหนดแล้วเสร็จ ' + thDT(a.due_date)); }
         } catch (x) { err(x); }
         invalidate();
-      } else toast(o && ['APPROVED', 'REWORK'].includes(o.status) ? 'บันทึกการแก้ไข ' + r.wo_no + ' แล้ว' : 'บันทึกใบสั่งงาน ' + r.wo_no + ' แล้ว ส่งให้ผู้อนุมัติเรียบร้อย');
+      } else toast(o && ['APPROVED', 'REWORK'].includes(o.status) ? 'บันทึกการแก้ไข ' + r.wo_no + ' แล้ว' : 'บันทึกใบสั่งงาน ' + r.wo_no + (full ? ' แล้ว ส่งให้ผู้อนุมัติเรียบร้อย' : ' แล้ว รอผู้อนุมัติมอบหมายช่าง'));
       refreshCounts(); go('mine'); setTimeout(() => openOrder(r.wo_no), 300);
     }, err);
     if (o) return doSave();
     // ใบสั่งงานซ้ำ: ผู้ใช้ไฟ (CA) รายเดียวกันในวันเดียวกัน → ให้ผู้เปิดใบเลือก เพิ่มเข้าใบเดิม หรือให้ทีมปัจจุบันทำ (ปิด/โอนงานจากใบเดิม)
-    call('dupCheck', { cust_ca: payload.cust_ca, items_cust: payload.items_cust || [], start_at: payload.start_at })
+    call('dupCheck', { cust_ca: payload.cust_ca, items_cust: payload.items_cust || [], start_at: payload.start_at || '' })
       .then(r => r.dups.length ? dupDialog(r.dups, payload, doSave) : doSave(), err);
   };
 }
@@ -1472,14 +1482,14 @@ function overlapDialog(list, editing) {
   });
 }
 function dupDialog(dups, payload, doSave) {
-  const open = dups.filter(d => d.open);
-  const el = modal(`<h3 class="font-bold text-lg pr-6 text-amber-800">⚠ มีใบสั่งงานของผู้ใช้ไฟรายเดียวกันในวันเดียวกัน</h3>
-    <p class="text-sm text-zinc-600 mb-3">ตรวจจากหมายเลขผู้ใช้ไฟฟ้า (CA) วันที่ ${esc(thDate(payload.start_at))} เลือกว่าจะให้ใครดำเนินการ</p>
+  const full = canAssign(), open = full ? dups.filter(d => d.open) : [];
+  const el = modal(`<h3 class="font-bold text-lg pr-6 text-amber-800">⚠ ${full ? 'มีใบสั่งงานของผู้ใช้ไฟรายเดียวกันในวันเดียวกัน' : 'ผู้ใช้ไฟรายนี้มีใบสั่งงานที่ยังไม่ปิดอยู่แล้ว'}</h3>
+    <p class="text-sm text-zinc-600 mb-3">${full ? `ตรวจจากหมายเลขผู้ใช้ไฟฟ้า (CA) วันที่ ${esc(thDate(payload.start_at))} เลือกว่าจะให้ใครดำเนินการ` : 'ตรวจจากหมายเลขผู้ใช้ไฟฟ้า (CA) ถ้าเป็นงานเดียวกันให้กดยกเลิก แล้วนำรายนี้ออกจากใบสั่งงาน'}</p>
     <div class="space-y-2 max-h-[50vh] overflow-auto">${dups.map(d => `<div class="border rounded-lg p-2 text-sm ${d.open ? 'bg-amber-50 border-amber-200' : 'bg-zinc-50'}" data-dup="${esc(d.wo_no)}">
       <div class="flex flex-wrap items-center gap-2"><span class="font-mono">${esc(d.wo_no)}</span>${stPill(d.status)}<b>${esc(d.title)}</b></div>
-      <div class="text-xs text-zinc-600">ผู้ควบคุมงาน <b>${esc(d.supervisor_name)}</b> · ${esc(thDT(d.start_at))}</div>
+      <div class="text-xs text-zinc-600">${d.supervisor_name ? `ผู้ควบคุมงาน <b>${esc(d.supervisor_name)}</b> · ${esc(thDT(d.start_at))}` : 'ยังไม่มอบหมายผู้ควบคุมงาน'}</div>
       <div class="text-xs mt-1">${d.matches.map(m => `CA <span class="font-mono">${esc(m.ca || '-')}</span> ${esc(m.name || '')} · PEA <span class="font-mono">${esc(m.pea || '-')}</span>${m.done ? ' <span class="text-green-700">(บันทึกผลแล้ว)</span>' : ''}`).join('<br>')}</div>
-      ${d.open ? `<button class="btn btn-o btn-s mt-2" data-merge="${esc(d.wo_no)}">➕ เพิ่มงานเข้าใบนี้ ให้ ${esc(d.supervisor_name)} ดำเนินการ (ไม่เปิดใบใหม่)</button>`
+      ${!full ? '' : d.open ? `<button class="btn btn-o btn-s mt-2" data-merge="${esc(d.wo_no)}">➕ เพิ่มงานเข้าใบนี้ ${d.supervisor_name ? `ให้ ${esc(d.supervisor_name)} ดำเนินการ ` : ''}(ไม่เปิดใบใหม่)</button>`
         : '<div class="text-xs text-zinc-500 mt-1">ใบนี้ส่งปิดงาน/ปิดงานแล้ว เพิ่มงานหรือโอนงานไม่ได้</div>'}</div>`).join('')}</div>
     ${open.length ? `<div class="text-xs text-zinc-600 mt-3">"ให้ทีมปัจจุบันดำเนินการ": เปิดใบสั่งงานนี้ตามที่กรอก แล้วระบบนำหมายเลขของผู้ใช้ไฟรายนี้ออกจากใบเดิม ถ้าใบเดิมไม่เหลืองานจะปิดใบเดิม และบันทึกว่าผู้ควบคุมงานคนใดรับใบสั่งไปดำเนินการแล้ว</div>` : ''}
     <div class="flex flex-wrap gap-2 justify-end mt-3"><button class="btn btn-o" data-no>ยกเลิก</button>
@@ -1514,10 +1524,10 @@ function orderRows(list, emptyMsg) {
   return `<div class="overflow-x-auto"><table class="tbl"><thead><tr>${sq ? '<th>ลำดับ</th>' : ''}<th>เลขที่</th><th>ชื่องาน</th><th>วันปฏิบัติงาน</th><th>กำหนดเสร็จ</th><th>ผู้ควบคุมงาน</th><th>ผู้อนุมัติ</th><th>ชิ้นงาน</th><th>สถานะ</th></tr></thead><tbody>
     ${list.map(o => `<tr class="${o.canOpen ? 'cursor-pointer hover:bg-[#faf7fd]' : 'opacity-80'}" ${o.canOpen ? `onclick="openOrder('${esc(o.wo_no)}')"` : ''}>
       ${sq ? `<td onclick="event.stopPropagation()">${o.canSeq ? seqBtn(o.wo_no) : ''}</td>` : ''}<td class="font-mono text-xs whitespace-nowrap">${esc(o.wo_no)}</td>
-      <td class="min-w-[11rem]"><div class="font-semibold">${esc(o.title)}</div>${o.fwd_from ? `<div class="text-xs text-[#5b2c83]">📤 ส่งต่อจาก ${esc(o.fwd_from)} โดย ${esc(o.created_by_name)}</div>` : ''}<div class="text-xs text-zinc-500">${esc(o.categoryLabel || o.sugCategoryLabel)}</div></td>
-      <td class="whitespace-nowrap text-xs">${thDT(o.start_at)}<br>ถึง ${endTxt(o)}</td>
-      <td class="whitespace-nowrap text-xs">${thDT(o.due_date || o.due_req)}${lateTxt(o) ? `<div class="text-red-700 font-semibold">ล่าช้า ${lateTxt(o)}</div>` : ''}</td>
-      <td class="text-xs">${esc(o.supervisor_name)}</td><td class="text-xs">${o.approver_name ? esc(o.approver_name) : '<span class="text-zinc-400">รอผู้อนุมัติรับงาน</span>'}</td>
+      <td class="min-w-[11rem]"><div class="font-semibold">${esc(o.title)}</div>${o.fwd_from ? `<div class="text-xs text-[#5b2c83]">📤 ส่งต่อจาก ${esc(o.fwd_from)} โดย ${esc(o.created_by_name)}</div>` : o.open_affil && waitAsg(o) ? `<div class="text-xs text-[#5b2c83]">เปิดโดย ${esc(o.created_by_name)} (${esc(o.open_affil)})</div>` : ''}<div class="text-xs text-zinc-500">${esc(o.categoryLabel || o.sugCategoryLabel)}</div></td>
+      <td class="whitespace-nowrap text-xs">${provDate(o) ? '<span class="text-zinc-500">ผู้อนุมัติกำหนด</span>' : `${thDT(o.start_at)}<br>ถึง ${endTxt(o)}`}</td>
+      <td class="whitespace-nowrap text-xs">${provDate(o) ? '-' : thDT(o.due_date || o.due_req)}${lateTxt(o) ? `<div class="text-red-700 font-semibold">ล่าช้า ${lateTxt(o)}</div>` : ''}</td>
+      <td class="text-xs">${waitAsg(o) ? '<span class="pill bg-amber-100 text-amber-900">รอมอบหมาย</span>' : esc(o.supervisor_name)}</td><td class="text-xs">${o.approver_name ? esc(o.approver_name) : '<span class="text-zinc-400">รอผู้อนุมัติรับงาน</span>'}</td>
       <td class="text-center">${o.pieces}</td>
       <td>${stPill(o.status)} ${prPill(o.priority)}${canCancelRow(o) ? `<div><button class="btn btn-o btn-s text-red-700 mt-1" onclick="event.stopPropagation(); cancelOrder('${esc(o.wo_no)}')">✕ ยกเลิกใบสั่งงาน</button></div>` : ''}</td></tr>`).join('')}
     </tbody></table></div>`;
@@ -1536,10 +1546,12 @@ function viewList(view) {
   const title = view === 'mine' ? 'ใบงานของฉัน' : 'ใบงานทั้งหมด';
   const stOpts = '<option value="">ทุกสถานะ</option>' + Object.keys(S.boot.statusLabel).map(k => `<option value="${k}">${esc(S.boot.statusLabel[k])}</option>`).join('');
   $('#view').innerHTML = `<div class="card p-3"><div class="flex flex-wrap items-end gap-2 mb-3"><h2 class="font-bold text-lg flex-1">${title}</h2>
-    <div><label class="lb">สถานะ</label><select id="fSt" class="inp">${stOpts}</select></div>
-    <div><label class="lb">เดือนที่ปฏิบัติงาน</label><input id="fMo" type="month" class="inp"></div></div>
-    ${view === 'mine' ? '<p class="text-xs text-zinc-500 mb-2">ใบสั่งงานที่คุณเปิด เป็นผู้ควบคุมงาน หรือเป็นผู้ปฏิบัติงาน · ใบที่อนุมัติแล้วให้กดเข้าไปบันทึกผลการปฏิบัติงานพร้อมแนบรูปเมื่อทำงานเสร็จ</p>' : ''}
-    <div id="lst"><div class="text-zinc-400 text-sm">กำลังโหลด…</div></div></div>`;
+    <div id="fBox" class="flex flex-wrap items-end gap-2"><div><label class="lb">สถานะ</label><select id="fSt" class="inp">${stOpts}</select></div>
+    <div><label class="lb">เดือนที่ปฏิบัติงาน</label><input id="fMo" type="month" class="inp"></div></div></div>
+    <div class="mb-3"><label class="lb" for="cQ">ค้นหาผู้ใช้ไฟ</label><input id="cQ" type="search" class="inp" autocomplete="off" placeholder="CA, หมายเลข PEA หรือชื่อ พิมพ์บางส่วนได้" value="${esc(CS[view])}"></div>
+    <div id="cL" class="hidden" aria-live="polite"></div><div id="lBox">
+    ${view === 'mine' && !canAssign() ? '<p class="text-xs text-zinc-500 mb-2">ใบสั่งงานที่คุณเปิด · ก่อนอนุมัติยกเลิกได้ และแก้ไขได้เมื่อผู้อนุมัติส่งกลับ · หลังมอบหมายช่างแล้วติดตามความคืบหน้าและผลได้ที่นี่</p>' : view === 'mine' ? '<p class="text-xs text-zinc-500 mb-2">ใบสั่งงานที่คุณเปิด เป็นผู้ควบคุมงาน หรือเป็นผู้ปฏิบัติงาน · ใบที่อนุมัติแล้วให้กดเข้าไปบันทึกผลการปฏิบัติงานพร้อมแนบรูปเมื่อทำงานเสร็จ</p>' : ''}
+    <div id="lst"><div class="text-zinc-400 text-sm">กำลังโหลด…</div></div></div></div>`;
   const load = () => cachedCall('listOrders', { view: view, status: $('#fSt').value, month: $('#fMo').value }, l => {
     const box = $('#lst'), can = l.filter(o => o.canSeq); box.innerHTML = (can.length > 1 ? seqBar('ใบสั่งงาน') : '') + orderRows(can.length > 1 ? l : l.map(o => Object.assign({}, o, { canSeq: false })));
     if (can.length < 2) return;
@@ -1550,12 +1562,63 @@ function viewList(view) {
     const save = wos => call('saveOrderSeq', { wos: wos }).then(() => { S.woPick = null; invalidate(); toast(wos.length ? 'เรียงใบสั่งงานตามลำดับที่เลือกแล้ว' : 'ล้างลำดับแล้ว'); if (S.view === view) load(); }, err);
     box.querySelector('[data-seqgo]').onclick = () => save(pk.list); box.querySelector('[data-seqclr]').onclick = () => save([]);
   }).catch(err);
-  $('#fSt').onchange = load; $('#fMo').onchange = load; load();
+  $('#fSt').onchange = load; $('#fMo').onchange = load; load(); custBox(view);
+}
+/* ===================== ค้นหาใบสั่งงานตามผู้ใช้ไฟ (2026-12-25.8) ===================== */
+const CS = { mine: '', all: '' };   // คำค้นของแต่ละหน้า (จำไว้เมื่อหน้าวาดใหม่)
+let csKey = '';
+function custBox(view) {
+  const q = $('#cQ'), box = $('#cL'); let tm = null;
+  const here = () => S.view === view && $('#cQ') === q, slot = 'custSearch:' + view;
+  const run = () => {
+    const v = CS[view].trim().replace(/\s+/g, ' '), on = v.replace(/ /g, '').length >= 2;
+    $('#lBox').classList.toggle('hidden', on); $('#fBox').classList.toggle('hidden', on); box.classList.toggle('hidden', !on);
+    delete LIVE[slot];
+    if (!on) { box.innerHTML = ''; return; }
+    const p = { view: view, q: v }, key = 'custSearch' + JSON.stringify(p);
+    if (csKey && csKey !== key) delete CACHE[csKey];   // จำผลค้นหาล่าสุดไว้ชุดเดียว
+    csKey = key;
+    if (!CACHE[key]) box.innerHTML = '<div class="text-zinc-400 text-sm">กำลังค้นหา…</div>';
+    cachedCall('custSearch', p, r => { if (here() && csKey === key) custDraw(box, r, view); })
+      .catch(e => { if (here() && csKey === key && CS[view].trim()) box.innerHTML = `<div class="text-red-700 text-sm">ค้นหาไม่สำเร็จ: ${esc(e.message || e)}</div>`; });
+  };
+  q.oninput = () => { CS[view] = q.value; clearTimeout(tm); tm = setTimeout(() => { if (here()) run(); }, q.value.trim() ? 350 : 0); };
+  if (CS[view].trim()) run();
+}
+function custDraw(box, r, view) {
+  const n = x => x.toLocaleString('th-TH'), more = view === 'mine' && r.other ? `<div class="bg-[#f3edf8] text-[#3f2a56] rounded-lg p-2 text-sm mb-2 flex flex-wrap items-center gap-2"><span class="flex-1">พบอีก ${n(r.other)} รายในใบสั่งงานของทีมอื่น</span><button type="button" class="btn btn-o btn-s" data-csall>ค้นในใบงานทั้งหมด</button></div>` : '';
+  box.innerHTML = `<div class="text-xs text-zinc-500 mb-2">พบผู้ใช้ไฟ ${n(r.total)} ราย ค้นจากทุกสถานะและทุกเดือน${r.total > r.groups.length ? ' แสดง ' + r.groups.length + ' รายแรก พิมพ์เพิ่มเพื่อให้แคบลง' : ''}</div>${more}
+    <div class="grid gap-2">${r.groups.map(g => custCard(g, view)).join('') || `<div class="text-zinc-400 text-sm p-4 text-center">ไม่พบผู้ใช้ไฟรายนี้ใน${view === 'mine' ? 'ใบงานของฉัน' : 'ใบสั่งงานใดเลย'} ลองพิมพ์ให้สั้นลง</div>`}</div>`;
+  const a = box.querySelector('[data-csall]'); if (a) a.onclick = () => { CS.all = CS.mine; go('all'); };
+  box.querySelectorAll('[data-cw]').forEach(b => b.onclick = () => openOrder(b.dataset.cw, b.dataset.cp));
+}
+/** ผู้ใช้ไฟ 1 ราย: ใบที่ยังไม่ปิดอยู่บนสุด ถ้าปิดหมดแล้วแสดงใบล่าสุด ใบอื่นพับไว้ */
+function custCard(g, view) {
+  const top = g.rows.slice(0, g.open || 1), old = g.rows.slice(g.open || 1), a = top[0];
+  const nOpen = new Set(g.rows.slice(0, g.open).map(r => r.wo_no)).size, nOld = new Set(old.map(r => r.wo_no)).size;
+  const say = nOpen > 1 ? `มีใบสั่งงานที่ยังไม่ปิด ${nOpen} ใบ` : g.open ? 'ปัจจุบันอยู่ในใบสั่งงานนี้' : a.status === 'CANCELLED' ? 'ไม่มีงานค้าง ใบล่าสุดถูกยกเลิก' : 'ไม่มีงานค้าง ใบล่าสุดปิดแล้ว';
+  const peas = [...new Set(g.rows.map(r => r.pea).filter(Boolean))];
+  return `<div class="bl" style="border-left-color:${g.open ? 'var(--p)' : '#adb5bd'}" data-cg="${esc(g.ca || peas[0] || '')}">
+    <div class="font-semibold">${esc(g.name || 'ไม่มีชื่อผู้ใช้ไฟในใบสั่งงาน')}</div>
+    <div class="text-sm">CA <span class="font-mono">${esc(g.ca || '-')}</span> · PEA <span class="font-mono">${peas.map(peaTxt).join(', ') || '-'}</span></div>${g.addr ? `<div class="text-xs text-zinc-600">${esc(g.addr)}</div>` : ''}
+    <div class="text-sm font-semibold mt-2 ${g.open ? 'text-[#5b2c83]' : 'text-zinc-600'}">${say}</div>
+    ${top.map(r => custRow(r, view)).join('')}
+    ${old.length ? `<details class="mt-2"><summary class="text-sm text-zinc-600 cursor-pointer">ใบก่อนหน้า ${nOld} ใบ</summary>${old.map(r => custRow(r, view)).join('')}</details>` : ''}</div>`;
+}
+function custRow(r, view) {
+  const b = S.boot, ins = b.inspect[r.inspect], res = r.result === 'FAIL' ? 'ดำเนินการไม่ได้' : ins ? ins + (r.cause ? ': ' + r.cause : '') : r.result ? 'ปฏิบัติงานแล้วเสร็จ' : r.detail || 'ยังไม่บันทึกผล';
+  return `<div class="border-t mt-2 pt-2 flex flex-wrap items-center gap-x-3 gap-y-2" data-cr="${esc(r.wo_no)}"><div class="flex-1 min-w-[14rem]">
+      <div class="flex flex-wrap items-center gap-2"><b class="font-mono text-sm">${esc(r.wo_no)}</b>${stPill(r.status)}${view === 'mine' && !r.mine ? '<span class="text-xs text-zinc-600">ใบของทีมอื่น</span>' : ''}</div>
+      <div class="text-sm mt-1">${esc(r.title)}</div>
+      <div class="text-sm">${r.key ? 'ใบสั่งย่อย PEA <span class="font-mono">' + peaTxt(r.pea) + '</span>: ' : 'ผล: '}<b>${esc(res)}</b>${r.new_pea ? ' · มิเตอร์ใหม่ <span class="font-mono">' + esc(r.new_pea) + '</span>' : ''}</div>
+      ${r.fwd ? `<div class="text-xs text-amber-800">รออนุมัติส่งต่อให้ ${esc(r.fwd.supervisor)} (${esc(r.fwd.wo_no)})</div>` : ''}
+      <div class="text-xs text-zinc-600">${r.supervisor ? 'ผู้ควบคุมงาน ' + esc(r.supervisor) : 'ยังไม่มอบหมายผู้ควบคุมงาน'}${r.start_at ? ' · ปฏิบัติงาน ' + esc(thDT(r.start_at)) : ''}${r.closed_at ? ' · ปิดใบงาน ' + esc(thDate(r.closed_at)) : ''}</div></div>
+    <button type="button" class="btn btn-o btn-s" data-cw="${esc(r.wo_no)}" data-cp="${esc(r.key)}">เปิดใบสั่งงาน</button></div>`;
 }
 function viewApprove() {
   $('#view').innerHTML = `<div class="grid gap-4">
     <div class="card p-3"><h2 class="font-bold text-lg mb-1">ใบสั่งงานรออนุมัติ (ทั้งหมด)</h2><p class="text-xs text-zinc-500 mb-2">ผู้มีสิทธิ์อนุมัติทุกท่านเห็นรายการนี้ เลือกใบที่จะรับอนุมัติ: กำหนดลำดับความสำคัญ หมวดหมู่ และกำหนดแล้วเสร็จ เมื่อกดอนุมัติ ท่านจะเป็นผู้ติดตามงานและตรวจปิดงานใบนั้น</p><div id="lA">กำลังโหลด…</div></div>
-    <div class="card p-3"><h2 class="font-bold text-lg mb-1">งานที่ส่งปิดงานแล้ว รอตรวจสอบ</h2><p class="text-xs text-zinc-500 mb-2">เฉพาะใบที่ท่านอนุมัติ${isHead() ? ' (หผ.มต. และผู้ควบคุมระบบ เห็นทุกใบ)' : ''}: ตรวจรายละเอียดและรูป แล้วปิดงานหรือตีกลับให้แก้ไข</p><div id="lR">กำลังโหลด…</div></div>
+    <div class="card p-3"><h2 class="font-bold text-lg mb-1">งานที่ส่งปิดงานแล้ว รอตรวจสอบ</h2><p class="text-xs text-zinc-500 mb-2">เฉพาะใบที่ท่านอนุมัติ${isHead() ? ' (หผ.มต. และผู้ควบคุมระบบ เห็นทุกใบ)' : ' · ใบของผู้อนุมัติท่านอื่นเปิดปิดงานแทนได้ที่เมนูใบงานทั้งหมด'}: ตรวจรายละเอียดและรูป แล้วปิดงานหรือตีกลับให้แก้ไข</p><div id="lR">กำลังโหลด…</div></div>
     <div class="card p-3"><h2 class="font-bold text-lg mb-1">งานที่ฉันอนุมัติ กำลังดำเนินการ</h2><p class="text-xs text-zinc-500 mb-2">ใบที่ท่านอนุมัติแล้วและยังไม่ส่งปิดงาน</p><div id="lT">กำลังโหลด…</div></div></div>`;
   cachedCall('listOrders', { view: 'approve' }, l => { $('#lA').innerHTML = orderRows(l, 'ไม่มีใบสั่งงานรออนุมัติ'); }).catch(err);
   cachedCall('listOrders', { view: 'review' }, l => { $('#lR').innerHTML = orderRows(l, 'ไม่มีงานรอตรวจสอบ'); }).catch(err);
@@ -1833,7 +1896,7 @@ const peaTxt = p => peaTmp(p) ? '<span class="text-amber-700 font-sans font-norm
 const RES_LABEL = { DONE: '✓ ปฏิบัติงานแล้วเสร็จ', FAIL: '✕ ดำเนินการไม่ได้' };
 function itemView(i, o) {
   const b = S.boot, insCls = { NORMAL: 'bg-green-100 text-green-800', DAMAGED: 'bg-amber-100 text-amber-800', VIOLATION: 'bg-red-100 text-red-800' };
-  return `<div class="text-sm border rounded-lg px-2 py-1 ${i.result === 'DONE' ? 'bg-green-50 border-green-200' : i.result === 'FAIL' ? 'bg-red-50 border-red-200' : ''}"><div class="flex flex-wrap items-center gap-2">
+  return `<div class="text-sm border rounded-lg px-2 py-1 ${i.result === 'DONE' ? 'bg-green-50 border-green-200' : i.result === 'FAIL' ? 'bg-red-50 border-red-200' : ''}" data-iv="${esc(i.pea_no)}"><div class="flex flex-wrap items-center gap-2">
     ${o && i.go_seq ? `<span class="pill bg-[#ede4f7] text-[#5b2c83]">ลำดับ ${esc(i.go_seq)}</span>` : ''}<span class="font-mono">${peaTxt(i.pea_no)}</span>${o ? fwdLine(i) : ''}${i.cust_name || i.cust_ca ? `<span class="text-xs text-zinc-600">${esc(i.cust_name || '')}${i.cust_ca ? (i.cust_name ? ' · ' : '') + 'CA <span class="font-mono">' + esc(i.cust_ca) + '</span>' : ''}</span>` : ''}
     ${i.result ? `<b class="${i.result === 'DONE' ? 'text-green-700' : 'text-red-700'}">${RES_LABEL[i.result]}</b>` : '<span class="text-xs text-zinc-400">ยังไม่บันทึกผล</span>'}
     ${i.inspect && b.inspect[i.inspect] ? `<span class="pill ${insCls[i.inspect]}">${esc(b.inspect[i.inspect])}${i.cause ? ': ' + esc(i.cause) : ''}</span>` : ''}
@@ -1867,7 +1930,8 @@ function showPhotos(root) {
     }), () => part.forEach(id => need[id].forEach(d => { d.textContent = 'โหลดรูปไม่ได้'; })));
   }
 }
-function openOrder(wo) {
+/** pea = เลื่อนไปที่ใบสั่งย่อยนี้และตีกรอบให้เห็น (เปิดจากผลค้นหาผู้ใช้ไฟ) */
+function openOrder(wo, pea) {
   call('getOrder', { wo_no: wo }).then(o => {
     S.curOrder = o;
     const b = S.boot, kinds = b.photoKinds;
@@ -1882,8 +1946,8 @@ function openOrder(wo) {
       <div class="flex flex-wrap items-center gap-2"><span class="font-mono text-sm bg-[#f3edf8] px-2 py-0.5 rounded">${esc(o.wo_no)}</span>${stPill(o.status)}${prPill(o.priority)}</div>
       <h3 class="font-bold text-xl mt-1">${esc(o.title)}</h3></div>
       ${o.return_note && ['RETURNED', 'REWORK'].includes(o.status) ? `<div class="bg-red-50 text-red-800 rounded-lg p-2 text-sm mt-2"><b>สิ่งที่ต้องแก้ไข:</b> ${esc(o.return_note)}</div>` : ''}
-      ${o.edit_req && o.can.edit ? `<div class="bg-amber-50 text-amber-900 rounded-lg p-2 text-sm mt-2"><b>ผู้ปฏิบัติงานขอแก้ไขใบสั่งงาน:</b> ${esc(o.edit_req)} <span class="text-xs">(กดปุ่ม "แก้ไขใบสั่งงาน" ด้านล่าง)</span></div>` : o.edit_req ? `<div class="bg-amber-50 text-amber-900 rounded-lg p-2 text-sm mt-2">ส่งคำขอแก้ไขแล้ว รอผู้อนุมัติแก้ไข: ${esc(o.edit_req)}</div>` : ''}
-      ${!o.supervisor_id && ['PENDING', 'RETURNED'].includes(o.status) ? `<div class="bg-amber-50 text-amber-900 rounded-lg p-2 text-sm mt-2"><b>รอมอบหมายงาน:</b> ใบสั่งงานนี้ยังไม่มีผู้ควบคุมงาน${o.can.edit ? ' กดปุ่ม "แก้ไขใบสั่งงาน" ด้านล่างเพื่อเลือกผู้ควบคุมงาน/ผู้ปฏิบัติงาน แล้วอนุมัติในหน้าเดียวกัน' : ''}</div>` : ''}
+      ${o.edit_req && o.can.edit ? `<div class="bg-amber-50 text-amber-900 rounded-lg p-2 text-sm mt-2"><b>มีคำขอแก้ไขใบสั่งงาน:</b> ${esc(o.edit_req)} <span class="text-xs">(กดปุ่ม "แก้ไขใบสั่งงาน" ด้านล่าง)</span></div>` : o.edit_req ? `<div class="bg-amber-50 text-amber-900 rounded-lg p-2 text-sm mt-2">ส่งคำขอแก้ไขแล้ว รอผู้อนุมัติแก้ไข: ${esc(o.edit_req)}</div>` : ''}
+      ${!o.supervisor_id && ['PENDING', 'RETURNED'].includes(o.status) ? `<div class="bg-amber-50 text-amber-900 rounded-lg p-2 text-sm mt-2"><b>รอมอบหมายงาน:</b> ใบสั่งงานนี้ยังไม่มีผู้ควบคุมงาน${!isAp() ? (o.status === 'RETURNED' ? '' : ' ผู้อนุมัติจะเลือกช่างและกำหนดวันปฏิบัติงานให้') : o.can.edit ? (o.can.approve ? ' กดปุ่ม "มอบหมายงาน" ด้านล่างเพื่อเลือกช่างผู้ควบคุมงาน แล้วอนุมัติในหน้าเดียวกัน' : ' รอผู้เปิดใบแก้ไขแล้วส่งกลับมา') : ''}</div>` : ''}
       ${o.fwd_from ? `<div class="bg-[#f3edf8] text-[#3f2a56] rounded-lg p-2 text-sm mt-2"><b>📤 ใบส่งต่องาน</b> จาก <a href="#" class="underline font-mono" data-fwdopen="${esc(o.fwd_from)}">${esc(o.fwd_from)}</a> โดย ${esc(o.created_by_name)}${!o.approved_at && ['PENDING', 'RETURNED'].includes(o.status) ? ` ให้ <b>${esc(o.supervisor_name)}</b> · เมื่ออนุมัติ ใบสั่งย่อย ${o.items.length} รายการนี้จะย้ายออกจากใบเดิม` : ''}</div>` : ''}
       ${o.overdue ? `<div class="bg-red-50 text-red-800 rounded-lg p-2 text-sm mt-2">⚠ เลยกำหนดแล้วเสร็จมาแล้ว ${lateTxt(o)}</div>` : ''}
       <div class="grid md:grid-cols-2 gap-x-6 mt-3">
@@ -1894,14 +1958,14 @@ function openOrder(wo) {
           ${o.note ? row('หมายเหตุ', esc(o.note).replace(/\n/g, '<br>')) : ''}
           ${o.cr_order_no ? row('จากคำร้อง', '<span class="font-mono">' + esc(o.cr_order_no) + '</span>') : ''}
           ${row('หมวดหมู่', esc(o.categoryLabel || (o.sugCategoryLabel ? o.sugCategoryLabel + ' (เสนอ)' : '-')) + (o.category_other ? '<br><span class="text-zinc-600">' + esc(o.category_other) + '</span>' : ''))}
-          ${row('ปฏิบัติงาน', thDT(o.start_at) + ' – ' + endTxt(o))}
-          ${row('กำหนดแล้วเสร็จ', o.due_date ? `<b>${thDT(o.due_date)}</b> ${pr ? `<span class="text-xs text-zinc-500">(${esc(pr.label)} ${pr.min}-${pr.max} วัน)</span>` : ''}` : thDT(o.due_req) + ' <span class="text-xs text-zinc-500">(ที่เสนอ)</span>')}
+          ${row('ปฏิบัติงาน', provDate(o) ? 'ผู้อนุมัติกำหนด' : thDT(o.start_at) + ' – ' + endTxt(o))}
+          ${row('กำหนดแล้วเสร็จ', provDate(o) ? 'ผู้อนุมัติกำหนด' : o.due_date ? `<b>${thDT(o.due_date)}</b> ${pr ? `<span class="text-xs text-zinc-500">(${esc(pr.label)} ${pr.min}-${pr.max} วัน)</span>` : ''}` : thDT(o.due_req) + ' <span class="text-xs text-zinc-500">(ที่เสนอ)</span>')}
           ${o.due_date && o.workDays ? row('ระยะเวลา', `ดำเนินงาน ${o.workDays} วัน${lateTxt(o) ? ` · <b class="text-red-700">ล่าช้า ${lateTxt(o)}</b>` : ' · ไม่ล่าช้า'}${+o.rework_count ? ` · ถูกตีกลับ ${o.rework_count} ครั้ง` : ''}`) : ''}</div>
         <div>${row('ผู้ควบคุมงาน', o.supervisor_name ? '<b>' + esc(o.supervisor_name) + '</b>' : '<span class="text-amber-700">ยังไม่มอบหมาย</span>')}
           ${row('ผู้ปฏิบัติงาน', o.workers.map(w => esc(w.name) + (w.ext ? ` <span class="text-xs text-zinc-500">(${esc(w.dept || 'นอกสังกัด')})</span>` : '')).join('<br>') || '-')}
           ${row('ยานพาหนะ', o.vehicles.map(v => esc(v.plate) + (v.ext ? ` <span class="text-xs text-zinc-500">(นอกสังกัด${v.note ? ' · ' + esc(v.note) : ''})</span>` : '')).join('<br>') || '-')}
-          ${row('ผู้อนุมัติงาน', esc(o.approver_name) + (o.approved_by ? `<br><span class="text-xs text-zinc-500">อนุมัติโดย ${esc(o.approved_by)} ${thDT(o.approved_at)}</span>` : ''))}
-          ${row('เปิดโดย', esc(o.created_by_name) + ' · ' + thDT(o.created_at))}</div>
+          ${row('ผู้อนุมัติงาน', esc(o.approver_name) + (o.approved_by ? `<br><span class="text-xs text-zinc-500">อนุมัติโดย ${esc(o.approved_by)} ${thDT(o.approved_at)}</span>` : '') + (o.status === 'CLOSED' && o.closed_by ? `<br><span class="text-xs text-zinc-500">ปิดงานโดย ${esc(o.closed_by)} ${thDT(o.closed_at)}</span>` : ''))}
+          ${row('เปิดโดย', esc(o.created_by_name) + (o.open_affil && o.created_by_id === o.open_by_id ? ' (' + esc(o.open_affil) + ')' : '') + ' · ' + thDT(o.created_at))}</div>
       </div>
       ${o.item_type && o.item_type !== 'NONE' ? `<div class="mt-3 border-t pt-2"><div class="flex flex-wrap items-center justify-between gap-2"><div class="font-semibold text-sm">ใบสั่งย่อย: ${esc(b.itemTypes[o.item_type])} จำนวน ${esc(o.item_qty || o.itemCount)} เครื่อง · นับเป็น ${o.pieces} ชิ้นงาน</div>
           ${o.items.length > 1 && (isInsp(o) || o.items.some(i => isSwapForm(o, i))) ? '<button type="button" class="btn btn-o btn-s" data-mformall>🖨️ Export แบบฟอร์มตรวจสอบมิเตอร์ทุกใบ</button>' : ''}</div>
@@ -1926,7 +1990,7 @@ function openOrder(wo) {
     if (o.can.approve && !o.supervisor_id) {   // ใบสั่งงานจากคำร้อง (ยังไม่มีผู้ควบคุมงาน): มอบหมายงานในฟอร์มแก้ไข แล้วอนุมัติพร้อมกัน
       h += `<div class="border-2 border-[#5b2c83] rounded-xl p-3"><div class="font-bold text-[#5b2c83] mb-1">มอบหมายงานและอนุมัติ</div>
         <p class="text-xs text-zinc-500 mb-2">เลือกผู้ควบคุมงาน ผู้ปฏิบัติงาน ยานพาหนะ และวันเริ่มงาน แล้วติ๊ก "อนุมัติใบสั่งงานนี้ทันที" ในหน้าเดียวกัน</p>
-        <div class="flex justify-end"><button class="btn btn-p" id="aAssign">👷 มอบหมายงาน</button></div></div>`;
+        <div class="flex flex-wrap gap-2 justify-end">${o.open_by_id ? '<button class="btn btn-r" id="aRet">ส่งกลับให้ผู้เปิดใบแก้ไข</button>' : ''}<button class="btn btn-p" id="aAssign">👷 มอบหมายงาน</button></div></div>`;
     }
     if (o.can.approve && o.supervisor_id) {
       h += `<div class="border-2 border-[#5b2c83] rounded-xl p-3"><div class="font-bold text-[#5b2c83] mb-2">อนุมัติใบสั่งงาน</div>
@@ -1960,11 +2024,11 @@ function openOrder(wo) {
         <div class="mt-3 ${ordIns && !o.items.length ? 'hidden' : ''}"><label class="lb">รายละเอียดการปฏิบัติงาน ${noMain ? '<span class="font-normal text-zinc-500">(ไม่บังคับ ว่างไว้ ระบบสรุปจากผลตรวจสอบให้)</span>' : '*'}</label><textarea id="rDet" class="inp" rows="4">${esc(o.result_detail)}</textarea></div>
         <div class="flex justify-end mt-3"><button class="btn btn-g" id="rGo">${ordIns && !o.items.length ? 'บันทึกผลและส่งให้ผู้อนุมัติตรวจ' : 'บันทึกงานและส่งให้ผู้อนุมัติตรวจ'}</button></div></div>`;
     }
-    if (o.can.review) {
+    if (o.can.close) {
       h += `<div class="border-2 border-[#5b2c83] rounded-xl p-3"><div class="font-bold text-[#5b2c83] mb-2">ตรวจสอบผลการปฏิบัติงาน</div>
-        <div><label class="lb">หมายเหตุ / สิ่งที่ต้องแก้ไข (ถ้าตีกลับ)</label><textarea id="vNote" class="inp" rows="2"></textarea></div>
-        <p class="text-[11px] text-zinc-500 mt-1">ตีกลับแล้ว จำนวนวันทำงานจะนับต่อจากเดิมจนกว่าผู้ปฏิบัติงานจะส่งงานใหม่</p>
-        <div class="flex flex-wrap gap-2 justify-end mt-3"><button class="btn btn-y" id="vRe">ตีกลับให้แก้ไขงาน</button><button class="btn btn-g" id="vOk">ปิดงาน (เสร็จสมบูรณ์)</button></div></div>`;
+        <div><label class="lb">${o.can.review ? 'หมายเหตุ / สิ่งที่ต้องแก้ไข (ถ้าตีกลับ)' : 'หมายเหตุ'}</label><textarea id="vNote" class="inp" rows="2"></textarea></div>
+        <p class="text-[11px] text-zinc-500 mt-1">${o.can.review ? 'ตีกลับแล้ว จำนวนวันทำงานจะนับต่อจากเดิมจนกว่าผู้ปฏิบัติงานจะส่งงานใหม่' : 'ใบนี้อนุมัติโดย ' + esc(o.approver_name) + ' ท่านปิดงานแทนได้ ถ้าต้องตีกลับให้แก้ไข ให้ผู้อนุมัติของใบนี้หรือ หผ.มต. เป็นผู้ตีกลับ'}</p>
+        <div class="flex flex-wrap gap-2 justify-end mt-3">${o.can.review ? '<button class="btn btn-y" id="vRe">ตีกลับให้แก้ไขงาน</button>' : ''}<button class="btn btn-g" id="vOk">ปิดงาน (เสร็จสมบูรณ์)</button></div></div>`;
     }
     const btns = [];
     if (o.can.edit) btns.push(`<button class="btn btn-o" id="bEdit">✏️ แก้ไขใบสั่งงาน</button>`);
@@ -1978,7 +2042,12 @@ function openOrder(wo) {
     showPhotos(el);
 
     // อนุมัติ
-    if (el.querySelector('#aAssign')) el.querySelector('#aAssign').onclick = () => { el.remove(); go('new', { order: o }); };
+    if (el.querySelector('#aAssign')) el.querySelector('#aAssign').onclick = () => { el.remove(); go('new', { order: o }); const s = $('#oSup'); if (s) { s.scrollIntoView({ block: 'center' }); s.focus({ preventScroll: true }); } };
+    if (el.querySelector('#aRet')) el.querySelector('#aRet').onclick = async () => {
+      const note = await ask(o.supervisor_id ? 'ส่งกลับให้ผู้ควบคุมงานแก้ไข' : 'ส่งกลับให้ผู้เปิดใบแก้ไข', '<label class="lb">สิ่งที่ต้องแก้ไข *</label><textarea class="inp" rows="3"></textarea>', 'ส่งกลับ', 'btn-r');
+      if (note === null) return;
+      call('returnOrder', { wo_no: wo, note: note }).then(() => after('ส่งกลับให้แก้ไขแล้ว'), err);
+    };
     if (o.can.approve && o.supervisor_id) {
       const upDue = () => {
         const p = b.priorities[el.querySelector('#aPr').value];
@@ -1992,11 +2061,6 @@ function openOrder(wo) {
       const upCat = () => { const c = el.querySelector('#aCat').value; el.querySelector('#aOthBox').classList.toggle('hidden', c !== '4.12');
         const cc = b.categories.find(x => x.code === c); el.querySelector('#aCat41').textContent = cc && cc.hint ? cc.hint : ''; };
       el.querySelector('#aPr').onchange = upDue; upDue(); thHints(el); el.querySelector('#aCat').onchange = upCat; upCat();
-      el.querySelector('#aRet').onclick = async () => {
-        const note = await ask('ส่งกลับให้ผู้ควบคุมงานแก้ไข', '<label class="lb">สิ่งที่ต้องแก้ไข *</label><textarea class="inp" rows="3"></textarea>', 'ส่งกลับ', 'btn-r');
-        if (note === null) return;
-        call('returnOrder', { wo_no: wo, note: note }).then(() => after('ส่งกลับให้แก้ไขแล้ว'), err);
-      };
       el.querySelector('#aOk').onclick = async () => {
         const pr = el.querySelector('#aPr').value, cat = el.querySelector('#aCat').value;
         if (!pr) return err(new Error('กรุณากำหนดลำดับความสำคัญ'));
@@ -2251,9 +2315,9 @@ function openOrder(wo) {
       };
     }
     // ตรวจงาน
-    if (o.can.review) {
+    if (o.can.close) {
       el.querySelector('#vOk').onclick = () => call('closeOrder', { wo_no: wo, note: el.querySelector('#vNote').value }).then(() => after('ปิดงานเรียบร้อย'), err);
-      el.querySelector('#vRe').onclick = () => call('reworkOrder', { wo_no: wo, note: el.querySelector('#vNote').value }).then(() => after('ตีกลับให้ผู้ปฏิบัติงานแก้ไขแล้ว'), err);
+      if (o.can.review) el.querySelector('#vRe').onclick = () => call('reworkOrder', { wo_no: wo, note: el.querySelector('#vNote').value }).then(() => after('ตีกลับให้ผู้ปฏิบัติงานแก้ไขแล้ว'), err);
     }
     if (o.can.edit) el.querySelector('#bEdit').onclick = () => { el.remove(); go('new', { order: o }); };
     if (o.can.requestEdit) el.querySelector('#bReqEdit').onclick = async () => {
@@ -2269,6 +2333,8 @@ function openOrder(wo) {
       const note = await ask('ยกเลิกใบสั่งงาน ' + esc(wo), '<label class="lb">เหตุผล</label><textarea class="inp" rows="2"></textarea>', 'ยืนยันยกเลิก', 'btn-r');
       if (note === null) return; call('cancelOrder', { wo_no: wo, note: note }).then(r => after('ยกเลิกใบสั่งงานแล้ว' + invTxt(r)), err);
     };
+    if (pea) { const it = [...el.querySelectorAll('[data-item],[data-iv],[data-fwditem]')].find(x => (x.dataset.item || x.dataset.iv || x.dataset.fwditem) === pea);
+      if (it) { it.style.outline = '3px solid var(--p)'; it.style.outlineOffset = '2px'; it.scrollIntoView({ block: 'center' }); } }
   }, err);
 }
 /** ส่งต่อใบสั่งย่อยให้ช่างควบคุมงานคนอื่น: เลือกผู้รับ + เลือกรายการ → ใบสั่งใหม่รออนุมัติ */
@@ -2715,7 +2781,7 @@ function billPump() {
 }
 window.addEventListener('beforeunload', e => { if (BL.pend.size) { e.preventDefault(); e.returnValue = ''; } });   // ปิดหน้าเว็บขณะยังบันทึกไม่เสร็จ: ให้เบราว์เซอร์ถามก่อน
 /** ล้างข้อมูลของเมนูนี้เมื่อออกจากระบบ */
-function billReset() { Object.assign(BL, { tab: 'adj', q: '', q2: '', d1: '', d2: '', st: '', rows: null, rows2: [], base: [], queue: [], busy: false }); BL.sel.clear(); BL.pend.clear(); }
+function billReset() { CS.mine = CS.all = ''; Object.assign(BL, { tab: 'adj', q: '', q2: '', d1: '', d2: '', st: '', rows: null, rows2: [], base: [], queue: [], busy: false }); BL.sel.clear(); BL.pend.clear(); }
 /** เปลี่ยนสถานะรายการที่เลือกไว้ ; มีรายการที่จะย้อนสถานะ = ให้ยืนยันก่อน */
 async function billBulk(st) {
   const R = { NEW: 0, ACK: 1, DONE: 2 }, rows = BL.rows.filter(r => BL.sel.has(billK(r))), go2 = rows.filter(r => r.st !== st), back = go2.filter(r => R[r.st] > R[st]);
