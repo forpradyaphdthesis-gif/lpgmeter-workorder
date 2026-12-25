@@ -220,6 +220,7 @@ const SHEETS = {
   Transformers: ['tr_id', 'pea_no', 'phase', 'tr_kind', 'kva', 'location', 'latitude', 'longitude', 'group', 'active', 'created_at', 'created_by', 'updated_at', 'updated_by', 'feeder_names'],
   TrLoads: ['load_id', 'tr_id', 'pea_no', 'location', 'phase', 'kva', 'measured_at', 'by_id', 'by_name', 'feeders', 'data', 'total_kw', 'load_pct', 'latitude', 'longitude', 'note', 'active', 'deleted_at', 'deleted_by'],
   TrPhotos: ['file_id', 'tr_id', 'pea_no', 'label', 'taken_at', 'latitude', 'longitude', 'taken_by', 'load_id'],
+  BillAdj: ['wo_no', 'pea_no', 'status', 'ack_at', 'ack_by', 'adj_at', 'adj_by', 'res_sig', 'updated_at', 'updated_by'],
   AuthLog: ['timestamp', 'username', 'action', 'email', 'result']
 };
 
@@ -324,7 +325,7 @@ function api(token, action, payload) {
     const user = getSession_(token);
     if (!user) return { ok: false, error: 'SESSION_EXPIRED', message: 'Session หมดอายุ กรุณาเข้าสู่ระบบใหม่' };
     if (action.indexOf('inv.') === 0) {   // หน้าเว็บระบบเบิกจ่ายพัสดุ
-      if (accessOf_(user) === ACCESS.DASH) throw new Error('บัญชีนี้ดูได้เฉพาะ Dashboard ข้อมูลผู้บริหาร');
+      if (!canInv_(user)) throw new Error(accessOf_(user) === ACCESS.PBR ? 'พนักงานสังกัด ผบร. ไม่มีสิทธิ์ใช้ระบบเบิกจ่ายพัสดุ' : 'บัญชีนี้ดูได้เฉพาะ Dashboard ข้อมูลผู้บริหาร');
       return ok_(inv_().run(woCtx_(user), action.slice(4), payload));
     }
     const fn = ACTIONS[action];
@@ -416,6 +417,9 @@ const ACTIONS = {
   closeOrder: closeOrder_,
   reworkOrder: reworkOrder_,
   stats: stats_,
+  billList: billList_,
+  billSearch: billSearch_,
+  billSet: billSet_,
   listUsers: listUsers_,
   setRole: setRole_,
   pendingUsers: pendingUsers_,
@@ -639,34 +643,50 @@ function staffOf_(user) {
 function isApprover_(u) { return u.role === ROLE.HEAD || u.role === ROLE.APPROVER; }
 function needApprover_(u) { if (!isApprover_(u)) throw new Error('เฉพาะผู้มีสิทธิ์อนุมัติงาน'); }
 /** ระดับการเข้าถึงเมนู (prad กำหนดใหม่ 2026-12-21.1)
- *  ALL  = ผู้มีสิทธิ์อนุมัติ / หผ.มต. และพนักงานสังกัด ผมต. / ผบร. (ผบร. เพิ่ม 2026-12-24.2) ดูได้ทุกเมนู (งานอนุมัติ/กำหนดสิทธิ์ยังเฉพาะผู้อนุมัติ)
+ *  ALL  = ผู้มีสิทธิ์อนุมัติ / หผ.มต. และพนักงานสังกัด ผมต. ดูได้ทุกเมนู (งานอนุมัติ/กำหนดสิทธิ์ยังเฉพาะผู้อนุมัติ)
+ *  PBR  = พนักงานสังกัด ผบร. (2026-12-25.3 แทนกติกา 24.2) ข้อมูลผู้บริหาร + เปิดใบสั่งงาน/ติดตามใบสั่งงาน + การปรับปรุงค่าไฟฟ้า
  *  PBS  = พนักงานสังกัด ผบส. ข้อมูลผู้บริหาร + คำร้องติดตั้งและการจ่ายงานติดตั้ง/รื้อถอน (ดูสถานะการจ่ายงานได้ แก้ไม่ได้)
- *  DASH = ผจก. รจก. และสังกัดอื่นทั้งหมด ดูได้เฉพาะ Dashboard ข้อมูลผู้บริหาร */
-const PMT_AFFILS = ['ผมต.', 'ผบร.'], PBS_AFFIL = 'ผบส.';
-const ACCESS = { ALL: 'ALL', PBS: 'PBS', DASH: 'DASH' };
+ *  DASH = ผจก. รจก. และสังกัดอื่นทั้งหมด ดูได้เฉพาะ Dashboard ข้อมูลผู้บริหาร (ผจก. รจก. ดูเมนูการปรับปรุงค่าไฟฟ้าได้ด้วย) */
+const PMT_AFFIL = 'ผมต.', PBS_AFFIL = 'ผบส.', PBR_AFFIL = 'ผบร.', BOSS_AFFILS = ['ผจก.', 'รจก.'];
+const ACCESS = { ALL: 'ALL', PBR: 'PBR', PBS: 'PBS', DASH: 'DASH' };
 const affilKey_ = a => String(a || '').replace(/[\s.]/g, '');
-/** สังกัดที่ใช้งานได้เท่าเจ้าหน้าที่ ผมต. */
-const pmtAffil_ = a => PMT_AFFILS.some(x => affilKey_(x) === affilKey_(a));
+const isAffil_ = (u, a) => affilKey_(u.affil) === affilKey_(a);
 /** Config WORKORDER_USERS: รหัสพนักงาน/Username ของผู้ปฏิบัติงานที่ไม่ใช่ผู้อนุมัติ แต่ยังต้องใช้เมนูใบสั่งงาน (คั่นด้วย , หรือเว้นวรรค) */
 function workOrderUser_(u) {
   const l = String(config_().WORKORDER_USERS || '').split(/[\s,;]+/).map(regKey_).filter(Boolean);
   return l.length > 0 && (l.indexOf(regKey_(u.id)) >= 0 || l.indexOf(regKey_(u.username)) >= 0);
 }
 function accessOf_(u) {
-  if (isApprover_(u) || workOrderUser_(u) || pmtAffil_(u.affil)) return ACCESS.ALL;
-  return affilKey_(u.affil) === affilKey_(PBS_AFFIL) ? ACCESS.PBS : ACCESS.DASH;
+  if (isApprover_(u) || workOrderUser_(u) || isAffil_(u, PMT_AFFIL)) return ACCESS.ALL;
+  return isAffil_(u, PBR_AFFIL) ? ACCESS.PBR : isAffil_(u, PBS_AFFIL) ? ACCESS.PBS : ACCESS.DASH;
 }
+/** เห็นใบสั่งงานทุกใบ และเปิดใบสั่งงานได้ */
+function canOrder_(u) { const a = accessOf_(u); return a === ACCESS.ALL || a === ACCESS.PBR; }
+function canInv_(u) { const a = accessOf_(u); return a === ACCESS.ALL || a === ACCESS.PBS; }
+/** เมนูการปรับปรุงค่าไฟฟ้า: ดูได้ = ผจก. รจก. ผมต. (รวมผู้อนุมัติ) และ ผบร. ; เลือกรับทราบ/ปรับปรุงแล้วได้ = ผบร. */
+function canBill_(u) { return canOrder_(u) || BOSS_AFFILS.some(a => isAffil_(u, a)); }
+function canBillSet_(u) { return isAffil_(u, PBR_AFFIL); }
 const ACCESS_COMMON = ['bootstrap', 'counts', 'sync', 'myAccount', 'requestEmailVerify', 'confirmEmail', 'logout'];
 /* Dashboard ข้อมูลผู้บริหาร (ดูอย่างเดียว): ปฏิทินงาน, Dashboard ติดตามการดำเนินงาน, Dashboard โหลดหม้อแปลง */
 const ACCESS_DASH = ACCESS_COMMON.concat(['calendar', 'dayDetail', 'stats', 'trDashboard']);
+/* ผบร.: เปิดใบสั่งงาน ติดตาม และทำงานกับใบที่ตนเปิด (สิทธิ์ละเอียดตรวจในแต่ละฟังก์ชัน) */
+const ACCESS_PBR = ACCESS_DASH.concat(['availability', 'overlapCheck', 'saveOrder', 'getOrder', 'listOrders', 'cancelOrder', 'requestEdit', 'forwardItems', 'saveItemSeq', 'saveOrderSeq',
+  'addItems', 'removeItem', 'dupCheck', 'worklistCheck', 'mergeDup', 'lookupCustomer', 'lookupCustomers', 'customerData', 'uploadPhoto', 'removePhoto', 'photoData', 'photosData', 'recordItem', 'submitResult']);
+/* เมนูการปรับปรุงค่าไฟฟ้า: อ่านใบสั่งงาน รูป และแบบฟอร์มได้ (billSet ตรวจสิทธิ์ ผบร. เอง) */
+const ACCESS_BILL = ['billList', 'billSearch', 'billSet', 'getOrder', 'photosData', 'customerData', 'lookupCustomer', 'lookupCustomers'];
 function needAction_(u, action) {
   const a = accessOf_(u);
   if (a === ACCESS.ALL) return;
+  if (ACCESS_BILL.indexOf(action) >= 0 && canBill_(u)) return;
+  if (a === ACCESS.PBR) {
+    if (ACCESS_PBR.indexOf(action) < 0) throw new Error('พนักงานสังกัด ผบร. ใช้ได้เฉพาะข้อมูลผู้บริหาร ใบสั่งงาน และการปรับปรุงค่าไฟฟ้า');
+    return;
+  }
   if (a === ACCESS.PBS && CR_ACTIONS_ALL.indexOf(action) >= 0) return;               // ผบส.: ส่งคำร้อง/ติดตามคำร้อง
   if (ACCESS_DASH.indexOf(action) < 0)
     throw new Error(a === ACCESS.PBS ? 'พนักงานสังกัด ผบส. ใช้ได้เฉพาะข้อมูลผู้บริหาร และคำร้องติดตั้ง/การจ่ายงานติดตั้ง-รื้อถอน' : 'บัญชีนี้ดูได้เฉพาะ Dashboard ข้อมูลผู้บริหาร');
 }
-function needTrEdit_(u) { if (accessOf_(u) !== ACCESS.ALL) throw new Error('เฉพาะพนักงานสังกัด ผมต./ผบร. หรือผู้อนุมัติ จึงบันทึก/แก้ไขข้อมูลการวัดโหลดได้'); }
+function needTrEdit_(u) { if (accessOf_(u) !== ACCESS.ALL) throw new Error('เฉพาะพนักงานสังกัด ผมต. หรือผู้อนุมัติ จึงบันทึก/แก้ไขข้อมูลการวัดโหลดได้'); }
 function needHead_(u) { if (u.role !== ROLE.HEAD) throw new Error('เฉพาะ หผ.มต.'); }
 function getSession_(token) {
   if (!token) return null;
@@ -1014,7 +1034,7 @@ function confirmEmail_(user, p) {
 }
 
 // ===================== ข้อมูลเริ่มต้นของหน้าเว็บ =====================
-const APP_VERSION = '2026-12-25.2';
+const APP_VERSION = '2026-12-25.3';
 function bootstrap_(user) {
   const staff = table_('Staff').rows.filter(s => String(s.active).toUpperCase() !== 'FALSE').map(strip_);
   const vehicles = table_('Vehicles').rows.filter(v => String(v.active).toUpperCase() !== 'FALSE').map(strip_);
@@ -1027,7 +1047,7 @@ function bootstrap_(user) {
     swapCats: swapCats_(), swapPhotoCats: SWAP_PHOTO_CATS, swapKinds: swapKinds_(), readCodes: READ_CODES, readErr: READ_ERR, readWarn: READ_WARN,
     statusLabel: ST_LABEL, counts: menuCounts_(user), today: todayStr_(), version: APP_VERSION,
     peaOffice: config_().PEA_OFFICE || 'กฟจ.ลำปาง', mapsKey: String(config_().GOOGLE_MAPS_KEY || '').trim(),
-    crTypes: CR_TYPES, crOther: CR_OTHER, crStatus: CR_ST_LABEL, pmt: isPmt_(user), invRole: invRoleOf_(user),
+    crTypes: CR_TYPES, crOther: CR_OTHER, crStatus: CR_ST_LABEL, pmt: isPmt_(user), invRole: invRoleOf_(user), bill: canBill_(user), billSet: canBillSet_(user),
     execUrl: (() => { try { return ScriptApp.getService().getUrl(); } catch (e) { return ''; } })()
   };
 }
@@ -1060,6 +1080,7 @@ function menuCounts_(user) {
   const res = {
     myOpen: orders.filter(o => mine(o) && [ST.RETURNED, ST.APPROVED, ST.REWORK].indexOf(o.status) >= 0).length
   };
+  if (canBillSet_(user)) { try { res.billNew = billRows_().filter(r => r.st === 'NEW').length; } catch (e) { console.warn('นับงานปรับปรุงค่าไฟฟ้า: ' + e); } }
   if (isPmt_(user)) {
     try { sweepDue_(); } catch (e) { console.warn('ปรับกำหนดเสร็จที่ค้าง: ' + e); }
     try { sweepReqs_(); } catch (e) { console.warn('ยกเลิกใบเบิกที่ค้าง: ' + e); }
@@ -1121,7 +1142,7 @@ function timing_(o) {
   return res;
 }
 function canView_(user, o) {
-  if (isApprover_(user) || accessOf_(user) === ACCESS.ALL) return true;   // ผู้อนุมัติ + พนักงาน ผมต. เห็นใบสั่งงานทั้งหมด
+  if (canOrder_(user)) return true;   // ผู้อนุมัติ + พนักงาน ผมต. และ ผบร. เห็นใบสั่งงานทั้งหมด
   if (o.approver_id === user.id || o.created_by_id === user.id) return true;
   const me = staffOf_(user);
   if (me && o.supervisor_id === me.staff_id) return true;
@@ -1156,7 +1177,7 @@ function findOrder_(wo) {
 }
 function getOrder_(user, p) {
   const o = findOrder_(p.wo_no);
-  if (!canView_(user, o)) throw new Error('คุณไม่มีสิทธิ์ดูรายละเอียดใบสั่งงานนี้');
+  if (!canView_(user, o) && !canBill_(user)) throw new Error('คุณไม่มีสิทธิ์ดูรายละเอียดใบสั่งงานนี้');
   const x = orderOut_(o, null, true);
   x.photos = table_('Photos').rows.filter(f => f.wo_no === o.wo_no && f.active !== 'FALSE').map(strip_);
   x.events = table_('Events').rows.filter(e => e.wo_no === o.wo_no).map(strip_);
@@ -1320,7 +1341,7 @@ function listOrders_(user, p) {
   if (view === 'mine') {
     list = rows.filter(o => isCreator_(user, o) || (me && (o.supervisor_id === me.staff_id || parseJson_(o.workers, []).some(w => w.id === me.staff_id))));
   } else {
-    if (view === 'all') { if (accessOf_(user) !== ACCESS.ALL) throw new Error('ไม่มีสิทธิ์'); }   // ใบงานทั้งหมด: ผู้อนุมัติ + พนักงาน ผมต.
+    if (view === 'all') { if (!canOrder_(user)) throw new Error('ไม่มีสิทธิ์'); }   // ใบงานทั้งหมด: ผู้อนุมัติ + พนักงาน ผมต. และ ผบร.
     else needApprover_(user);
     const mineAp = o => user.role === ROLE.HEAD || o.approver_id === user.id;
     if (view === 'approve') list = rows.filter(o => o.status === ST.PENDING);                          // ใบรออนุมัติทั้งหมด
@@ -2126,8 +2147,8 @@ function photosData_(user, p) {
   const photos = table_('Photos').rows, items = table_('OrderItems').rows, ok = {}, out = {};
   ids.forEach(id => {
     const ref = photos.find(x => x.file_id === id) || items.find(x => x.file_id === id) || table_('Orders').rows.find(x => x.ins_file_id && x.ins_file_id === id);
-    if (!ref || accessOf_(user) !== ACCESS.ALL) { if (trPhoto_(id)) { try { const b = DriveApp.getFileById(id).getBlob(); out[id] = 'data:' + b.getContentType() + ';base64,' + Utilities.base64Encode(b.getBytes()); } catch (e) {} } return; }
-    if (ok[ref.wo_no] === undefined) ok[ref.wo_no] = canView_(user, findOrder_(ref.wo_no));
+    if (!ref || !canBill_(user)) { if (trPhoto_(id)) { try { const b = DriveApp.getFileById(id).getBlob(); out[id] = 'data:' + b.getContentType() + ';base64,' + Utilities.base64Encode(b.getBytes()); } catch (e) {} } return; }
+    if (ok[ref.wo_no] === undefined) ok[ref.wo_no] = canBill_(user) || canView_(user, findOrder_(ref.wo_no));
     if (!ok[ref.wo_no]) return;
     try { const b = DriveApp.getFileById(id).getBlob(); out[id] = 'data:' + b.getContentType() + ';base64,' + Utilities.base64Encode(b.getBytes()); } catch (e) {}
   });
@@ -2804,6 +2825,99 @@ function warmCustomerCache() { MEMO_ = {}; if (custTxtMode_()) { const t = Date.
 /** รันเองหลังอัปโหลดไฟล์ข้อมูลผู้ใช้ไฟใหม่ ถ้าต้องการให้ใช้ทันที */
 function clearCustomerCache() { CacheService.getScriptCache().remove('CUST_SIG'); CacheService.getScriptCache().remove('CTXT_LIST'); console.log('ล้างแคชข้อมูลผู้ใช้ไฟแล้ว'); }
 
+// ===================== การปรับปรุงค่าไฟฟ้า (2026-12-25.3, กติกาของ prad) =====================
+/* ใบสั่งตรวจสอบมิเตอร์รายใหญ่ (4.3) และรายย่อย (4.5) ที่ผลเป็น มิเตอร์ชำรุด (รวมไฟรั่วลงดิน) หรือละเมิดการใช้ไฟฟ้า ขึ้นในเมนูนี้เองทันทีที่บันทึกผล
+ * 1 รายการ = 1 ใบสั่งย่อย (ใบที่ไม่มีใบสั่งย่อย = 1 รายการ pea_no ว่างในชีต BillAdj)
+ * สถานะ: NEW (แดง) ยังไม่รับทราบ → ACK (เหลือง) รับทราบแล้ว → DONE (เขียว) ปรับปรุงค่าไฟแล้ว ; ผบร. เป็นผู้เลือก */
+const BILL_CATS = ['4.3', '4.5'], BILL_INS = ['DAMAGED', 'VIOLATION'], BILL_ST = { NEW: 'ยังไม่รับทราบ', ACK: 'รับทราบแล้ว รอปรับปรุงค่าไฟ', DONE: 'ปรับปรุงค่าไฟแล้ว' };
+const BILL_LEAK = 'ไฟรั่วลงดิน', BILL_SEARCH_MAX = 100;
+function billReady_() {
+  const c = CacheService.getScriptCache();
+  if (c.get('BILL_SHEET_OK') === APP_VERSION) return;
+  withLock_(() => ensureSheet_('BillAdj', SHEETS.BillAdj));
+  c.put('BILL_SHEET_OK', APP_VERSION, 21600);
+}
+/** ลายเซ็นของผลตรวจสอบ: ผลถูกแก้ไขหลัง ผบร. เลือกสถานะไว้ = แจ้งเตือนให้ตรวจทาน */
+function billSig_(i) {
+  const s = [i.inspect, i.cause, i.result_note, i.meas].map(x => String(x || '')).join('|');
+  let h = 0; for (let k = 0; k < s.length; k++) h = (h * 31 + s.charCodeAt(k)) | 0;
+  return 'S' + (h >>> 0).toString(36);
+}
+/** ทุกรายการของทุกใบสั่งงาน: ใบสั่งย่อยละ 1 รายการ, ใบที่ไม่มีใบสั่งย่อย 1 รายการ (ผลระดับใบสั่งงาน) */
+function billAll_() {
+  const by = {}; table_('OrderItems').rows.forEach(i => { (by[i.wo_no] = by[i.wo_no] || []).push(i); });
+  const out = [];
+  table_('Orders').rows.forEach(o => { const its = by[o.wo_no] || [];
+    if (its.length) its.forEach(i => out.push({ o: o, i: i, pea: String(i.pea_no), one: its.length === 1 })); else out.push({ o: o, i: orderIns_(o), pea: '', one: true }); });
+  return out;
+}
+function isBill_(x) { return x.o.status !== ST.CANCELLED && BILL_CATS.indexOf(x.o.category || x.o.sug_category) >= 0 && x.i.result === 'DONE' && BILL_INS.indexOf(x.i.inspect) >= 0; }
+function billOut_(x) {
+  const o = x.o, i = x.i, code = o.category || o.sug_category, cat = CATEGORIES.find(c => c.code === code);
+  const own = x.one || (!!o.cust_pea && custKey_(x.pea) === custKey_(o.cust_pea));   // ข้อมูลผู้ใช้ไฟของใบสั่งหลักใช้แทนได้เมื่อเป็นรายเดียวกัน
+  const cu = k => String(i[k] || '').trim() || (own ? o[k] || '' : '');
+  return { wo_no: o.wo_no, key: x.pea, pea: x.pea || o.cust_pea || '', new_pea: i.new_pea || '', title: o.title, cat: code, catLabel: cat ? cat.label : '', status: o.status, start_at: o.start_at, supervisor: o.supervisor_name,
+    ca: cu('cust_ca'), name: cu('cust_name'), addr: cu('cust_addr'), mru: i.cust_mru || '', req_no: i.req_no || '',
+    result: i.result, inspect: i.inspect, cause: i.cause, leak: i.cause === BILL_LEAK, note: i.result_note || '', meas: i.meas || '', at: i.done_at || '', by: i.done_by || '' };
+}
+function billKey_(wo, pea) { return wo + '|' + pea; }
+function billRows_() {
+  billReady_();
+  const st = {}; table_('BillAdj').rows.forEach(b => { st[billKey_(b.wo_no, b.pea_no)] = b; });
+  return billAll_().filter(isBill_).map(x => {
+    const r = billOut_(x), b = st[billKey_(r.wo_no, x.pea)] || {};
+    r.st = BILL_ST[b.status] ? b.status : 'NEW';
+    if (r.st !== 'NEW') { r.ack_at = b.ack_at; r.ack_by = b.ack_by; r.changed = b.res_sig !== billSig_(x.i); }
+    if (r.st === 'DONE') { r.adj_at = b.adj_at; r.adj_by = b.adj_by; }
+    return r;
+  }).sort((a, b) => (a.at < b.at ? 1 : a.at > b.at ? -1 : 0));
+}
+function needBill_(u) { if (!canBill_(u)) throw new Error('เมนูการปรับปรุงค่าไฟฟ้าใช้ได้เฉพาะ ผจก. รจก. ผมต. และ ผบร.'); }
+function billList_(user) {
+  needBill_(user);
+  const rows = billRows_(), lack = rows.filter(r => !r.ca && r.pea);
+  if (lack.length) {   // ใบเดิมที่ไม่ได้เก็บข้อมูลผู้ใช้ไฟไว้: เติมจากฐานข้อมูลผู้ใช้ไฟตามหมายเลข PEA
+    try { const m = custLookup_(lack.map(r => r.pea), []).pea; lack.forEach(r => { const c = m[custKey_(r.pea)]; if (c) { r.ca = c[0]; r.name = r.name || c[1]; r.addr = r.addr || c[2]; } }); } catch (e) {}
+  }
+  return rows;
+}
+/** ข้อความที่ใช้ค้นหา (หน้าเว็บใช้หลักเดียวกันใน billHit) */
+function billHay_(r) {
+  return [r.wo_no, r.title, r.catLabel, r.pea, r.new_pea, r.ca, r.name, r.addr, r.mru, r.req_no, r.supervisor, r.by, r.cause, r.note, INSPECT[r.inspect] || '', ST_LABEL[r.status] || ''].join(' ').toLowerCase();
+}
+/** ค้นบางส่วน: ทุกคำที่พิมพ์ (คั่นด้วยเว้นวรรค) ต้องพบในรายการ ; PEA ที่พิมพ์เลข 0 นำหน้ามาก็พบ */
+function billHit_(r, q) {
+  const h = billHay_(r), tight = h.replace(/[\s-]/g, ''), pea = ' ' + r.pea + ' ' + r.new_pea;
+  return String(q || '').toLowerCase().split(/\s+/).filter(Boolean).every(t => {
+    const n = t.replace(/-/g, '');
+    return h.indexOf(t) >= 0 || (n && tight.indexOf(n) >= 0) || (/^0+\d+$/.test(n) && pea.indexOf(' ' + n.replace(/^0+/, '')) >= 0);
+  });
+}
+/** แถบ "ใบสั่งงานอื่น": ทุกใบสั่งย่อยที่ไม่อยู่ในรายการปรับปรุงค่าไฟ ล่าสุดก่อน ส่งครั้งละไม่เกิน 100 รายการ */
+function billSearch_(user, p) {
+  needBill_(user);
+  const rows = billAll_().filter(x => !isBill_(x)).map(billOut_).filter(r => billHit_(r, p.q)).sort((a, b) => (a.start_at < b.start_at ? 1 : a.start_at > b.start_at ? -1 : a.wo_no < b.wo_no ? 1 : a.wo_no > b.wo_no ? -1 : 0));
+  return { total: rows.length, rows: rows.slice(0, BILL_SEARCH_MAX) };
+}
+/** ผบร. เลือกสถานะ p = {wo_no, pea_no, status} ; ส่งสถานะเดิมซ้ำ = ตรวจทานผลที่ถูกแก้ไขแล้ว */
+function billSet_(user, p) {
+  if (!canBillSet_(user)) throw new Error('เฉพาะพนักงานสังกัด ผบร. เลือกสถานะการปรับปรุงค่าไฟฟ้าได้');
+  if (!BILL_ST[p.status]) throw new Error('สถานะไม่ถูกต้อง');
+  billReady_();
+  return withLock_(() => {
+    MEMO_ = {}; bump_('BillAdj');
+    const wo = String(p.wo_no || ''), pea = String(p.pea_no || ''), x = billAll_().find(r => r.o.wo_no === wo && r.pea === pea);
+    if (!x || !isBill_(x)) throw new Error('รายการนี้ไม่อยู่ในงานปรับปรุงค่าไฟฟ้าแล้ว (ผลตรวจสอบอาจถูกแก้ไข) กรุณาโหลดหน้าใหม่');
+    const old = table_('BillAdj').rows.find(b => b.wo_no === wo && b.pea_no === pea), was = old && BILL_ST[old.status] ? old.status : 'NEW', t = now_(), on = p.status !== 'NEW', done = p.status === 'DONE';
+    const keep = (k, use, v) => !use ? '' : (old && old[k]) || v;
+    const rec = { wo_no: wo, pea_no: pea, status: p.status, ack_at: keep('ack_at', on, t), ack_by: keep('ack_by', on, user.name), adj_at: keep('adj_at', done, t), adj_by: keep('adj_by', done, user.name),
+      res_sig: on ? billSig_(x.i) : '', updated_at: t, updated_by: user.name };
+    if (old) update_('BillAdj', old._row, rec); else append_('BillAdj', rec);
+    if (was !== p.status) event_(wo, 'BILL', user, 'PEA ' + (pea || x.o.cust_pea || '-') + ': ' + BILL_ST[p.status]);
+    return { wo_no: wo, key: pea, st: p.status, ack_at: rec.ack_at, ack_by: rec.ack_by, adj_at: rec.adj_at, adj_by: rec.adj_by, changed: false };
+  });
+}
+
 // ===================== บันทึกผลการวัดโหลดหม้อแปลง =====================
 /* ข้อมูลหม้อแปลง (Transformers): สร้างทีละเครื่อง หรือนำเข้าจาก Excel (หน้าเว็บอ่านไฟล์แล้วส่งเป็นแถว)
  * จัดกลุ่มด้วยช่อง group, พิกัดติดตั้งเว้นว่างได้ แล้วบันทึกจากตำแหน่งมือถือตอนไปหน้างาน
@@ -3081,8 +3195,8 @@ const INV_SHEET_DEFAULT = '1INk1Zz8_Ddn7FjbwZtdoS60DVDa47f4jlhC1M0_DEps';   // �
 const CR_ACTIONS_ALL = ['crList', 'crGet', 'crSave', 'crCancel'];   // ทุกสังกัดใช้ได้ (สิทธิ์ละเอียดตรวจในแต่ละฟังก์ชัน)
 
 /** เจ้าหน้าที่ ผมต. (สังกัด ผมต. ในชีต Register) หรือผู้มีอำนาจอนุมัติ */
-function isPmt_(u) { return isApprover_(u) || pmtAffil_(u.affil); }
-function needPmt_(u) { if (!isPmt_(u)) throw new Error('เฉพาะเจ้าหน้าที่ ผมต./ผบร. และผู้มีอำนาจอนุมัติ'); }
+function isPmt_(u) { return isApprover_(u) || isAffil_(u, PMT_AFFIL); }
+function needPmt_(u) { if (!isPmt_(u)) throw new Error('เฉพาะเจ้าหน้าที่ ผมต. และผู้มีอำนาจอนุมัติ'); }
 
 // ---------- ระบบเบิกจ่ายพัสดุ (Inventory.gs) ----------
 function invId_() { const v = config_().INV_SHEET_ID; return v === undefined ? INV_SHEET_DEFAULT : String(v || '').trim(); }
@@ -3101,7 +3215,7 @@ function woCtx_(u) { const a = accessOf_(u); return { id: u.id, username: u.user
 /** บทบาทในระบบพัสดุ (APPROVER/ISSUER/REQUESTER) หรือ null = ไม่มีเมนูพัสดุ */
 function invRoleOf_(u) {
   const a = accessOf_(u);
-  if (a === ACCESS.DASH) return null;          // สังกัดอื่น: Dashboard ผู้บริหารอย่างเดียว ไม่มีเมนูพัสดุ
+  if (!canInv_(u)) return null;                // ผบร. และสังกัดอื่น: ไม่มีเมนูพัสดุ
   if (a === ACCESS.PBS) return 'VIEWER';       // ผบส.: ดูสถานะการจ่ายงาน (หน้า ผมต.จ่ายงาน แบบอ่านอย่างเดียว)
   try { return inv_().roleOf(woCtx_(u)) || (isPmt_(u) || a === ACCESS.ALL ? 'REQUESTER' : null); } catch (e) { console.warn('ระบบพัสดุ: ' + e); return null; }
 }
