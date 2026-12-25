@@ -1054,7 +1054,7 @@ function confirmEmail_(user, p) {
 }
 
 // ===================== ข้อมูลเริ่มต้นของหน้าเว็บ =====================
-const APP_VERSION = '2026-12-25.9';
+const APP_VERSION = '2026-12-25.11';
 function bootstrap_(user) {
   const staff = table_('Staff').rows.filter(s => String(s.active).toUpperCase() !== 'FALSE').map(strip_);
   const vehicles = table_('Vehicles').rows.filter(v => String(v.active).toUpperCase() !== 'FALSE').map(strip_);
@@ -2964,7 +2964,8 @@ function warmCustomerCache() { MEMO_ = {}; if (custTxtMode_()) { const t = Date.
 function clearCustomerCache() { CacheService.getScriptCache().remove('CUST_SIG'); CacheService.getScriptCache().remove('CTXT_LIST'); console.log('ล้างแคชข้อมูลผู้ใช้ไฟแล้ว'); }
 
 // ===================== การปรับปรุงค่าไฟฟ้า (2026-12-25.3, กติกาของ prad) =====================
-/* ใบสั่งตรวจสอบมิเตอร์รายใหญ่ (4.3) และรายย่อย (4.5) ที่ผลเป็น มิเตอร์ชำรุด (รวมไฟรั่วลงดิน) หรือละเมิดการใช้ไฟฟ้า ขึ้นในเมนูนี้เองทันทีที่บันทึกผล
+/* ใบสั่งตรวจสอบมิเตอร์รายใหญ่ (4.3) และรายย่อย (4.5) ที่ผลเป็น มิเตอร์ชำรุด (รวมไฟรั่วลงดิน) หรือละเมิดการใช้ไฟฟ้า ขึ้นในเมนูนี้เองเมื่อผู้อนุมัติปิดงานแล้ว
+ * ทั้งเมนู (สองแถบ ตัวเลขนับ และตัวเลขที่เมนู) ใช้เฉพาะใบสถานะ CLOSED (2026-12-25.10) ; สถานะที่ ผบร. เลือกไว้ก่อนใบปิดยังอยู่ในชีต BillAdj และแสดงเมื่อใบปิด
  * 1 รายการ = 1 ใบสั่งย่อย (ใบที่ไม่มีใบสั่งย่อย = 1 รายการ pea_no ว่างในชีต BillAdj)
  * สถานะ: NEW (แดง) ยังไม่รับทราบ → ACK (เหลือง) รับทราบแล้ว → DONE (เขียว) ปรับปรุงค่าไฟแล้ว ; ผบร. เป็นผู้เลือก */
 const BILL_CATS = ['4.3', '4.5'], BILL_INS = ['DAMAGED', 'VIOLATION'], BILL_ST = { NEW: 'ยังไม่รับทราบ', ACK: 'รับทราบแล้ว รอปรับปรุงค่าไฟ', DONE: 'ปรับปรุงค่าไฟแล้ว' };
@@ -2981,20 +2982,22 @@ function billSig_(i) {
   let h = 0; for (let k = 0; k < s.length; k++) h = (h * 31 + s.charCodeAt(k)) | 0;
   return 'S' + (h >>> 0).toString(36);
 }
-/** ทุกรายการของทุกใบสั่งงาน: ใบสั่งย่อยละ 1 รายการ, ใบที่ไม่มีใบสั่งย่อย 1 รายการ (ผลระดับใบสั่งงาน) */
+/** ทุกรายการของใบสั่งงานที่ผู้อนุมัติปิดแล้ว: ใบสั่งย่อยละ 1 รายการ, ใบที่ไม่มีใบสั่งย่อย 1 รายการ (ผลระดับใบสั่งงาน) */
 function billAll_() {
   const by = {}; table_('OrderItems').rows.forEach(i => { (by[i.wo_no] = by[i.wo_no] || []).push(i); });
   const out = [];
-  table_('Orders').rows.forEach(o => { const its = by[o.wo_no] || [];
+  table_('Orders').rows.filter(o => o.status === ST.CLOSED).forEach(o => { const its = by[o.wo_no] || [];
     if (its.length) its.forEach(i => out.push({ o: o, i: i, pea: String(i.pea_no), one: its.length === 1 })); else out.push({ o: o, i: orderIns_(o), pea: '', one: true }); });
   return out;
 }
-function isBill_(x) { return x.o.status !== ST.CANCELLED && BILL_CATS.indexOf(x.o.category || x.o.sug_category) >= 0 && x.i.result === 'DONE' && BILL_INS.indexOf(x.i.inspect) >= 0; }
+function isBill_(x) { return BILL_CATS.indexOf(x.o.category || x.o.sug_category) >= 0 && x.i.result === 'DONE' && BILL_INS.indexOf(x.i.inspect) >= 0; }
+/** ไม่ต้องปรับปรุงค่าไฟฟ้า (2026-12-25.11): ตรวจสอบมิเตอร์รายใหญ่/รายย่อยแล้วผลเป็นมิเตอร์ทำงานปกติ */
+function isBillOk_(x) { return BILL_CATS.indexOf(x.o.category || x.o.sug_category) >= 0 && x.i.result === 'DONE' && x.i.inspect === 'NORMAL'; }
 function billOut_(x) {
   const o = x.o, i = x.i, code = o.category || o.sug_category, cat = CATEGORIES.find(c => c.code === code);
   const own = x.one || (!!o.cust_pea && custKey_(x.pea) === custKey_(o.cust_pea));   // ข้อมูลผู้ใช้ไฟของใบสั่งหลักใช้แทนได้เมื่อเป็นรายเดียวกัน
   const cu = k => String(i[k] || '').trim() || (own ? o[k] || '' : '');
-  return { wo_no: o.wo_no, key: x.pea, pea: x.pea || o.cust_pea || '', new_pea: i.new_pea || '', title: o.title, cat: code, catLabel: cat ? cat.label : '', status: o.status, open_at: o.created_at || '', closed_at: o.status === ST.CLOSED ? o.closed_at || '' : '', start_at: o.start_at, supervisor: o.supervisor_name,
+  return { wo_no: o.wo_no, key: x.pea, pea: x.pea || o.cust_pea || '', new_pea: i.new_pea || '', title: o.title, cat: code, catLabel: cat ? cat.label : '', status: o.status, open_at: o.created_at || '', closed_at: o.closed_at || '', start_at: o.start_at, supervisor: o.supervisor_name,
     ca: cu('cust_ca'), name: cu('cust_name'), addr: cu('cust_addr'), mru: i.cust_mru || '', req_no: i.req_no || '',
     result: i.result, inspect: i.inspect, cause: i.cause, leak: i.cause === BILL_LEAK, note: i.result_note || '', meas: i.meas || '', at: i.done_at || '', by: i.done_by || '' };
 }
@@ -3031,14 +3034,15 @@ function billHit_(r, q) {
     return h.indexOf(t) >= 0 || (n && tight.indexOf(n) >= 0) || (/^0+\d+$/.test(n) && pea.indexOf(' ' + n.replace(/^0+/, '')) >= 0);
   });
 }
-/** ช่วงวันที่ผู้ตรวจสอบปิดใบงาน 'yyyy-MM-dd' รวมวันแรกและวันสุดท้าย ว่าง = ไม่จำกัด ; เลือกช่วงแล้ว ใบที่ยังไม่ปิดไม่แสดง (หลักเดียวกับ billIn ในหน้าเว็บ) */
+/** ช่วงวันที่ผู้ตรวจสอบปิดใบงาน 'yyyy-MM-dd' รวมวันแรกและวันสุดท้าย ว่าง = ไม่จำกัด (หลักเดียวกับ billIn ในหน้าเว็บ) */
 function billIn_(r, from, to) { const d = String(r.closed_at).slice(0, 10); return (!from && !to) || (!!d && (!from || d >= from) && (!to || d <= to)); }
-/** แถบ "ใบสั่งงานอื่น": ทุกใบสั่งย่อยที่ไม่อยู่ในรายการปรับปรุงค่าไฟ ล่าสุดก่อน ส่งครั้งละไม่เกิน 100 รายการ */
+/** แถบ "ใบสั่งงานอื่น": ทุกใบสั่งย่อยของใบที่ปิดแล้วซึ่งไม่อยู่ในรายการปรับปรุงค่าไฟ ล่าสุดก่อน ส่งครั้งละ 100 รายการ (กดแสดงเพิ่ม = ส่ง limit มากขึ้น)
+ *  p.kind: 'ok' = แถบไม่ต้องปรับปรุงค่าไฟฟ้า, 'other' = ใบอื่นที่ไม่อยู่ในสองแถบแรก, ไม่ระบุ (หน้าเว็บรุ่นก่อน) = ทั้งสองแบบรวมกัน */
 function billSearch_(user, p) {
   needBill_(user);
-  const from = normDate_(p.from), to = normDate_(p.to);
-  const rows = billAll_().filter(x => !isBill_(x)).map(billOut_).filter(r => billIn_(r, from, to) && billHit_(r, p.q)).sort((a, b) => (a.start_at < b.start_at ? 1 : a.start_at > b.start_at ? -1 : a.wo_no < b.wo_no ? 1 : a.wo_no > b.wo_no ? -1 : 0));
-  return { total: rows.length, rows: rows.slice(0, BILL_SEARCH_MAX) };
+  const from = normDate_(p.from), to = normDate_(p.to), max = Math.min(Math.max(parseInt(p.limit, 10) || 0, BILL_SEARCH_MAX), 5000);
+  const rows = billAll_().filter(x => p.kind === 'ok' ? isBillOk_(x) : !isBill_(x) && !(p.kind === 'other' && isBillOk_(x))).map(billOut_).filter(r => billIn_(r, from, to) && billHit_(r, p.q)).sort((a, b) => (a.start_at < b.start_at ? 1 : a.start_at > b.start_at ? -1 : a.wo_no < b.wo_no ? 1 : a.wo_no > b.wo_no ? -1 : 0));
+  return { total: rows.length, rows: rows.slice(0, max) };
 }
 /** ผบร. เลือกสถานะ p = {status, items: [{wo_no, pea_no}]} หลายรายการเขียนชีตครั้งเดียว ; ส่งสถานะเดิมซ้ำ = ตรวจทานผลที่ถูกแก้ไขแล้ว
  *  คืน {rows, skipped} ; skipped = รายการที่ไม่อยู่ในงานปรับปรุงค่าไฟฟ้าแล้ว (หน้าเว็บรุ่นก่อนส่ง {wo_no, pea_no, status} ทีละรายการ ได้ผลรายการเดียว) */
@@ -3071,7 +3075,7 @@ function billSet_(user, p) {
     return out;
   });
   if (many) return res;
-  if (!res.rows.length) throw new Error('รายการนี้ไม่อยู่ในงานปรับปรุงค่าไฟฟ้าแล้ว (ผลตรวจสอบอาจถูกแก้ไข) กรุณาโหลดหน้าใหม่');
+  if (!res.rows.length) throw new Error('รายการนี้ไม่อยู่ในงานปรับปรุงค่าไฟฟ้า (ใบสั่งงานยังไม่ปิด หรือผลตรวจสอบถูกแก้ไข) กรุณาโหลดหน้าใหม่');
   return res.rows[0];
 }
 
