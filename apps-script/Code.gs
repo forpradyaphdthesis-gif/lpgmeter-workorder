@@ -1014,7 +1014,7 @@ function confirmEmail_(user, p) {
 }
 
 // ===================== ข้อมูลเริ่มต้นของหน้าเว็บ =====================
-const APP_VERSION = '2026-12-24.2';
+const APP_VERSION = '2026-12-25.2';
 function bootstrap_(user) {
   const staff = table_('Staff').rows.filter(s => String(s.active).toUpperCase() !== 'FALSE').map(strip_);
   const vehicles = table_('Vehicles').rows.filter(v => String(v.active).toUpperCase() !== 'FALSE').map(strip_);
@@ -1594,7 +1594,8 @@ function itemCustMap_(list) {
     const lat = llNum_(x.lat, 90), lng = llNum_(x.lng, 180);
     if (lat !== '' && lng !== '') { m[k].cust_lat = lat; m[k].cust_lng = lng; }
     if (x.mru) m[k].cust_mru = clean_(x.mru).slice(0, 20);
-    if (x.req) { m[k].req_no = clean_(x.req).slice(0, 40); m[k].req_date = normDate_(x.jdate) || ''; m[k].req_note = String(x.rnote || '').trim().slice(0, 500); }
+    if (x.req || x.rnote) { m[k].req_no = clean_(x.req).slice(0, 40); m[k].req_date = normDate_(x.jdate) || ''; m[k].req_note = String(x.rnote || '').trim().slice(0, 500); }
+    if (x.inote) m[k].result_note = clean_(x.inote).slice(0, 300);   // 2026-12-25.1 สาเหตุที่กา x ในรายงาน PTC_REP06 → ช่องหมายเหตุ
   });
   return m;
 }
@@ -1607,7 +1608,7 @@ function custFill_(i, r) {
 }
 function itemCust_(pea, map) {
   const k = custKey_(pea);
-  const own = map && map[k] && (map[k].cust_ca || map[k].cust_name) ? Object.assign({}, map[k]) : null;
+  const own = map && map[k] && (map[k].cust_ca || map[k].cust_name || map[k].req_note) ? Object.assign({}, map[k]) : null;
   // 2026-12-21.4: ไม่มี CA (เช่น นำเข้าจากไฟล์ใบงานตรวจสอบมิเตอร์) → ค้น CA จากไฟล์ข้อมูลผู้ใช้ไฟฟ้าตามหมายเลข PEA
   if (own && own.cust_ca && own.cust_mru) return own;
   try {
@@ -1627,11 +1628,11 @@ function mergeItems_(wo, itemType, peas, user, custMap) {
   const gone = cur.filter(i => !want[i.pea_no.toUpperCase()]);
   gone.map(i => i._row).sort((a, b) => b - a).forEach(r => deleteRow_('OrderItems', r));
   // รายการเดิมที่ยังอยู่: เติมข้อมูลที่ยังว่าง (เช่น นำเข้าไฟล์ใบงานตรวจสอบมิเตอร์ในหน้าแก้ไข → MRU พิกัด เลขที่ใบงาน)
-  const FILL = ['cust_ca', 'cust_name', 'cust_addr', 'cust_lat', 'cust_lng', 'cust_mru', 'req_no', 'req_date', 'req_note'];
+  const FILL = ['cust_ca', 'cust_name', 'cust_addr', 'cust_lat', 'cust_lng', 'cust_mru', 'req_no', 'req_date', 'req_note', 'result_note'];
   cur.filter(i => want[i.pea_no.toUpperCase()]).forEach(i => {
     if (!(custMap && custMap[custKey_(i.pea_no)]) && String(i.cust_ca || '').trim()) return;
     const c = itemCust_(i.pea_no, custMap);   // รวม CA ที่ค้นจากไฟล์ข้อมูลผู้ใช้ไฟฟ้า
-    const patch = {}; FILL.forEach(f => { if (c[f] && !String(i[f] || '').trim()) patch[f] = c[f]; });
+    const patch = {}; FILL.forEach(f => { if (f === 'result_note' && i.result) return; if (c[f] && !String(i[f] || '').trim()) patch[f] = c[f]; });
     if (Object.keys(patch).length) update_('OrderItems', i._row, patch);
   });
   const have = {}; cur.forEach(i => { have[i.pea_no.toUpperCase()] = 1; });
@@ -1685,14 +1686,17 @@ function worklistCheck_(user, p) {
   const reqs = {}, peas = {};
   [].concat(p.reqs || []).forEach(r => { const k = String(r || '').trim().toUpperCase(); if (k) reqs[k] = 1; });
   [].concat(p.peas || []).forEach(x => { const k = custKey_(x); if (k) peas[k] = 1; });
+  // 2026-12-25.1 รายงานมิเตอร์รหัสผิดปกติ (PTC_REP06) ไม่มีเลขที่ใบงาน: ตรวจจาก PEA + วันที่พบเหตุ (อยู่ใน req_note)
+  const reps = {}; [].concat(p.reps || []).forEach(x => { const k = custKey_(x && x.pea), d = normDate_(x && x.date); if (k && d) reps[k + '|' + d] = 1; });
   const orders = {}; table_('Orders').rows.forEach(o => { orders[o.wo_no] = o; });
-  const out = { reqs: {}, peas: {} };
+  const out = { reqs: {}, peas: {}, reps: {} };
   table_('OrderItems').rows.forEach(i => {
     const o = orders[i.wo_no]; if (!o || o.status === ST.CANCELLED) return;
     const info = { wo_no: o.wo_no, status: o.status, title: o.title, done: !!i.result };
     const rk = String(i.req_no || '').trim().toUpperCase();
     if (rk && reqs[rk] && !out.reqs[rk]) out.reqs[rk] = info;
-    const pk = custKey_(i.pea_no);
+    const pk = custKey_(i.pea_no), rd = String(i.req_note || '').match(/พบเหตุ (\d{2})\/(\d{2})\/(\d{4})/), dk = rd ? pk + '|' + (rd[3] - 543) + '-' + rd[2] + '-' + rd[1] : '';
+    if (dk && reps[dk] && !out.reps[dk]) out.reps[dk] = info;
     if (pk && peas[pk] && !i.result && OPEN_ST.indexOf(o.status) >= 0 && !out.peas[pk]) out.peas[pk] = info;
   });
   return out;
@@ -1974,6 +1978,11 @@ function recordItem_(user, p) {
   if ([ST.APPROVED, ST.REWORK].indexOf(o.status) < 0) throw new Error('บันทึกได้เมื่อใบสั่งงานอนุมัติแล้วและยังไม่ส่งปิดงาน');
   if (!isSupervisor_(user, o) && user.role !== ROLE.HEAD) throw new Error('เฉพาะผู้ควบคุมงานของใบสั่งงานนี้');
   if (!byOrder) needNotFwd_(table_('OrderItems').rows.find(i => i.wo_no === o.wo_no && i.pea_no === String(p.pea_no)) || {});
+  // หมายเหตุที่ระบบใส่ให้จากรายงาน (สาเหตุที่กา x) ไม่นับเป็นเหตุผลที่ทำไม่ได้/รายละเอียดการละเมิด ต้องพิมพ์เพิ่ม
+  if (!byOrder && (result === 'FAIL' || p.inspect === 'VIOLATION') && clean_(p.note)) {
+    const src = table_('OrderItems').rows.find(i => i.wo_no === o.wo_no && i.pea_no === String(p.pea_no));
+    if (src && String(src.req_note || '').indexOf('สาเหตุ: ' + clean_(p.note) + ' · ') >= 0) throw new Error('หมายเหตุยังเป็นสาเหตุจากรายงานเดิม กรุณาพิมพ์เพิ่ม' + (result === 'FAIL' ? 'สาเหตุที่ดำเนินการไม่ได้' : 'รายละเอียดการละเมิดที่ตรวจพบ'));
+  }
   let inspect = '', cause = '', meas = '', readings = '', newPea = '';
   const swap = !byOrder && isSwapItem_(o, table_('OrderItems').rows.find(i => i.wo_no === o.wo_no && i.pea_no === String(p.pea_no)) || {}), swapForm = swap && !isSwapPhotoOnly_(o);   // งานติดตั้ง/สับเปลี่ยนมิเตอร์
   if (result === 'DONE') {   // ใบสั่งย่อยทุกหมวด: ต้องระบุผลตรวจสอบมิเตอร์
@@ -2335,20 +2344,26 @@ function stats_(user, p) {   /* ทุกบัญชีที่เห็นเ
   const period = String(p.period || todayStr_().slice(0, 7));
   const inP = s => period === 'all' || String(s).indexOf(period) === 0;
   const orders = table_('Orders').rows.filter(o => inP(o.start_at) && o.status !== ST.CANCELLED);
-  const cnt = {}; table_('OrderItems').rows.forEach(i => { cnt[i.wo_no] = (cnt[i.wo_no] || 0) + 1; });
+  const cnt = {}, rec = {}; table_('OrderItems').rows.forEach(i => { cnt[i.wo_no] = (cnt[i.wo_no] || 0) + 1; if (i.result) rec[i.wo_no] = (rec[i.wo_no] || 0) + 1; });
   const sup = {};
+  // 2026-12-25.1 สถานะ/งานที่ปิด/งานคงเหลือ นับเป็นชิ้น (ใบสั่งย่อย) ใบที่ไม่มีใบสั่งย่อย = ตามจำนวนที่ระบุ หรือ 1 ชิ้น
+  const pByStatus = {}; let pTotal = 0, recorded = 0;
   const byStatus = {}, byCat = {}, byPr = {};
   orders.forEach(o => {
     byStatus[o.status] = (byStatus[o.status] || 0) + 1;
+    const pcs = pieces_(o, cnt[o.wo_no] || 0), isDone = o.status === ST.SUBMITTED || o.status === ST.CLOSED;
+    pByStatus[o.status] = (pByStatus[o.status] || 0) + pcs; pTotal += pcs;
     if (CAL_ST.indexOf(o.status) < 0) return;
-    byCat[o.category || '-'] = (byCat[o.category || '-'] || 0) + pieces_(o, cnt[o.wo_no] || 0);
+    byCat[o.category || '-'] = (byCat[o.category || '-'] || 0) + pcs;
     byPr[o.priority || '-'] = (byPr[o.priority || '-'] || 0) + 1;
-    const s = sup[o.supervisor_id] = sup[o.supervisor_id] || { supervisor_id: o.supervisor_id, name: o.supervisor_name, jobs: 0, pieces: 0, done: 0, lateJobs: 0, lateSum: 0, workSum: 0, overdue: 0, rework: 0 };
+    const s = sup[o.supervisor_id] = sup[o.supervisor_id] || { supervisor_id: o.supervisor_id, name: o.supervisor_name, jobs: 0, pieces: 0, done: 0, lateJobs: 0, lateSum: 0, workSum: 0, overdue: 0, rework: 0,
+      donePieces: 0, leftPieces: 0, recPieces: 0, latePieces: 0, overduePieces: 0 };
     const t = timing_(o);
-    s.jobs++; s.pieces += pieces_(o, cnt[o.wo_no] || 0); s.rework += +o.rework_count || 0;
-    if (o.status === ST.SUBMITTED || o.status === ST.CLOSED) { s.done++; s.workSum += t.workDays; }
-    if (t.lateDays > 0 || t.lateHrs > 0) { s.lateJobs++; s.lateSum += t.lateDays; }
-    if (t.overdue) s.overdue++;
+    s.jobs++; s.pieces += pcs; s.rework += +o.rework_count || 0;
+    if (isDone) { s.done++; s.workSum += t.workDays; s.donePieces += pcs; }
+    else { const rc = cnt[o.wo_no] ? rec[o.wo_no] || 0 : o.ins_result ? 1 : 0; s.leftPieces += pcs; s.recPieces += rc; recorded += rc; }   // recPieces = บันทึกผลแล้วแต่ยังไม่ส่งปิดงาน
+    if (t.lateDays > 0 || t.lateHrs > 0) { s.lateJobs++; s.lateSum += t.lateDays; s.latePieces += pcs; }
+    if (t.overdue) { s.overdue++; s.overduePieces += pcs; }
   });
   const supervisors = Object.keys(sup).map(k => {
     const s = sup[k];
@@ -2388,7 +2403,7 @@ function stats_(user, p) {   /* ทุกบัญชีที่เห็นเ
     return a;
   });
   return {
-    period: period, total: orders.length, byStatus: byStatus, byCategory: byCat, byPriority: byPr,
+    period: period, total: orders.length, byStatus: byStatus, pieces: pTotal, piecesByStatus: pByStatus, recorded: recorded, byCategory: byCat, byPriority: byPr,
     supervisors: supervisors, approvers: approvers,
     overdueList: orders.filter(o => timing_(o).overdue).map(o => orderOut_(o, Array(cnt[o.wo_no] || 0).fill({}), false))
   };
