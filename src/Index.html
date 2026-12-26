@@ -195,7 +195,7 @@ window.addEventListener('error', function (e) {
 const START_PAGE = (function () {   /* GitHub Pages อ่านจาก ?page=register (Apps Script ดูท้ายไฟล์) */
   try { return new URLSearchParams(location.search).get('page') || ''; } catch (e) { return ''; }
 })();
-const APP_VERSION = '2026-12-26.1';
+const APP_VERSION = '2026-12-26.5';
 try { document.getElementById('verTxt').textContent = 'เวอร์ชัน ' + APP_VERSION; } catch (e) {}   // เลขบนหน้า login มาจากตัวแปรนี้เสมอ (กันลืมแก้ในสองที่)
 // Apps Script ตัดข้อความระหว่างเครื่องหมายคอมเมนต์ออกจากสคริปต์ จึงห้ามมีสแลชตามด้วยดอกจันในสตริง (เช่น image/ดอกจัน) ต้องต่อสตริงแบบนี้แทน
 const IMG_ACCEPT = 'image/' + '*';
@@ -216,6 +216,11 @@ function rawCall(action, payload) {
 let busyN = 0;
 function call(action, payload, opts) {
   opts = opts || {};
+  if (payload && payload.wo_no && !opts.now && (SQ.pend(payload.wo_no) || (action === 'submitResult' && SQ.items(payload.wo_no).length)) && !['recordItem', 'saveFlow', 'uploadPhoto', 'meterInfo'].includes(action)) {   // ใบนี้มีผลที่กำลังบันทึกเบื้องหลัง: รอให้เสร็จก่อน
+    const sh = !opts.silent; if (sh) { busyN++; $('#loading').classList.remove('hidden'); }
+    const off = () => { if (sh && --busyN <= 0) { busyN = 0; $('#loading').classList.add('hidden'); } };
+    return SQ.flush(payload.wo_no, action === 'submitResult').then(() => { off(); return call(action, payload, Object.assign({}, opts, { now: true })); }, e => { off(); throw e; });
+  }
   if (!opts.silent) { busyN++; $('#loading').classList.remove('hidden'); }
   const done = () => { if (!opts.silent && --busyN <= 0) { busyN = 0; $('#loading').classList.add('hidden'); } };
   return rawCall(action, payload).then(res => {
@@ -227,6 +232,133 @@ function call(action, payload, opts) {
     if (!opts.noVer) noteVer(res.ver);
     return opts.meta ? { data: res.data, ver: res.ver || '' } : res.data;
   }, e => { done(); throw e; });
+}
+
+/* ===================== บันทึกเบื้องหลัง (2026-12-26.4) =====================
+   กดบันทึกแล้วทำงานต่อได้ทันที ระบบส่งขึ้น server ทีละรายการตามลำดับ
+   ทุกรายการเก็บไว้ในเครื่อง (IndexedDB) จนกว่า server ยืนยัน: เน็ตหลุด ปิดหน้าเว็บ หรือ session หมดอายุ แล้วเปิดใหม่ก็ส่งต่อเอง
+   ทุกคำขอมีรหัส (_rid) server คืนผลเดิมถ้าได้รับซ้ำ จึงไม่เกิดใบซ้ำ
+   st: wait = รอส่ง, send = กำลังส่ง, ask = รอผู้ใช้ตอบ, fail = server ไม่รับ (ผู้ใช้ต้องแก้ไข) */
+const SQ_AGAIN = /Lock timeout|holding the lock|กรุณากดทำรายการอีกครั้ง|Service (invoked too many|unavailable|error)|เซิร์ฟเวอร์ตอบกลับผิดพลาด|too many times|simultaneous/i;
+const SQ = {
+  jobs: [], forms: {}, user: '', on: false, tm: null, subs: [], dbp: null,
+  db() { return this.dbp || (this.dbp = new Promise((ok, ko) => { const q = indexedDB.open('pmt_save', 1); q.onupgradeneeded = () => q.result.createObjectStore('jobs', { keyPath: 'id' }); q.onsuccess = () => ok(q.result); q.onerror = () => ko(q.error); })); },
+  store(fn) { return this.db().then(d => new Promise((ok, ko) => { const t = d.transaction('jobs', 'readwrite'), q = fn(t.objectStore('jobs')); t.oncomplete = () => ok(q && q.result); t.onerror = t.onabort = () => ko(t.error); })); },
+  keep(j) { return this.store(o => o.put(j)).then(() => { j.safe = true; }, e => { j.safe = false; console.warn('เก็บรายการรอบันทึกในเครื่องไม่ได้', e); }); },
+  drop(j) { this.jobs = this.jobs.filter(x => x !== j); delete this.forms[j.id]; this.store(o => o.delete(j.id)).catch(() => {}); this.paint(); },
+  mine() { return S.user ? this.jobs.filter(j => j.u === S.user.id) : []; },
+  pend(wo) { return this.mine().some(j => j.wo === wo && j.st !== 'fail'); },
+  /** ผลใบสั่งย่อยที่ยังไม่ถึง server ของใบนี้ */
+  items(wo) { return this.mine().filter(j => j.kind === 'item' && j.wo === wo); },
+  add(j) {
+    Object.assign(j, { u: S.user.id, st: 'wait', n: 0, at: Date.now() });
+    if (j.kind === 'item') {   // แก้รายการเดิมอีกครั้งก่อนส่งถึง server: ใช้ค่าล่าสุด รูปที่ถ่ายไว้แล้วยังอยู่
+      const old = this.jobs.find(x => x.u === j.u && x.key === j.key && x.st !== 'send');
+      if (old) { if (!j.p.dataUrl && old.p.dataUrl && j.p.result === 'DONE') Object.assign(j.p, { dataUrl: old.p.dataUrl, lat: old.p.lat, lng: old.p.lng }); this.drop(old); }
+    }
+    this.jobs.push(j); const k = this.keep(j); this.paint(); k.then(() => this.pump()); return j;
+  },
+  /** รอให้รายการของใบนี้บันทึกเสร็จ ; strict = ต้องบันทึกสำเร็จทุกรายการ (ก่อนส่งปิดงาน) */
+  flush(wo, strict) {
+    return new Promise((ok, ko) => {
+      const chk = () => {
+        const l = this.mine().filter(j => j.wo === wo), bad = l.find(j => j.st === 'fail'), net = l.find(j => j.n > 0 && j.st === 'wait');
+        if (strict && bad) { ko(new Error(bad.label + ' บันทึกไม่สำเร็จ: ' + bad.err + ' กรุณาแก้ไขแล้วบันทึกใหม่ก่อน')); return true; }
+        if (strict && net) { ko(new Error('ยังส่งข้อมูลขึ้นระบบไม่ครบ (' + net.err + ') ข้อมูลเก็บไว้ในเครื่องแล้ว กรุณาลองอีกครั้งเมื่อมีสัญญาณ')); return true; }
+        if (net || !l.some(j => j.st === 'wait' || j.st === 'send')) { ok(); return true; } return false; };
+      if (!chk()) this.subs.push(chk); });
+  },
+  tell() { this.subs = this.subs.filter(f => !f()); },
+  pump() {
+    if (this.on || !S.token || !S.user) return;
+    const j = this.mine().find(x => x.st === 'wait'); if (!j) return;
+    if (j.next > Date.now()) { clearTimeout(this.tm); this.tm = setTimeout(() => this.pump(), j.next - Date.now() + 50); return; }
+    this.on = true; j.st = 'send'; this.paint(); const tk = S.token;
+    Promise.race([rawCall(j.action, j.p), new Promise((x, ko) => setTimeout(() => ko(new Error('เซิร์ฟเวอร์ไม่ตอบภายในเวลาที่กำหนด')), 120000))]).then(res => {
+      this.on = false; if (!this.jobs.includes(j)) return;
+      if (res && res.ok) { noteVer(res.ver); return this.done(j, res.data); }
+      if (res && res.error === 'SESSION_EXPIRED') { j.st = 'wait'; if (S.token === tk) { clearSession(); showAuth('login'); toast('Session หมดอายุ รายการที่ยังไม่ได้บันทึกเก็บไว้ในเครื่องแล้ว เข้าสู่ระบบใหม่เพื่อส่งต่อ', 'warn'); } return; }
+      const m = (res && res.message) || 'เกิดข้อผิดพลาด'; if (SQ_AGAIN.test(m)) return this.later(j, m); this.fail(j, m);
+    }, e => { this.on = false; if (this.jobs.includes(j)) this.later(j, (e && e.message) || String(e)); }).catch(e => { console.error(e); }).then(() => { this.paint(); this.tell(); this.pump(); });
+  },
+  later(j, m) { if (/fetch|network|load failed/i.test(m)) m = 'เชื่อมต่อเซิร์ฟเวอร์ไม่ได้ ตรวจสอบอินเทอร์เน็ต'; j.st = 'wait'; j.n++; j.err = m; j.next = Date.now() + Math.min(60000, 2000 * Math.pow(2, Math.min(j.n - 1, 5))); if (j.n === 1) toast('ยังส่งข้อมูลขึ้นระบบไม่ได้ เก็บไว้ในเครื่องแล้ว ระบบจะลองส่งใหม่เอง', 'warn'); },
+  fail(j, m) { j.st = 'fail'; j.err = m; this.keep(j); if (j.kind === 'order') return ordFail(j); toast(j.label + ' บันทึกไม่สำเร็จ: ' + m, 'err'); sqMark(j); },
+  done(j, r) {
+    if (j.kind === 'order') return ordDone(j, r);
+    const again = this.jobs.some(x => x !== j && x.key === j.key); this.drop(j); sqItemDone(j, r, again);
+    invalidate(); if (!this.mine().some(x => x.st === 'wait')) { refreshCounts(); refreshLive(); }
+  },
+  retry(j) { j.st = 'wait'; j.next = 0; j.n = 0; this.paint(); this.pump(); },
+  /** เข้าระบบแล้ว: ส่งรายการที่ค้างจากครั้งก่อน */
+  boot() {
+    if (!S.user) return; const u = S.user.id;
+    this.jobs.forEach(j => { if (j.u === u && j.st === 'wait') j.next = 0; });
+    if (this.user === u) { this.paint(); return this.pump(); } this.user = u;
+    this.store(o => o.getAll()).then(l => { (l || []).filter(j => j.u === u && !this.jobs.some(x => x.id === j.id)).sort((a, b) => a.at - b.at).forEach(j => { if (j.st !== 'fail') { j.st = 'wait'; j.n = 0; j.next = 0; } this.jobs.push(j); }); this.paint(); this.pump(); }).catch(() => {});
+  },
+  paint() {
+    let p = $('#sqPill'); const l = this.mine(), bad = l.filter(j => j.st === 'fail').length, net = l.some(j => j.n > 0 && j.st !== 'fail'), n = l.length - bad;
+    if (!l.length) { if (p) p.remove(); return; }
+    if (!p) { p = document.createElement('button'); p.id = 'sqPill'; p.type = 'button'; p.onclick = sqList; document.body.appendChild(p); }
+    p.className = 'fixed bottom-20 left-3 z-[75] rounded-full shadow-lg px-4 py-1.5 text-sm font-semibold text-white whitespace-nowrap ' + (bad ? 'bg-red-700' : net ? 'bg-amber-700' : 'bg-[#5b2c83]');
+    p.textContent = bad ? `⚠ บันทึกไม่สำเร็จ ${bad} รายการ กดเพื่อดู` : net ? `📶 รอส่ง ${n} รายการ` : `⏳ กำลังบันทึก ${n} รายการ`;
+  }
+};
+const rid = () => Date.now().toString(36) + '-' + Array.from(crypto.getRandomValues(new Uint8Array(10)), x => x.toString(36).padStart(2, '0')).join('');
+window.addEventListener('online', () => { SQ.jobs.forEach(j => { if (j.st === 'wait') j.next = 0; }); SQ.pump(); });
+window.addEventListener('beforeunload', e => { if (SQ.mine().some(j => j.st !== 'fail' || !j.safe)) { e.preventDefault(); e.returnValue = ''; } });
+function sqList() {
+  const T = { wait: 'รอส่ง', send: 'กำลังส่ง', ask: 'รอคำตอบ', fail: 'บันทึกไม่สำเร็จ' };
+  const el = modal(`<h3 class="font-bold text-lg pr-6 mb-1">รายการที่ยังบันทึกไม่เสร็จ</h3><p class="text-sm text-zinc-600 mb-3">เก็บไว้ในเครื่องนี้แล้ว ระบบส่งให้เองเมื่อมีสัญญาณ อย่าล้างข้อมูลเบราว์เซอร์ก่อนส่งเสร็จ</p>
+    <div class="space-y-2">${SQ.mine().map(j => `<div class="border rounded-lg p-2 text-sm" data-sq="${esc(j.id)}"><div class="flex flex-wrap items-center gap-2"><b>${esc(j.label)}</b><span class="pill ${j.st === 'fail' ? 'bg-red-100 text-red-800' : 'bg-[#ede4f7] text-[#5b2c83]'}">${T[j.st]}</span></div>
+      ${j.err ? `<div class="text-xs ${j.st === 'fail' ? 'text-red-700' : 'text-zinc-600'} mt-1">${esc(j.err)}</div>` : ''}
+      <div class="flex flex-wrap gap-2 mt-2">${j.st === 'fail' && j.kind === 'item' ? '<button class="btn btn-p btn-s" data-sqo>เปิดแก้ไข</button>' : ''}${j.st === 'fail' && SQ.forms[j.id] ? '<button class="btn btn-p btn-s" data-sqf>กลับไปแก้ไข</button>' : ''}
+        ${j.st === 'fail' || j.st === 'wait' ? '<button class="btn btn-o btn-s" data-sqr>ส่งอีกครั้ง</button>' : ''}${j.st === 'fail' ? '<button class="btn btn-r btn-s" data-sqx>ทิ้งรายการนี้</button>' : ''}</div></div>`).join('')}</div>`);
+  el.querySelectorAll('[data-sq]').forEach(d => { const j = SQ.jobs.find(x => x.id === d.dataset.sq), on = (s, f) => { const b = d.querySelector(s); if (b) b.onclick = f; }; if (!j) return;
+    on('[data-sqr]', () => { el.remove(); SQ.retry(j); });
+    on('[data-sqf]', () => { el.remove(); ordBack(j); });
+    on('[data-sqo]', () => { $('#modal').innerHTML = ''; openOrder(j.wo, j.p.pea_no); });
+    on('[data-sqx]', async () => { if (!(await ask('ทิ้งรายการนี้', esc(j.label) + ' ที่กรอกไว้จะหายไป', 'ทิ้ง', 'btn-r'))) return; SQ.drop(j); $('#modal').innerHTML = ''; toast('ทิ้งรายการแล้ว', 'warn'); }); });
+}
+/* ----- ผลใบสั่งย่อย ----- */
+const sqBox = j => S.curOrder && S.curOrder.wo_no === j.wo ? document.querySelector(`.modal-bg [data-item="${CSS.escape(j.p.order ? '' : j.p.pea_no)}"]`) : null;
+const sqIt = j => { const o = S.curOrder; return !o || o.wo_no !== j.wo ? null : j.p.order ? o.orderIns : o.items.find(i => i.pea_no === j.p.pea_no); };
+/** แสดงค่าที่ยังไม่ถึง server ทับข้อมูลที่โหลดมา */
+function sqOverlay(o) { SQ.items(o.wo_no).forEach(j => { const it = j.p.order ? o.orderIns : o.items.find(i => i.pea_no === j.p.pea_no); if (!it) return; Object.assign(it, j.local); if (j.p.dataUrl) { PHOTO['L' + j.id] = j.p.dataUrl; it.file_id = 'L' + j.id; } }); }
+function sqMark(j) { const b = sqBox(j), m = b && b.querySelector('[data-imsg]'); if (m) m.innerHTML = j.st === 'fail' ? `<span class="text-red-700">⚠ บันทึกไม่สำเร็จ: ${esc(j.err)}</span>` : '<span class="text-[#5b2c83]">บันทึกแล้ว กำลังส่งขึ้นระบบ…</span>'; }
+function sqItemDone(j, r, again) {
+  const it = sqIt(j), b = sqBox(j), L = 'L' + j.id;
+  if (r.file_id && j.p.dataUrl) { photoPut(r.file_id, j.p.dataUrl); delete PHOTO[L]; document.querySelectorAll(`[data-photo="${L}"]`).forEach(x => { x.dataset.photo = r.file_id; }); }
+  if (it) { if (again) { if (it.file_id === L) it.file_id = r.file_id; } else Object.assign(it, r); }   // แก้ซ้ำไว้แล้ว: ค่าในหน้าจอใหม่กว่า
+  if (b && !again) { const m = b.querySelector('[data-imsg]'); if (m) m.innerHTML = '<span class="text-green-700">บันทึกแล้ว</span>'; }
+  if (r.invReq && r.invReq.text) toast(j.label + ' · ' + r.invReq.text, /ไม่สำเร็จ|แจ้ง/.test(r.invReq.text) ? 'warn' : undefined);
+}
+/* ----- ใบสั่งงาน: ออกจากฟอร์มทันที เก็บฟอร์มไว้ในหน้าเว็บ ถ้าบันทึกไม่ได้กลับมาแก้ต่อได้ ----- */
+const quiet = () => !$('#modal').children.length;   // ผู้ใช้ไม่ได้เปิดหน้าต่างอื่นอยู่
+function ordBack(j) {
+  const f = SQ.forms[j.id]; if (!f) return; SQ.drop(j);
+  S.view = 'new'; renderNav(); $('#view').replaceChildren(...f); window.scrollTo(0, 0);
+}
+function ordFail(j) {
+  if (SQ.forms[j.id] && quiet() && S.view === j.view) { const m = j.err; ordBack(j); toast(m, 'err'); }
+  else toast('บันทึก' + j.label + ' ไม่สำเร็จ: ' + j.err, 'err');
+}
+function ordDone(j, r) {
+  const p = j.p, again = x => { Object.assign(j.p, x); SQ.keep(j); SQ.retry(j); };
+  const stop = () => { if (SQ.forms[j.id]) ordBack(j); else { j.st = 'fail'; j.err = 'ยังไม่ได้บันทึก เพราะยังไม่ได้ยืนยัน'; SQ.keep(j); SQ.paint(); } };
+  if (r.need === 'dup') { j.st = 'ask'; dupDialog(r.dups, p, x => again(Object.assign({ dup_ok: true }, x || {})), { cancel: stop, merged: () => SQ.drop(j) }); return; }
+  if (r.need === 'overlap') { j.st = 'ask'; overlapDialog(r.people, !!p.wo_no).then(ok => { if (ok) again({ dup_ok: true, allow_overlap: r.people.map(x => x.wo_no) }); else stop(); }); return; }
+  const here = quiet() && S.view === j.view; SQ.drop(j); invalidate(); refreshCounts();
+  const end = () => { if (here && quiet() && S.view === j.view) { go(S.view); openOrder(r.wo_no); } else refreshLive(); };
+  if (r.apErr) err(new Error('บันทึกใบสั่งงาน ' + r.wo_no + ' แล้ว แต่ยังไม่อนุมัติ: ' + r.apErr));
+  else if (r.conflicts) return void conflictDialog(r.conflicts, p.ap.priority).then(async ok => {
+    if (!ok) toast('บันทึกใบสั่งงาน ' + r.wo_no + ' แล้ว แต่ยังไม่อนุมัติ', 'warn');
+    else try { const a = await call('approveOrder', Object.assign({ wo_no: r.wo_no }, p.ap)); if (a.merged_into) r.wo_no = a.merged_into; toast('บันทึกและอนุมัติ ' + r.wo_no + ' แล้ว'); } catch (x) { err(x); }
+    invalidate(); refreshCounts(); end(); });
+  else if (r.ap && r.ap.merged_into) toast(`อนุมัติแล้ว เพิ่ม ${r.ap.added} รายการเข้าใบงานเดิม ${r.wo_no} ของผู้รับ`);
+  else if (r.ap) toast('บันทึกและอนุมัติ ' + r.wo_no + ' แล้ว กำหนดแล้วเสร็จ ' + thDT(r.ap.due_date));
+  else toast(j.okTxt[0] + r.wo_no + j.okTxt[1]);
+  end();
 }
 
 /* ===================== ตัวช่วย ===================== */
@@ -439,11 +571,12 @@ function modal(html, opts) {
   $('#modal').appendChild(el);
   return el;
 }
-function ask(title, html, okLabel, okClass) {
+/** noLabel = ปุ่มซ้ายเป็นทางเลือก (คืนค่า false) ไม่ใช่ยกเลิก · กด ✕ คืนค่า null */
+function ask(title, html, okLabel, okClass, noLabel) {
   return new Promise(res => {
     const el = modal(`<h3 class="font-bold text-lg mb-2 pr-6">${title}</h3><div class="text-sm mb-4">${html}</div>
-      <div class="flex gap-2 justify-end"><button class="btn btn-o" data-no>ยกเลิก</button><button class="btn ${okClass || 'btn-p'}" data-ok>${okLabel || 'ตกลง'}</button></div>`, { sticky: true });
-    el.querySelector('[data-no]').onclick = () => { el.remove(); res(null); };
+      <div class="flex gap-2 justify-end"><button class="btn btn-o" data-no>${noLabel || 'ยกเลิก'}</button><button class="btn ${okClass || 'btn-p'}" data-ok>${okLabel || 'ตกลง'}</button></div>`, { sticky: true });
+    el.querySelector('[data-no]').onclick = () => { el.remove(); res(noLabel ? false : null); };
     el.querySelector('[data-x]').onclick = () => { el.remove(); res(null); };
     el.querySelector('[data-ok]').onclick = () => { const i = el.querySelector('textarea,input'); el.remove(); res(i ? i.value : true); };
   });
@@ -520,7 +653,7 @@ function clearSession() {
   S.token = null; S.user = null; S.ver = ''; Object.keys(CACHE).forEach(k => delete CACHE[k]);
   try { ['wo_token', BOOT_KEY, CACHE_KEY].forEach(k => localStorage.removeItem(k)); } catch (e) {}
 }
-function logout() { if (BL.pend.size) return toast('กำลังบันทึกสถานะการปรับปรุงค่าไฟฟ้า ' + BL.pend.size + ' รายการ กรุณารอสักครู่แล้วออกจากระบบอีกครั้ง', 'warn'); call('logout', { token: S.token }, { silent: true }).catch(() => {}); clearSession(); showAuth('login'); }
+function logout() { if (SQ.mine().length) { toast('ยังมีรายการที่บันทึกไม่เสร็จ ' + SQ.mine().length + ' รายการ กรุณารอหรือจัดการให้เสร็จก่อนออกจากระบบ', 'warn'); return sqList(); } if (BL.pend.size) return toast('กำลังบันทึกสถานะการปรับปรุงค่าไฟฟ้า ' + BL.pend.size + ' รายการ กรุณารอสักครู่แล้วออกจากระบบอีกครั้ง', 'warn'); call('logout', { token: S.token }, { silent: true }).catch(() => {}); clearSession(); showAuth('login'); }
 function openAccount() {
   call('myAccount').then(a => {
     const el = modal(`<h3 class="font-bold text-lg mb-3">บัญชีของฉัน</h3>
@@ -553,7 +686,7 @@ function enterApp(b, fromCache) {
   $('#whoami').textContent = `${b.user.name} · ${b.user.roleLabel}${b.user.position ? ' · ' + b.user.position : ''}`;
   if (!fromCache) saveBoot();
   loadCache();
-  renderNav(); go(S.view || homeView());
+  renderNav(); go(S.view || homeView()); SQ.boot();
 }
 /** เปิดหน้าเข้าสู่ระบบ: ปลุกเซิร์ฟเวอร์และเตรียมดัชนีบัญชีไว้ระหว่างที่ผู้ใช้พิมพ์รหัสผ่าน */
 let warmed = false;
@@ -615,7 +748,7 @@ function saveCache() {
   clearTimeout(cacheTm);
   cacheTm = setTimeout(() => {
     if (!S.user) return;
-    const keys = Object.keys(CACHE).sort((a, b) => CACHE[b].t - CACHE[a].t), e = {};
+    const keys = Object.keys(CACHE).sort((a, b) => isIdx(a) - isIdx(b) || CACHE[b].t - CACHE[a].t), e = {};   // ดัชนีค้นหาใหญ่ เก็บเป็นลำดับสุดท้าย
     let str = '';
     for (const k of keys) {   // เก็บไม่เกินราว 2 ล้านตัวอักษร (เก่าสุดตัดทิ้ง)
       e[k] = CACHE[k]; const t = JSON.stringify({ u: S.user.id, av: APP_VERSION, e: e });
@@ -652,7 +785,20 @@ function refreshLive() {
     }).catch(() => {});
   });
 }
-function invalidate() { Object.keys(CACHE).forEach(k => delete CACHE[k]); saveCache(); }
+function invalidate() { Object.keys(CACHE).forEach(k => { if (isIdx(k)) CACHE[k].v = ''; else delete CACHE[k]; }); Object.keys(IDXW).forEach(k => delete IDXW[k]); saveCache(); }   // ดัชนีค้นหา: ยังใช้ค้นได้ทันที แล้วโหลดใหม่เบื้องหลัง
+/* ----- ดัชนีค้นหา (2026-12-26.3): โหลดข้อมูลที่ใช้ค้นมาครั้งเดียว แล้วค้นในเครื่องทันทีที่พิมพ์ ----- */
+const isIdx = k => +/^(custIndex|billIndex)\{/.test(k), IDXW = {};
+const idxPeek = a => (CACHE[a + '{}'] || {}).d;
+const idxFresh = a => { const h = CACHE[a + '{}']; return !!h && !!S.ver && h.v === S.ver && Date.now() - h.t < FRESH_MS; };
+/** ข้อมูลยังใหม่ = ไม่ถาม server ; กำลังโหลดอยู่ = รอชุดเดิม */
+function idxLoad(a) {
+  if (idxFresh(a)) return Promise.resolve(idxPeek(a));
+  const tk = S.token;
+  if (!IDXW[a] || IDXW[a].tk !== tk) { const w = IDXW[a] = { tk: tk }, end = () => { const ok = IDXW[a] === w; if (ok) delete IDXW[a]; return ok; };
+    w.p = call(a, {}, { silent: true, meta: true }).then(r => { if (!end() && S.token === tk) return idxLoad(a);   // มีการบันทึกระหว่างโหลด: ชุดนี้เก่าแล้ว โหลดใหม่
+      if (S.token === tk) { putCache(a + '{}', r); const l = LIVE[a + ':']; if (l && l.view === S.view) l.render(r.data); } return r.data; }, e => { end(); throw e; }); }
+  return IDXW[a].p;
+}
 /** ข้อมูลใหม่จาก server (มีคนบันทึก/แก้ไข): ข้อมูลที่จำไว้ยังแสดงได้ แต่จะโหลดใหม่ทุกครั้งที่เปิดหน้านั้นจนกว่าจะได้ของใหม่ */
 let verTm = null;
 function noteVer(v) {
@@ -684,7 +830,7 @@ function startSync() {
 function prefetch() {
   const pf = (a, p) => { const k = a + JSON.stringify(p); if (CACHE[k] && CACHE[k].v === S.ver) return;
     call(a, p, { silent: true, meta: true }).then(r => { if (!CACHE[k] || CACHE[k].t < Date.now() - 1000) putCache(k, r); }).catch(() => {}); };
-  pf('listOrders', { view: 'mine', status: '', month: '' });
+  pf('listOrders', { view: 'mine', status: '', month: '' }); setTimeout(() => { if (S.token) idxLoad('custIndex').catch(() => {}); }, 1500);
   if (isAp()) { pf('listOrders', { view: 'approve' }); pf('listOrders', { view: 'review' }); pf('listOrders', { view: 'tracking' }); }
 }
 /* เมนูด้านข้างแบ่งเป็นหมวดหมู่ เมนูอนุมัติใบงานและผู้ใช้ แสดงเฉพาะผู้มีอำนาจอนุมัติ (และ หผ.มต.) */
@@ -1118,32 +1264,14 @@ function viewOrderForm(arg) {
       vehicles: $$('#oVeh input:checked').map(c => ({ plate: c.value })).concat($$('.extv').map(d => { const i = d.querySelectorAll('input'); return { ext: true, plate: i[0].value, note: i[1].value }; })),
       item_type: $('#oItType').value, item_qty: $('#oQty').value, pea_list: $('#oPea').value
     };
-    // คนซ้ำในช่วงเวลาเดียวกัน: ถามก่อนว่าต้องการจ่ายงานซ้ำหรือไม่ ใช่ = ส่งเลขที่ใบที่ยืนยันแล้วไปกับการบันทึก
-    const doSave = async extra => {
-      if (!full) return saveNow(payload);
-      try {
-        const p = Object.assign({}, payload, extra || {}), c = await call('overlapCheck', { wo_no: p.wo_no, start_at: p.start_at, end_at: p.end_at, supervisor_id: p.supervisor_id, workers: p.workers, vehicles: p.vehicles, take_over: p.take_over || [] });
-        if (c.people.length) { if (!(await overlapDialog(c.people, !!o))) return; p.allow_overlap = c.people.map(x => x.wo_no); }
-        return saveNow(p);
-      } catch (x) { err(x); }
-    };
-    const saveNow = p => call('saveOrder', p).then(async r => {
-      invalidate();
-      if (ap) {
-        try {
-          const chk = await call('approvalCheck', { wo_no: r.wo_no, priority: ap.priority });
-          chk.conflicts = chk.conflicts.filter(c => !(p.allow_overlap || []).includes(c.wo_no));   // ยืนยันจ่ายงานซ้ำไปแล้ว ไม่ถามซ้ำ
-          if (chk.conflicts.length && !(await conflictDialog(chk.conflicts, ap.priority))) toast('บันทึกใบสั่งงาน ' + r.wo_no + ' แล้ว แต่ยังไม่อนุมัติ', 'warn');
-          else { const a = await call('approveOrder', Object.assign({ wo_no: r.wo_no }, ap)); if (a.merged_into) { r.wo_no = a.merged_into; toast(`อนุมัติแล้ว เพิ่ม ${a.added} รายการเข้าใบงานเดิม ${a.merged_into} ของผู้รับ`); } else toast('บันทึกและอนุมัติ ' + r.wo_no + ' แล้ว กำหนดแล้วเสร็จ ' + thDT(a.due_date)); }
-        } catch (x) { err(x); }
-        invalidate();
-      } else toast(o && ['APPROVED', 'REWORK'].includes(o.status) ? 'บันทึกการแก้ไข ' + r.wo_no + ' แล้ว' : 'บันทึกใบสั่งงาน ' + r.wo_no + (full ? ' แล้ว ส่งให้ผู้อนุมัติเรียบร้อย' : ' แล้ว รอผู้อนุมัติมอบหมายช่าง'));
-      refreshCounts(); go('mine'); setTimeout(() => openOrder(r.wo_no), 300);
-    }, err);
-    if (o) return doSave();
-    // ใบสั่งงานซ้ำ: ผู้ใช้ไฟ (CA) รายเดียวกันในวันเดียวกัน → ให้ผู้เปิดใบเลือก เพิ่มเข้าใบเดิม หรือให้ทีมปัจจุบันทำ (ปิด/โอนงานจากใบเดิม)
-    call('dupCheck', { cust_ca: payload.cust_ca, items_cust: payload.items_cust || [], start_at: payload.start_at || '' })
-      .then(r => r.dups.length ? dupDialog(r.dups, payload, doSave) : doSave(), err);
+    /* 2026-12-26.4: ส่งคำขอเดียวเบื้องหลัง (server ตรวจงานซ้ำ คนซ้ำ บันทึก และอนุมัติ) ผู้ใช้ทำงานอื่นต่อได้ ถ้าต้องยืนยันจะถามด้วยหน้าต่างเดิม ; ตรวจช่องบังคับก่อนออกจากฟอร์ม */
+    const miss = !payload.title.trim() ? 'กรุณากรอกชื่องาน' : !payload.detail && !payload.cust_ca && !payload.cust_pea ? 'กรุณากรอกหมายเลขผู้ใช้ไฟฟ้า (CA) หรือหมายเลขมิเตอร์ (PEA No.)' : full && !payload.start_at ? 'กรุณาระบุวัน-เวลาเริ่มปฏิบัติงาน' : full && !payload.due_req ? 'กรุณาระบุกำหนดการแล้วเสร็จ'
+      : payload.sug_category === '4.12' && !payload.category_other.trim() ? 'งานอื่นๆ (4.12) กรุณาระบุรายละเอียดประเภทงาน' : full && !payload.supervisor_id ? 'กรุณาเลือกผู้ควบคุมงาน' : '';
+    if (miss) return err(new Error(miss));
+    const id = rid(), view = 'mine'; SQ.forms[id] = [...$('#view').childNodes];
+    go(view);
+    SQ.add({ id: id, kind: 'order', key: 'order|' + id, wo: payload.wo_no, view: S.view, action: 'saveFlow', p: Object.assign(payload, { _rid: id }, ap ? { ap: ap } : {}), label: 'ใบสั่งงาน "' + payload.title.trim() + '"' + (payload.wo_no ? ' (' + payload.wo_no + ')' : ''),
+      okTxt: o && ['APPROVED', 'REWORK'].includes(o.status) ? ['บันทึกการแก้ไข ', ' แล้ว'] : ['บันทึกใบสั่งงาน ', full ? ' แล้ว ส่งให้ผู้อนุมัติเรียบร้อย' : ' แล้ว รอผู้อนุมัติมอบหมายช่าง'] });
   };
 }
 /* ===================== ไฟล์ใบงานตรวจสอบมิเตอร์รายย่อย (WorklistCheckMeter) =====================
@@ -1481,7 +1609,8 @@ function overlapDialog(list, editing) {
     el.querySelector('[data-no]').onclick = () => end(false); el.querySelector('[data-x]').onclick = () => end(false); el.querySelector('[data-ok]').onclick = () => end(true);
   });
 }
-function dupDialog(dups, payload, doSave) {
+function dupDialog(dups, payload, doSave, cb) {
+  cb = cb || {};
   const full = canAssign(), open = full ? dups.filter(d => d.open) : [];
   const el = modal(`<h3 class="font-bold text-lg pr-6 text-amber-800">⚠ ${full ? 'มีใบสั่งงานของผู้ใช้ไฟรายเดียวกันในวันเดียวกัน' : 'ผู้ใช้ไฟรายนี้มีใบสั่งงานที่ยังไม่ปิดอยู่แล้ว'}</h3>
     <p class="text-sm text-zinc-600 mb-3">${full ? `ตรวจจากหมายเลขผู้ใช้ไฟฟ้า (CA) วันที่ ${esc(thDate(payload.start_at))} เลือกว่าจะให้ใครดำเนินการ` : 'ตรวจจากหมายเลขผู้ใช้ไฟฟ้า (CA) ถ้าเป็นงานเดียวกันให้กดยกเลิก แล้วนำรายนี้ออกจากใบสั่งงาน'}</p>
@@ -1494,12 +1623,12 @@ function dupDialog(dups, payload, doSave) {
     ${open.length ? `<div class="text-xs text-zinc-600 mt-3">"ให้ทีมปัจจุบันดำเนินการ": เปิดใบสั่งงานนี้ตามที่กรอก แล้วระบบนำหมายเลขของผู้ใช้ไฟรายนี้ออกจากใบเดิม ถ้าใบเดิมไม่เหลืองานจะปิดใบเดิม และบันทึกว่าผู้ควบคุมงานคนใดรับใบสั่งไปดำเนินการแล้ว</div>` : ''}
     <div class="flex flex-wrap gap-2 justify-end mt-3"><button class="btn btn-o" data-no>ยกเลิก</button>
       <button class="btn btn-p" data-take>${open.length ? '👷 ให้ทีมปัจจุบันดำเนินการ' : 'เปิดใบสั่งงานใหม่ต่อ'}</button></div>`, { wide: true, sticky: true });
-  el.querySelector('[data-no]').onclick = () => el.remove();
+  el.querySelector('[data-no]').onclick = el.querySelector('[data-x]').onclick = () => { el.remove(); if (cb.cancel) cb.cancel(); };
   el.querySelector('[data-take]').onclick = () => { el.remove(); doSave(open.length ? { take_over: open.map(d => d.wo_no) } : {}); };
   el.querySelectorAll('[data-merge]').forEach(b => b.onclick = () => {
     const wo = b.dataset.merge;
     call('mergeDup', { wo_no: wo, title: payload.title, pea_list: payload.multi ? payload.pea_list : (payload.pea_list || payload.cust_pea), items_cust: payload.items_cust || [] }).then(r => {
-      el.remove(); invalidate(); refreshCounts();
+      el.remove(); if (cb.merged) cb.merged(); invalidate(); refreshCounts();
       toast(`เพิ่มงานเข้าใบสั่งงาน ${r.wo_no} แล้ว${r.added ? ' (+' + r.added + ' หมายเลข)' : ''} ไม่ได้เปิดใบใหม่`);
       go('mine');
     }, err);
@@ -1529,7 +1658,7 @@ function orderRows(list, emptyMsg) {
       <td class="whitespace-nowrap text-xs">${provDate(o) ? '-' : thDT(o.due_date || o.due_req)}${lateTxt(o) ? `<div class="text-red-700 font-semibold">ล่าช้า ${lateTxt(o)}</div>` : ''}</td>
       <td class="text-xs">${waitAsg(o) ? '<span class="pill bg-amber-100 text-amber-900">รอมอบหมาย</span>' : esc(o.supervisor_name)}</td><td class="text-xs">${o.approver_name ? esc(o.approver_name) : '<span class="text-zinc-400">รอผู้อนุมัติรับงาน</span>'}</td>
       <td class="text-center">${o.pieces}</td>
-      <td>${stPill(o.status, o.merged_to ? 'รวมเข้าใบเดิมแล้ว' : '')} ${prPill(o.priority)}${o.re ? `<div class="text-xs mt-1 ${o.re.back ? 'text-red-700' : 'text-amber-800'}">${o.re.back ? 'ใบสั่งย่อยถูกตีกลับ ' + o.re.back + ' รายการ' : 'ใบสั่งย่อยแก้ไขแล้ว รออนุมัติ ' + o.re.wait + ' รายการ'}</div>` : ''}${canCancelRow(o) ? `<div><button class="btn btn-o btn-s text-red-700 mt-1" onclick="event.stopPropagation(); cancelOrder('${esc(o.wo_no)}')">✕ ยกเลิกใบสั่งงาน</button></div>` : ''}</td></tr>`).join('')}
+      <td>${stPill(o.status, o.merged_to ? 'รวมเข้าใบเดิมแล้ว' : '')} ${prPill(o.priority)}${o.re ? `<div class="text-xs mt-1 ${o.re.back ? 'text-red-700' : 'text-amber-800'}">${o.re.back ? 'ใบสั่งย่อยถูกตีกลับ ' + o.re.back + ' รายการ' : 'ใบสั่งย่อยแก้ไขแล้ว รออนุมัติ ' + o.re.wait + ' รายการ'}</div>` : ''}${o.prog ? `<div class="text-xs mt-1 text-sky-800" data-prog>บันทึกผลแล้ว ${o.prog.done}/${o.prog.all} ยังไม่ส่งปิดงาน</div>` : ''}${canCancelRow(o) ? `<div><button class="btn btn-o btn-s text-red-700 mt-1" onclick="event.stopPropagation(); cancelOrder('${esc(o.wo_no)}')">✕ ยกเลิกใบสั่งงาน</button></div>` : ''}</td></tr>`).join('')}
     </tbody></table></div>`;
 }
 function canCancelRow(o) {
@@ -1570,24 +1699,52 @@ let csKey = '';
 function custBox(view) {
   const q = $('#cQ'), box = $('#cL'); let tm = null;
   const here = () => S.view === view && $('#cQ') === q, slot = 'custSearch:' + view;
+  let shown = '';
+  const paint = (r, wait) => { const s = JSON.stringify([r, wait]); if (s === shown) return; shown = s; custDraw(box, r, view, wait); };
   const run = () => {
     const v = CS[view].trim().replace(/\s+/g, ' '), on = v.replace(/ /g, '').length >= 2;
     $('#lBox').classList.toggle('hidden', on); $('#fBox').classList.toggle('hidden', on); box.classList.toggle('hidden', !on);
-    delete LIVE[slot];
-    if (!on) { box.innerHTML = ''; return; }
-    const p = { view: view, q: v }, key = 'custSearch' + JSON.stringify(p);
-    if (csKey && csKey !== key) delete CACHE[csKey];   // จำผลค้นหาล่าสุดไว้ชุดเดียว
+    clearTimeout(tm); delete LIVE[slot]; delete LIVE['custIndex:'];
+    if (csKey) delete CACHE[csKey];
+    if (!on) { box.innerHTML = shown = csKey = ''; return; }
+    const p = { view: view, q: v }, key = 'custSearch' + JSON.stringify(p), now = () => here() && csKey === key;
     csKey = key;
-    if (!CACHE[key]) box.innerHTML = '<div class="text-zinc-400 text-sm">กำลังค้นหา…</div>';
-    cachedCall('custSearch', p, r => { if (here() && csKey === key) custDraw(box, r, view); })
-      .catch(e => { if (here() && csKey === key && CS[view].trim()) box.innerHTML = `<div class="text-red-700 text-sm">ค้นหาไม่สำเร็จ: ${esc(e.message || e)}</div>`; });
+    const local = wait => { const d = idxPeek('custIndex'); if (!d || d.big) return false; delete LIVE[slot]; paint(custLocal(d, v, view), wait); return true; };
+    const keep = () => { LIVE['custIndex:'] = { key: 'custIndex{}', action: 'custIndex', payload: {}, render: () => { if (now()) local(false); }, view: S.view }; };   // มีข้อมูลใหม่: วาดผลใหม่ให้เอง
+    if (local(!idxFresh('custIndex'))) {
+      keep();
+      if (!idxFresh('custIndex')) idxLoad('custIndex').then(() => { if (now()) local(false); }, () => { if (now()) local(false); });
+      return;
+    }
+    /* ยังไม่มีดัชนีในเครื่อง (เพิ่งเปิดครั้งแรก หรือข้อมูลใหญ่เกิน): ค้นที่ server และใช้ผลที่มาถึงก่อน */
+    box.innerHTML = '<div class="text-zinc-400 text-sm">กำลังค้นหา…</div>'; shown = '';
+    let done = false; if (!idxPeek('custIndex')) idxLoad('custIndex').then(() => { if (now() && local(false)) { done = true; keep(); } }, () => {});
+    tm = setTimeout(() => { if (now() && !done) cachedCall('custSearch', p, r => { if (now() && !done) paint(r, false); })
+      .catch(e => { if (now() && !done) { shown = ''; box.innerHTML = `<div class="text-red-700 text-sm">ค้นหาไม่สำเร็จ: ${esc(e.message || e)}</div>`; } }); }, 300);
   };
-  q.oninput = () => { CS[view] = q.value; clearTimeout(tm); tm = setTimeout(() => { if (here()) run(); }, q.value.trim() ? 350 : 0); };
-  if (CS[view].trim()) run();
+  q.oninput = () => { CS[view] = q.value; if (here()) run(); };
+  q.onfocus = () => { idxLoad('custIndex').catch(() => {}); };   // เตรียมข้อมูลล่าสุดไว้ก่อนพิมพ์
+  if (CS[view].trim()) run(); else idxLoad('custIndex').catch(() => {});
 }
-function custDraw(box, r, view) {
+/** ดัชนีจาก custIndex_ → กลุ่มผู้ใช้ไฟรูปแบบเดียวกับ custSearch_ (แปลงครั้งเดียวต่อชุดข้อมูล) */
+const IXM = new WeakMap();
+const digits = x => String(x).toLowerCase().replace(/[\s-]/g, '');
+function custIx(d) {
+  if (!IXM.has(d)) IXM.set(d, d.g.map(([ca, name, addr, open, rows]) => { const L = rows.map(a => { const o = d.o[a[0]], z = k => a[k] || '';
+      return { wo_no: a[0], key: z(1), pea: z(2), new_pea: z(3), status: o[0], title: o[1], cat: o[2], start_at: o[3], closed_at: o[4], supervisor: o[5], mine: !!o[6], result: z(4), inspect: z(5), cause: z(6), done_at: z(7), detail: z(8), re: z(9), re_note: z(10), edit: z(11), fwd: a[12] ? { wo_no: a[12], supervisor: z(13) } : null }; });
+    return { g: { ca, name, addr, open, rows: L }, mine: L.some(r => r.mine), name: String(name).toLowerCase(), nums: [...new Set([ca].concat(...L.map(r => [r.pea, r.new_pea])).filter(x => x && !/^CA-/i.test(x)).map(digits))] }; }));
+  return IXM.get(d);
+}
+/** หลักเดียวกับ custHit_ : ทุกคำต้องพบใน CA, PEA หรือชื่อ ; เลข 0 นำหน้าและขีดไม่มีผล */
+function custLocal(d, v, view) {
+  const W = v.toLowerCase().split(/\s+/).filter(Boolean).map(w => { const n = w.replace(/-/g, ''); return { t: w, n: n, z: /^0+\d+$/.test(n) ? n.replace(/^0+/, '') : '' }; });
+  let hit = custIx(d).filter(x => W.every(w => x.name.includes(w.t) || (!!w.n && x.nums.some(m => m.includes(w.n) || (!!w.z && m.replace(/^0+/, '').startsWith(w.z)))))), other = 0;
+  if (view !== 'all') { const m = hit.filter(x => x.mine); other = hit.length - m.length; hit = m; }
+  return { total: hit.length, other: other, groups: hit.slice(0, 50).map(x => x.g) };
+}
+function custDraw(box, r, view, wait) {
   const n = x => x.toLocaleString('th-TH'), more = view === 'mine' && r.other ? `<div class="bg-[#f3edf8] text-[#3f2a56] rounded-lg p-2 text-sm mb-2 flex flex-wrap items-center gap-2"><span class="flex-1">พบอีก ${n(r.other)} รายในใบสั่งงานของทีมอื่น</span><button type="button" class="btn btn-o btn-s" data-csall>ค้นในใบงานทั้งหมด</button></div>` : '';
-  box.innerHTML = `<div class="text-xs text-zinc-500 mb-2">พบผู้ใช้ไฟ ${n(r.total)} ราย ค้นจากทุกสถานะและทุกเดือน${r.total > r.groups.length ? ' แสดง ' + r.groups.length + ' รายแรก พิมพ์เพิ่มเพื่อให้แคบลง' : ''}</div>${more}
+  box.innerHTML = `<div class="text-xs text-zinc-500 mb-2">พบผู้ใช้ไฟ ${n(r.total)} ราย ค้นจากทุกสถานะและทุกเดือน${r.total > r.groups.length ? ' แสดง ' + r.groups.length + ' รายแรก พิมพ์เพิ่มเพื่อให้แคบลง' : ''}${wait ? ' · กำลังตรวจข้อมูลล่าสุด…' : ''}</div>${more}
     <div class="grid gap-2">${r.groups.map(g => custCard(g, view)).join('') || `<div class="text-zinc-400 text-sm p-4 text-center">ไม่พบผู้ใช้ไฟรายนี้ใน${view === 'mine' ? 'ใบงานของฉัน' : 'ใบสั่งงานใดเลย'} ลองพิมพ์ให้สั้นลง</div>`}</div>`;
   const a = box.querySelector('[data-csall]'); if (a) a.onclick = () => { CS.all = CS.mine; go('all'); };
   box.querySelectorAll('[data-cw]').forEach(b => b.onclick = () => openOrder(b.dataset.cw, b.dataset.cp, b.dataset.cm));
@@ -1718,6 +1875,8 @@ const INS_CLS = { NORMAL: 'btn-g', DAMAGED: 'btn-y', VIOLATION: 'btn-r' };
 const itemCls = (i, open) => open ? 'bg-white border-zinc-300' : i.result ? 'bg-green-50 border-green-200' : 'bg-zinc-100 border-zinc-200';
 const itemEdLabel = (i, open) => open ? '▲ ซ่อน' : i.result ? '✏️ แก้ไขผล / บันทึก WeSafe' : '📝 บันทึกผล';
 const fwdLine = i => i.fwd ? `<span class="pill bg-amber-100 text-amber-900">⏳ รออนุมัติส่งต่อให้ ${esc(i.fwd.supervisor_name)}</span> <a href="#" class="underline text-sky-700 text-xs font-mono" data-fwdopen="${esc(i.fwd.wo_no)}">${esc(i.fwd.wo_no)}</a>` : '';
+/** สาเหตุการชำรุด "อื่นๆ" เก็บเป็น "อื่นๆ (ข้อความ)" (2026-12-26.2) → ข้อความที่ระบุ หรือ null ถ้าไม่ใช่อื่นๆ */
+const causeOth = c => { const m = String(c || '').match(/^อื่นๆ \(([\s\S]*)\)$/); return m ? m[1] : null; };
 function itemEdit(i, o, open) {
   if (i.fwd) return `<div class="border-2 rounded-xl p-2 bg-amber-50 border-amber-200 text-sm" data-fwditem="${esc(i.pea_no)}"><div class="flex flex-wrap items-center gap-x-3 gap-y-1 px-1"><span>PEA <b class="font-mono">${peaTxt(i.pea_no)}</b></span><span>${esc(i.cust_name || '')}</span>${fwdLine(i)}
     <div class="basis-full text-xs text-zinc-600">บันทึกผลไม่ได้ระหว่างรออนุมัติ ถ้าจะทำเอง ให้เปิดใบส่งต่อแล้วกดยกเลิก</div></div></div>`;
@@ -1746,7 +1905,8 @@ function itemEdit(i, o, open) {
         <div class="text-xs font-semibold mb-1 mt-2">ผลการตรวจสอบมิเตอร์ <span class="text-red-600">*</span></div>
         <div class="flex flex-wrap gap-1">${Object.keys(b.inspect).map(k => `<button class="btn btn-s ${i.inspect === k ? INS_CLS[k] : 'btn-o'}" data-ins="${k}">${esc(b.inspect[k])}</button>`).join('')}</div>
         <label class="block mt-2 ${i.inspect === 'DAMAGED' ? '' : 'hidden'}" data-causebox><span class="text-xs font-semibold">สาเหตุการชำรุด <span class="text-red-600">*</span> <span class="font-normal text-zinc-500">(เลือกหลังตรวจวัดค่าแล้ว)</span></span>
-          <select class="inp mt-1" data-cause><option value="">— เลือกสาเหตุการชำรุด * —</option>${b.damageCauses.map(c => `<option ${i.cause === c ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select></label>${swF ? readBox(i) : ''}</div>` : ''}
+          <select class="inp mt-1" data-cause><option value="">— เลือกสาเหตุการชำรุด * —</option>${b.damageCauses.map(c => `<option ${i.cause === c || (c === 'อื่นๆ' && causeOth(i.cause) !== null) ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select>
+          <input class="inp mt-1 ${causeOth(i.cause) === null ? 'hidden' : ''}" data-causeoth maxlength="200" aria-label="ระบุสาเหตุการชำรุดอื่นๆ" placeholder="ระบุสาเหตุการชำรุด *" value="${esc(causeOth(i.cause) || '')}"></label>${swF ? readBox(i) : ''}</div>` : ''}
       <div class="flex flex-wrap items-center gap-2">
         <input class="inp flex-1 min-w-[8rem] !py-1" placeholder="หมายเหตุ" data-note value="${esc(i.result_note)}">
         ${sw ? '' : `<label class="btn btn-o btn-s cursor-pointer" data-iphl>📷 ${insp ? 'ถ่ายรูปมิเตอร์' : 'รูปประกอบ'}<input type="file" accept="${IMG_ACCEPT}" capture="environment" class="hidden" data-iph></label>`}</div>
@@ -1879,6 +2039,7 @@ function measBox(i, o) {
   const inpT = (key, label, val) => `<label class="block text-[11px] text-zinc-600">${label}<input class="inp !py-1" data-m="${key}" value="${v(val)}"></label>`;
   const sel = (key, label, opts, val) => `<label class="block text-[11px] text-zinc-600">${label}<select class="inp !py-1" data-m="${key}">${opts.map(([k, t]) => `<option value="${k}" ${k === (val || '') ? 'selected' : ''}>${t}</option>`).join('')}</select></label>`;
   return `<div class="mt-2 bg-amber-50/60 border border-amber-200 rounded-lg p-2 space-y-2" data-meas>
+    <div class="hidden text-[11px] bg-sky-50 text-sky-900 border border-sky-200 rounded-lg px-2 py-1.5" data-mfill></div>
     <div class="text-xs font-semibold">การตรวจสอบมิเตอร์${isSwapForm(o, i) ? 'ที่ติดตั้ง' : ''} <span class="font-normal text-zinc-500">(บังคับเฉพาะประเภท ผลิตภัณฑ์ และขนาดมิเตอร์ ค่าอื่นกรอกเท่าที่มี ค่าที่ไม่กรอกจะเว้นว่างในแบบฟอร์ม)</span></div>
     <div><div class="text-[11px] text-zinc-600 mb-1">ประเภทมิเตอร์ <span class="text-red-600">*</span></div><input type="hidden" data-m="mtype" value="${v(mt)}">
       <div class="flex flex-wrap gap-1" data-mtsel>${Object.keys(S.boot.meterTypes).map(k => `<button type="button" class="btn btn-s ${mt === k ? 'btn-p' : 'btn-o'}" data-mtv="${k}">${esc(S.boot.meterTypes[k])}</button>`).join('')}</div></div>
@@ -1987,8 +2148,8 @@ function bindItemFind(el, o, pea) {
 /** pea = เลื่อนไปที่ใบสั่งย่อยนี้และตีกรอบให้เห็น (เปิดจากผลค้นหาผู้ใช้ไฟ)
     mode: 'edit' = เปิดช่องแก้ไขผลของใบสั่งย่อยนี้เลย (ใบที่ส่งงาน/ปิดแล้วแก้ได้เฉพาะใบสั่งย่อยนี้) · 'see' = ดูทั้งใบ มีปุ่มแก้ไขใบสั่งย่อยนี้ · 're' = ไปที่กรอบรออนุมัติใหม่ */
 function openOrder(wo, pea, mode) {
-  call('getOrder', { wo_no: wo }).then(o => {
-    S.curOrder = o;
+  (SQ.mine().some(j => j.kind === 'order' && j.wo === wo && j.st !== 'fail') ? SQ.flush(wo) : Promise.resolve()).then(() => call('getOrder', { wo_no: wo }, { now: true })).then(o => {
+    S.curOrder = o; sqOverlay(o);
     const b = S.boot, kinds = b.photoKinds, fixIt = pea && o.can.fixItem ? o.items.find(i => i.pea_no === pea && !i.fwd) : null, fix = mode === 'edit' && !!fixIt;
     const row = (k, v) => `<div class="flex gap-2 text-sm py-0.5"><div class="w-32 shrink-0 text-zinc-500">${k}</div><div class="flex-1">${v}</div></div>`;
     const photosByKind = k => o.photos.filter(p => p.kind === k && !p.pea_no);
@@ -2079,13 +2240,13 @@ function openOrder(wo, pea, mode) {
         <p class="text-xs text-zinc-500 mb-2">${noMain ? 'งานตรวจสอบมิเตอร์: บันทึกผลการตรวจสอบและรูปมิเตอร์ (ของแต่ละหมายเลข หรือของใบสั่งงานถ้าไม่มีใบสั่งย่อย) ไม่ต้องแนบรูปหน้างาน' : swapO ? 'งานติดตั้ง/สับเปลี่ยน: ถ่ายรูปและบันทึกผลที่ใบสั่งย่อยของแต่ละเครื่อง ไม่ต้องแนบรูปที่ใบสั่งหลักอีก' : 'แนบรูปให้ครบทั้ง 3 หัวข้อ (หัวข้อละ 1-3 รูป) และรูปอื่นๆ ได้ไม่เกิน 1 รูป'} · WeSafe เป็นทางเลือก · รูปจะถูกประทับวันเวลา พิกัด Lat/Long และชื่อผู้ถ่ายอัตโนมัติ (อนุญาตให้เบราว์เซอร์เข้าถึงตำแหน่ง)</p>
         <div class="text-xs mb-2" id="locNote"></div>
         <div class="mb-3"><div class="flex items-center justify-between"><div class="font-semibold text-sm">ใบสั่งย่อย: บันทึกผลทีละรายการ <span id="iCnt"></span></div>${o.can.forward ? '<button type="button" class="btn btn-p btn-s" id="bFwd">📤 ส่งต่องานให้ช่างอื่น</button>' : ''}</div>${o.can.forwardLate ? '<div class="text-[11px] text-zinc-500" id="fwdLate">📤 ส่งต่องานให้ช่างอื่นได้เฉพาะก่อนวันปฏิบัติงาน ใบนี้ถึงวันปฏิบัติงานแล้ว</div>' : ''}
+          ${itemFindBox(o)}
           <div class="bg-zinc-50 rounded-lg p-2 my-2"><label class="lb">เพิ่มใบสั่งย่อย (หมายเลข PEA มิเตอร์/หม้อแปลงที่ปฏิบัติงาน วางได้หลายหมายเลข)</label>
             <div class="flex flex-wrap gap-2">${!o.item_type || o.item_type === 'NONE' ? `<select id="rPeaType" class="inp !w-auto">${Object.keys(b.itemTypes).filter(k => k !== 'NONE').map(k => `<option value="${k}">${esc(b.itemTypes[k])}</option>`).join('')}</select>` : ''}
             <textarea id="rPea" class="inp font-mono flex-1 min-w-[10rem]" rows="2" placeholder="เช่น 1234567"></textarea><button class="btn btn-o" id="rPeaAdd">+ เพิ่ม</button></div>
             <div class="text-[11px] text-zinc-500 mt-1">หมายเลขที่เพิ่มจะบันทึกผลแบบเดียวกับใบสั่งย่อยที่เปิดไว้ตั้งแต่ต้น</div></div>
         ${o.items.length ? `<div>
-          <p class="text-[11px] text-zinc-500">กด "📝 บันทึกผล" ที่แต่ละหมายเลข กรอกผล แล้วกดบันทึก · <b>ต้องบันทึกอย่างน้อย 1 หมายเลขก่อนส่งปิดงาน</b> · ถ้าบันทึกแล้วบางส่วน กดส่งปิดงานได้ หมายเลขที่ยังไม่บันทึกจะย้ายไปใบสั่งงานใหม่อัตโนมัติ · หมายเลขที่บันทึกแล้ว กด "แก้ไขผล / บันทึก WeSafe" เพื่อแก้ไขหรือเพิ่มรูป WeSafe ได้</p>
-          ${itemFindBox(o)}
+          <p class="text-[11px] text-zinc-500">กด "📝 บันทึกผล" ที่แต่ละหมายเลข กรอกผล แล้วกดบันทึก · <b>ต้องบันทึกอย่างน้อย 1 หมายเลขก่อนส่งปิดงาน</b> · บันทึกแล้วเลือกได้ว่าจะทำรายการอื่นต่อหรือส่งปิดเลย <b>ใบงานคงค้างจะเปิดเมื่อกดส่งปิดงานเท่านั้น</b> โดยรวมหมายเลขที่ยังไม่บันทึกทั้งหมดไว้ในใบเดียว · หมายเลขที่บันทึกแล้ว กด "แก้ไขผล / บันทึก WeSafe" เพื่อแก้ไขหรือเพิ่มรูป WeSafe ได้</p>
           ${o.can.seq ? seqBar('ใบสั่งย่อย') : ''}
           <div class="space-y-2 mt-2" id="iList">${o.items.map(i => itemEdit(i, o)).join('')}</div></div>` : ''}</div>
         ${ordIns ? `<div class="mb-3"><div class="font-semibold text-sm mb-1">ผลการตรวจสอบมิเตอร์ของใบสั่งงานนี้ <span class="text-red-600">*</span></div><div id="oIns" class="one-save">${itemEdit(o.orderIns, o, true)}</div>
@@ -2236,6 +2397,30 @@ function openOrder(wo, pea, mode) {
       });
       const iCnt = () => { mapRedraw(); if (o.can.seq) seqPaint(el.querySelector('#iList').parentElement, pk); const c = el.querySelector('#iCnt'); if (!c || !o.items.length) return; const n = o.items.filter(i => i.result).length;
         c.innerHTML = `<span class="pill ${n === o.items.length ? 'bg-green-100 text-green-800' : 'bg-amber-100 text-amber-800'}">${n}/${o.items.length}</span>`; };
+      /* บันทึกใบสั่งย่อยแล้วเลือกได้: ทำใบสั่งย่อยอื่นต่อ หรือส่งปิดเลย (2026-12-26.2) ใบงานคงค้างเปิดครั้งเดียวตอนส่งปิดงาน */
+      const boxOf = pea => el.querySelector(`[data-item="${CSS.escape(pea)}"]`);
+      const goNext = pea => {   // รายการถัดไปที่ยังไม่บันทึก ตามลำดับบนหน้าจอ วนกลับไปต้นรายการ
+        const L = [...el.querySelectorAll('#iList > [data-item]')], at = L.findIndex(x => x.dataset.item === pea);
+        const nx = L.slice(at + 1).concat(L.slice(0, at + 1)).find(x => { const i = o.items.find(i => i.pea_no === x.dataset.item); return i && !i.result; }); if (!nx) return;
+        const iq = el.querySelector('#iQ'); if (iq && iq.value) { iq.value = ''; iq.oninput(); }
+        el.querySelectorAll('[data-item]').forEach(x => { x.style.outline = ''; });
+        if (nx.querySelector('[data-ibody]').classList.contains('hidden')) nx.querySelector('[data-iedit]').click();
+        nx.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      };
+      const nextStep = pea => {
+        el.querySelectorAll('[data-next]').forEach(x => x.remove());
+        const bx = boxOf(pea); if (!bx) return;
+        const left = o.items.filter(i => !i.result && !i.fwd).length, d = document.createElement('div');
+        d.dataset.next = pea; d.className = 'mt-2 border-2 border-[#5b2c83] bg-white rounded-lg p-3 text-sm';
+        d.innerHTML = left ? `<div class="font-semibold">บันทึกผลแล้ว ใบนี้ยังเหลืออีก ${left} รายการ</div>
+          <div class="text-xs text-zinc-600 mt-0.5 mb-2">ทำต่อแล้วค่อยส่งปิดทีเดียวได้ ปิดหน้าต่างนี้ไปก่อนผลที่บันทึกไว้ก็ไม่หาย ถ้าส่งปิดเลย รายการที่เหลือจะย้ายไปใบงานคงค้าง 1 ใบ</div>
+          <div class="flex flex-wrap gap-2"><button type="button" class="btn btn-p" data-more>ทำรายการถัดไป</button><button type="button" class="btn btn-o" data-send>ส่งปิดเลย</button></div>`
+          : `<div class="font-semibold mb-2">บันทึกผลครบทุกรายการแล้ว</div><button type="button" class="btn btn-g" data-send>ส่งให้ผู้อนุมัติตรวจ</button>`;
+        bx.appendChild(d);
+        if (left) d.querySelector('[data-more]').onclick = () => { d.remove(); goNext(pea); };
+        d.querySelector('[data-send]').onclick = () => el.querySelector('#rGo').click();
+        d.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      };
       const bindItem = box => {
         const ord = !box.dataset.item, it = ord ? o.orderIns : o.items.find(i => i.pea_no === box.dataset.item);
         let res = it.result || '', pic = null, ins = it.inspect || '';
@@ -2287,6 +2472,7 @@ function openOrder(wo, pea, mode) {
           mb.querySelector('[data-stopw]').classList.toggle('hidden', pkw !== 0);
           const e = c.err, ee = mb.querySelector('[data-err]');
           ee.textContent = e == null ? '-' : (e > 0 ? '+' : '') + e.toFixed(2) + ' %'; ee.className = 'font-mono ' + (e == null ? '' : Math.abs(e) > 2.5 ? 'text-red-700' : 'text-green-700'); };
+        let setElec = () => {};
         if (mb) {
           mb.addEventListener('input', e => { if (e.target.closest('[data-m]')) upKw(); });
           // เลือกประเภทมิเตอร์: จำนวนเฟสของ V/I/PF เปลี่ยนตาม (คงค่าที่กรอกไว้)
@@ -2297,7 +2483,7 @@ function openOrder(wo, pea, mode) {
             setElec();
           });
           let t0 = null, tm = null;
-          const setElec = () => {   // 5(100)/5(6) = ปิดการจับรอบ เปิดช่อง Code 093/097 ; ค่าที่จับรอบไว้คงอยู่ในช่อง เผื่อเลือกขนาดผิดแล้วเปลี่ยนกลับ
+          setElec = () => {   // 5(100)/5(6) = ปิดการจับรอบ เปิดช่อง Code 093/097 ; ค่าที่จับรอบไว้คงอยู่ในช่อง เผื่อเลือกขนาดผิดแล้วเปลี่ยนกลับ
             const m = readMeas(), on = isElec(m.amp), stop = m.stop && !on, off = on || stop, pb = mb.querySelector('[data-pulse]'), sb = mb.querySelector('[data-stop]');
             if (off && t0 != null) mb.querySelector('[data-swr]').onclick();
             pb.disabled = off; pb.classList.toggle('opacity-40', off); mb.querySelector('[data-nopulse]').classList.toggle('hidden', !on);
@@ -2321,6 +2507,18 @@ function openOrder(wo, pea, mode) {
           secEl.addEventListener('input', () => { if (t0 == null) swt.textContent = secEl.value ? (+secEl.value || 0).toFixed(1) : '0.0'; });
           upKw();
         }
+        /* เติมข้อมูลมิเตอร์ที่มีในฐานข้อมูล (2026-12-26.3): เฉพาะช่องที่ยังว่างของรายการที่ยังไม่เคยบันทึกค่า แก้ไขได้ และไม่นับเป็นการแก้ไขของผู้ใช้ */
+        if (mb && !measOf(it) && !isSwapForm(o, it)) box._fill = d => {
+          const cur = readMeas(), got = [], put = (k, label) => { const x = mb.querySelector(`[data-m="${k}"]`); if (!x || x.value.trim() || x === document.activeElement || d[k] == null || d[k] === '') return; x.value = d[k]; got.push(label); };
+          if (!cur.mtype && S.boot.meterTypes[d.mtype]) { const was = dirty; mb.querySelector(`[data-mtv="${d.mtype}"]`).click(); dirty = was; got.push('ประเภท'); }
+          [['brand', 'ผลิตภัณฑ์'], ['amp', 'ขนาด']].forEach(([k, label]) => {
+            const w = mb.querySelector(`[data-cb="${k}"]`), q = w.querySelector('[data-cbq]'); if (cur[k] || !d[k] || q.value || q === document.activeElement) return;
+            const n = document.createElement('div'); n.innerHTML = comboBox(k, k === 'brand' ? 'ผลิตภัณฑ์ของมิเตอร์' : 'ขนาดของมิเตอร์ (กระแส แอมป์)', d[k]); w.replaceWith(n.firstElementChild);
+            bindCombo(mb.querySelector(`[data-cb="${k}"]`), setElec); got.push(label); });
+          put('k', 'ค่าคงที่การหมุน'); put('model', 'แบบ'); put('volt', 'แรงดัน'); setElec();
+          const nb = mb.querySelector('[data-mfill]');
+          if (got.length) { nb.innerHTML = `<b>เติมให้แล้ว: ${got.join(' ')}</b> (จาก${d.src.map(esc).join(' และ')}) กรุณาตรวจกับมิเตอร์จริง แก้ไขได้`; nb.classList.remove('hidden'); }
+        };
         box.querySelectorAll('[data-res]').forEach(bn => bn.onclick = () => { res = bn.dataset.res; paint(); });
         if (ib) ib.querySelectorAll('[data-ins]').forEach(bn => bn.onclick = () => { ins = bn.dataset.ins; paint(); });
         paint();
@@ -2336,22 +2534,24 @@ function openOrder(wo, pea, mode) {
         /* มีการแก้ไขในกรอบนี้ที่ยังไม่ได้กดบันทึก: ตอนกดบันทึกปิดงานจะบันทึกให้อัตโนมัติก่อน */
         let dirty = false;
         const body = box.querySelector('[data-ibody]');
-        if (body) { body.addEventListener('input', e => { if (e.target.closest('[data-note],[data-m],[data-cause],[data-iph],[data-npea],[data-rdg]')) dirty = true; }); body.addEventListener('change', e => { if (e.target.closest('[data-rdg]')) dirty = true; }); body.addEventListener('click', e => { if (e.target.closest('[data-res],[data-ins]')) dirty = true; }); }
+        if (body) { body.addEventListener('input', e => { if (e.target.closest('[data-note],[data-m],[data-cause],[data-causeoth],[data-iph],[data-npea],[data-rdg]')) dirty = true; }); body.addEventListener('change', e => { if (e.target.closest('[data-rdg]')) dirty = true; }); body.addEventListener('click', e => { if (e.target.closest('[data-res],[data-ins]')) dirty = true; }); }
+        if (ib) { const cs = ib.querySelector('[data-cause]'), co = ib.querySelector('[data-causeoth]'); cs.addEventListener('change', () => { const on = cs.value === 'อื่นๆ'; co.classList.toggle('hidden', !on); if (on) co.focus(); }); }
         box._dirty = () => !!res && (dirty || res !== (it.result || ''));
         const label = ord ? 'ผลการตรวจสอบมิเตอร์ของใบสั่งงาน' : 'PEA ' + it.pea_no;
         const doSave = () => {
-          const note = noteEl.value.trim(), cause = ib ? ib.querySelector('[data-cause]').value : '';
+          const note = noteEl.value.trim(), cause = ib ? ib.querySelector('[data-cause]').value : '', causeO = ib ? ib.querySelector('[data-causeoth]').value.trim() : '';
           const bad = m => Promise.reject(new Error(m));
           if (!res) return bad('กรุณาเลือก ปฏิบัติงานแล้วเสร็จ หรือ ทำไม่ได้ (' + label + ')');
           if (res === 'FAIL' && !note) return bad('กรุณาระบุสาเหตุที่ทำไม่ได้ (' + label + ')');
           if (insp && res === 'DONE') {
             if (!ins) return bad('กรุณาเลือกผลการตรวจสอบมิเตอร์ (' + label + ')');
             if (ins === 'DAMAGED' && !cause) return bad('กรุณาเลือกสาเหตุการชำรุด (' + label + ')');
+            if (ins === 'DAMAGED' && cause === 'อื่นๆ' && !causeO) { ib.querySelector('[data-causeoth]').focus(); return bad('กรุณาระบุสาเหตุการชำรุดอื่นๆ (' + label + ')'); }
             if (ins === 'VIOLATION' && !note) return bad('กรุณาระบุรายละเอียดการละเมิดการใช้ไฟฟ้า (' + label + ')');
             if (sw && !picOk()) return bad('ยังขาดรูป: ' + swMiss(o, it).join(', ') + ' (' + label + ')');
             if (!picOk()) return bad('กรุณาถ่ายรูปมิเตอร์ 1 รูป (' + label + ')');
             const mm = readMeas();
-            if (mm && (sw || cause !== 'มิเตอร์หาย')) {
+            if (mm && (sw || !['มิเตอร์หาย', 'มิเตอร์ถูกสับเปลี่ยนแล้ว ก่อนตรวจสอบ'].includes(cause))) {
               const miss = [!mm.mtype ? 'ประเภทมิเตอร์' : '', !mm.brand ? 'ผลิตภัณฑ์ของมิเตอร์' : '', !mm.amp ? 'ขนาดของมิเตอร์' : ''].filter(Boolean);
               if (miss.length) return bad('กรุณากรอก' + miss.join(' และ ') + ' (' + label + ')');
               if (mm.mtype === '3P4W') {
@@ -2361,22 +2561,28 @@ function openOrder(wo, pea, mode) {
               }
             }
           }
-          return call('recordItem', { wo_no: wo, pea_no: it.pea_no, order: ord, fix: fix, meas: res === 'DONE' ? readMeas() : null, readings: sw && res === 'DONE' ? readReadings() : null, new_pea: npea ? npea.value.trim() : '', result: res, note: note, inspect: insp && res === 'DONE' ? ins : '', cause: ins === 'DAMAGED' ? cause : '', dataUrl: pic ? pic.dataUrl : '', lat: pic ? pic.lat : null, lng: pic ? pic.lng : null })
-            .then(r => {
-              if (pic && r.file_id) photoPut(r.file_id, pic.dataUrl);
-              Object.assign(it, r); invalidate();
-              if (fix) { toast(r.re_st ? 'บันทึก PEA ' + it.pea_no + ' แล้ว รอผู้อนุมัติอนุมัติใหม่' : 'บันทึกผล PEA ' + it.pea_no + ' แล้ว' + invTxt(r)); el.remove(); refreshCounts(); return openOrder(wo, it.pea_no, r.re_st ? 're' : 'see'); }
-              const nb = document.createElement('div'); nb.innerHTML = itemEdit(it, o); const n = nb.firstElementChild;
-              box.replaceWith(n); bindItem(n); bindUp(n); showPhotos(n); iCnt();
-              n.querySelector('[data-imsg]').innerHTML = '<span class="text-green-700">บันทึกแล้ว</span>';
-              toast((ord ? 'บันทึกผลการตรวจสอบมิเตอร์แล้ว' : 'บันทึกผล PEA ' + it.pea_no + ' แล้ว') + (r.invReq && r.invReq.text ? ' · ' + r.invReq.text : ''), r.invReq && /ไม่สำเร็จ|แจ้ง/.test(r.invReq.text || '') ? 'warn' : undefined);
-              if (r.invReq && (r.invReq.created || r.invReq.cancelled)) refreshCounts();
-            });
+          const mv = res === 'DONE' ? readMeas() : null, rv = sw && res === 'DONE' ? readReadings() : null, dmg = ins === 'DAMAGED' && res === 'DONE';
+          const p = { wo_no: wo, pea_no: it.pea_no, order: ord, fix: fix, meas: mv, readings: rv, new_pea: npea ? npea.value.trim() : '', result: res, note: note, inspect: insp && res === 'DONE' ? ins : '', cause: ins === 'DAMAGED' ? cause : '', cause_other: ins === 'DAMAGED' && cause === 'อื่นๆ' ? causeO : '', dataUrl: pic ? pic.dataUrl : '', lat: pic ? pic.lat : null, lng: pic ? pic.lng : null };
+          if (fix) return call('recordItem', p).then(r => {   // แก้ไขใบที่ส่งงาน/ปิดแล้ว: รอผลจาก server เพราะต้องรู้ว่าต้องอนุมัติใหม่หรือไม่
+            if (pic && r.file_id) photoPut(r.file_id, pic.dataUrl);
+            Object.assign(it, r); invalidate();
+            toast(r.re_st ? 'บันทึก PEA ' + it.pea_no + ' แล้ว รอผู้อนุมัติอนุมัติใหม่' : 'บันทึกผล PEA ' + it.pea_no + ' แล้ว' + invTxt(r)); el.remove(); refreshCounts(); return openOrder(wo, it.pea_no, r.re_st ? 're' : 'see'); });
+          /* บันทึกเบื้องหลัง (2026-12-26.4): แสดงผลทันที แล้วส่งขึ้น server ตามลำดับ */
+          const id = rid(), local = { result: res, result_note: note, inspect: p.inspect, cause: dmg ? (cause === 'อื่นๆ' ? 'อื่นๆ (' + causeO + ')' : cause) : '', meas: mv && (mb || mv.mtype) ? JSON.stringify(mv) : '', done_at: nowStamp(), done_by: S.user.name };
+          if (sw) { local.readings = rv ? JSON.stringify(rv) : ''; local.new_pea = p.new_pea; }
+          p._rid = id; Object.assign(it, local); if (pic) { PHOTO['L' + id] = pic.dataUrl; it.file_id = 'L' + id; }
+          const nb = document.createElement('div'); nb.innerHTML = itemEdit(it, o); const n = nb.firstElementChild;
+          box.replaceWith(n); bindItem(n); bindUp(n); showPhotos(n); iCnt();
+          sqMark(SQ.add({ id: id, kind: 'item', key: wo + '|' + (ord ? '' : it.pea_no), wo: wo, action: 'recordItem', p: p, local: local, label: ord ? 'ผลตรวจสอบมิเตอร์ใบสั่งงาน ' + wo : 'ผล PEA ' + it.pea_no }));
+          return Promise.resolve();
         };
         box._save = doSave;
-        box.querySelector('[data-isave]').onclick = () => doSave().catch(err);
+        box.querySelector('[data-isave]').onclick = () => doSave().then(() => { if (!fix && !ord) nextStep(it.pea_no); }, err);
       };
-      el.querySelectorAll('[data-item]').forEach(bindItem); iCnt();
+      el.querySelectorAll('[data-item]').forEach(bindItem); iCnt(); SQ.items(wo).forEach(sqMark);
+      /* ข้อมูลมิเตอร์ที่มีในฐานข้อมูล: โหลดเบื้องหลังหลังเปิดใบ (ไม่หน่วงการเปิด) แล้วเติมเฉพาะช่องที่ยังว่าง */
+      const fills = [...el.querySelectorAll('[data-item]')].filter(x => x._fill);
+      if (fills.length) call('meterInfo', { wo_no: wo }, { silent: true, noVer: true }).then(m => { fills.forEach(x => { const d = m[x.dataset.item || o.cust_pea]; if (d && x.isConnected) x._fill(d); }); }).catch(() => {});
       if (!fix) el.querySelector('#rPeaAdd').onclick = () => { sessionStorage.setItem('rDet_' + wo, el.querySelector('#rDet').value); call('addItems', { wo_no: wo, pea_list: el.querySelector('#rPea').value, item_type: el.querySelector('#rPeaType') ? el.querySelector('#rPeaType').value : '' }).then(r => { toast(`เพิ่ม ${r.added} หมายเลข${r.skipped ? ' (ซ้ำ ' + r.skipped + ')' : ''}`); reload(); }, err); };
       if (!fix) el.querySelector('#rGo').onclick = async () => {
         /* บันทึกกรอบผลที่กรอกไว้แต่ยังไม่ได้กดบันทึก (เช่น ผลการตรวจสอบมิเตอร์) ให้ก่อน แล้วจึงส่งปิดงาน */
@@ -2393,7 +2599,9 @@ function openOrder(wo, pea, mode) {
             throw new Error('ยังไม่ได้บันทึกผลใบสั่งย่อยเลย กรุณากรอกผลและกดบันทึกอย่างน้อย 1 หมายเลขก่อนส่งปิดงาน');
           }
           const carry = pend.length > 0;
-          if (carry && !(await ask('ส่งปิดงานโดยมีงานคงค้าง', `ยังไม่ได้บันทึกผล ${pend.length} หมายเลข: <span class="font-mono">${pend.slice(0, 10).map(i => peaTmp(i.pea_no) ? 'CA ' + esc(i.cust_ca || i.pea_no.slice(3)) : esc(i.pea_no)).join(', ')}${pend.length > 10 ? ' …' : ''}</span><br>ระบบจะปิดงานส่วนที่ทำแล้ว และเปิดใบสั่งงานใหม่ให้หมายเลขที่ยังไม่ได้ทำโดยอัตโนมัติ (ผู้ควบคุมงาน ผู้ปฏิบัติงาน และรถเดิม ผู้อนุมัติแก้ไขได้)`, 'ส่งปิดงานและเปิดใบงานคงค้าง', 'btn-g'))) return;
+          const go1 = !carry || await ask('ส่งปิดงานโดยมีงานคงค้าง', `ยังไม่ได้บันทึกผล ${pend.length} หมายเลข: <span class="font-mono">${pend.slice(0, 10).map(i => peaTmp(i.pea_no) ? 'CA ' + esc(i.cust_ca || i.pea_no.slice(3)) : esc(i.pea_no)).join(', ')}${pend.length > 10 ? ' …' : ''}</span><br><b>ส่งปิดเลย</b>: ส่งส่วนที่ทำแล้วให้ผู้อนุมัติตรวจ และเปิดใบสั่งงานใหม่ 1 ใบสำหรับหมายเลขที่เหลือทั้งหมด (ผู้ควบคุมงาน ผู้ปฏิบัติงาน และรถเดิม ผู้อนุมัติแก้ไขได้)<br><b>ทำรายการอื่นต่อ</b>: ยังไม่ส่งและยังไม่เปิดใบใหม่ ผลที่บันทึกไว้ไม่หาย`, 'ส่งปิดเลยและเปิดใบงานคงค้าง', 'btn-g', 'ทำรายการอื่นต่อ');
+          if (go1 === false) return goNext('');
+          if (!go1) return;
           const r = await call('submitResult', { wo_no: wo, result_detail: el.querySelector('#rDet').value, carry: carry });
           sessionStorage.removeItem('rDet_' + wo);
           after(r && r.carried_wo ? `บันทึกปิดงานแล้ว · งานคงค้าง ${r.carried} หมายเลข เปิดใบสั่งงานใหม่ ${r.carried_wo}` : 'บันทึกปิดงานแล้ว ส่งให้ผู้อนุมัติตรวจสอบ');
@@ -2743,6 +2951,7 @@ function readFormHtml(o, i, w, cust) {
 }
 /* แสดงแบบฟอร์มก่อนพิมพ์ (ใช้ร่วมกันทุกแบบฟอร์ม) */
 function showForm(o, i, title, pea, build) {
+  if (SQ.pend(o.wo_no)) { toast('กำลังบันทึกผลขึ้นระบบ แบบฟอร์มจะเปิดเมื่อบันทึกเสร็จ', 'warn'); return SQ.flush(o.wo_no, true).then(() => showForm(o, i, title, pea, build), err); }
   const go2 = cust => showPages(title, `${esc(o.wo_no)} · PEA ${esc(pea || '-')}`, build(cust), 1);
   // ใบสั่งย่อย: ชื่อ/หมายเลขผู้ใช้ไฟของ PEA นั้นค้นจากข้อมูลผู้ใช้ไฟฟ้าในเครื่อง (ถ้าไม่พบ เว้นว่าง)
   if (needCust(o, i)) custFind('', i.pea_no).then(r => go2(r.matches[0] || NO_CUST), () => go2(NO_CUST));
@@ -2794,54 +3003,82 @@ function openReqMeterForm(wo, pea) {
 /* ===================== การปรับปรุงค่าไฟฟ้า (2026-12-25.3) ===================== */
 /* แถบ 1: ใบสั่งย่อยที่ต้องปรับปรุงค่าไฟ (server เลือกจากผลตรวจสอบ) ค้น/กรองในหน้าเว็บ · แถบ 2: ไม่ต้องปรับปรุงค่าไฟฟ้า (มิเตอร์ปกติ) และแถบ 3: ใบสั่งงานอื่น ค้นที่ server */
 const BILL_L = { NEW: 'ยังไม่รับทราบ', ACK: 'รับทราบแล้ว รอปรับปรุงค่าไฟ', DONE: 'ปรับปรุงค่าไฟแล้ว' }, BILL_C = { NEW: '#c92a2a', ACK: '#e8a200', DONE: '#2b8a3e' }, BILL_PAGE = 50;
-const BILL_TABS = [['adj', 'ต้องปรับปรุงค่าไฟ', 'q'], ['ok', 'ไม่ต้องปรับปรุงค่าไฟฟ้า', 'q3'], ['other', 'ค้นหาใบสั่งงานอื่น', 'q2']];   // [แถบ, ชื่อ, ช่องคำค้นใน BL]
-const BL = { tab: 'adj', q: '', q2: '', q3: '', d1: '', d2: '', st: '', n: BILL_PAGE, rows: null, rows2: [],
+const BILL_TABS = [['adj', 'ต้องปรับปรุงค่าไฟ'], ['ok', 'ไม่ต้องปรับปรุงค่าไฟฟ้า'], ['other', 'ใบสั่งงานอื่น']];
+/* ช่องค้นหาอยู่บนสุด ค้นทุกสถานะและทุกแถบพร้อมกัน (2026-12-26.3) : ระหว่างค้น แถบถูกแทนด้วยปุ่มสถานะพร้อมจำนวนที่พบ */
+const BILL_X = { OK: 'ไม่ต้องปรับปรุงค่าไฟฟ้า', OTHER: 'ใบสั่งงานอื่น' };
+const billKind = r => r.st || ((r.cat === '4.3' || r.cat === '4.5') && r.result === 'DONE' && r.inspect === 'NORMAL' ? 'OK' : 'OTHER');
+const BL = { tab: 'adj', q: '', fst: '', d1: '', d2: '', st: '', n: BILL_PAGE, rows: null, rows2: [], ix: null, ixd: null, meas: {}, wait: false,
   base: [], sel: new Set(), pend: new Map(), queue: [], busy: false };   // base = ข้อมูลจาก server · sel = ที่เลือกไว้ · pend = สถานะที่แสดงแล้วแต่กำลังบันทึก
 const billK = r => r.wo_no + '|' + r.key;
-/** ค้นบางส่วน หลักเดียวกับ billHit_ ใน Code.gs */
-function billHit(r, q) {
+/** ค้นบางส่วน หลักเดียวกับ billHit_ ใน Code.gs ; ข้อความที่ใช้ค้นของแต่ละแถวสร้างครั้งเดียว */
+const BHAY = new WeakMap();
+function billHay(r) {
+  let x = BHAY.get(r); if (x) return x;
   const b = S.boot, h = [r.wo_no, r.title, r.catLabel, r.pea, r.new_pea, r.ca, r.name, r.addr, r.mru, r.req_no, r.supervisor, r.by, r.cause, r.note, b.inspect[r.inspect] || '', b.statusLabel[r.status] || ''].join(' ').toLowerCase();
-  const tight = h.replace(/[\s-]/g, ''), pea = ' ' + r.pea + ' ' + r.new_pea;
+  BHAY.set(r, x = { h: h, tight: h.replace(/[\s-]/g, ''), pea: ' ' + r.pea + ' ' + r.new_pea }); return x;
+}
+function billHit(r, q) {
+  const x = billHay(r);
   return String(q || '').toLowerCase().split(/\s+/).filter(Boolean).every(t => { const n = t.replace(/-/g, '');
-    return h.includes(t) || (n && tight.includes(n)) || (/^0+\d+$/.test(n) && pea.includes(' ' + n.replace(/^0+/, ''))); });
+    return x.h.includes(t) || (n && x.tight.includes(n)) || (/^0+\d+$/.test(n) && x.pea.includes(' ' + n.replace(/^0+/, ''))); });
 }
 /** ช่วงวันที่ผู้ตรวจสอบปิดใบงาน (2026-12-25.7) หลักเดียวกับ billIn_ ใน Code.gs ; ใช้ช่วงเดียวกันทุกแถบ */
 const billIn = r => { const d = String(r.closed_at || '').slice(0, 10); return (!BL.d1 && !BL.d2) || (!!d && (!BL.d1 || d >= BL.d1) && (!BL.d2 || d <= BL.d2)); };
+const billFind = () => BL.q.trim();
 function viewBill() {
-  const adj = BL.tab === 'adj', ok = BL.tab === 'ok', qk = BILL_TABS.find(t => t[0] === BL.tab)[2]; BL.n = BILL_PAGE;
+  const tab = BL.tab, adj = tab === 'adj', ok = tab === 'ok'; BL.n = BILL_PAGE;
   $('#view').innerHTML = `<div class="card p-3 sm:p-4"><h2 class="font-bold text-lg mb-2">การปรับปรุงค่าไฟฟ้า</h2>
-    <div class="bl-tabs" role="tablist">${BILL_TABS.map(([k, t]) => `<button type="button" role="tab" data-bt="${k}" aria-selected="${BL.tab === k}" class="${BL.tab === k ? 'on' : ''}">${t}</button>`).join('')}</div>
-    <label class="lb" for="blQ">ค้นหา</label><input id="blQ" type="search" class="inp" autocomplete="off" placeholder="CA, หมายเลข PEA, ชื่อผู้ใช้ไฟ หรือข้อมูลอื่น พิมพ์บางส่วนได้" value="${esc(BL[qk])}">
-    <div class="flex flex-wrap items-end gap-2 mt-2"><div class="flex-1 min-w-[9rem] sm:flex-none sm:w-52"><label class="lb">วันที่ปิดใบงาน ตั้งแต่</label><input id="blD1" type="date" class="inp" value="${BL.d1}"></div>
+    <label class="lb" for="blQ">ค้นหาทุกสถานะ</label><input id="blQ" type="search" class="inp" autocomplete="off" placeholder="CA, หมายเลข PEA, ชื่อผู้ใช้ไฟ หรือข้อมูลอื่น พิมพ์บางส่วนได้" value="${esc(BL.q)}">
+    <div class="bl-tabs mt-3" id="blT" role="tablist">${BILL_TABS.map(([k, t]) => `<button type="button" role="tab" data-bt="${k}" aria-selected="${tab === k}" class="${tab === k ? 'on' : ''}">${t}</button>`).join('')}</div>
+    <div id="blF" class="flex flex-wrap gap-2 mt-3"></div>
+    <div class="flex flex-wrap items-end gap-2 mt-3"><div class="flex-1 min-w-[9rem] sm:flex-none sm:w-52"><label class="lb">วันที่ปิดใบงาน ตั้งแต่</label><input id="blD1" type="date" class="inp" value="${BL.d1}"></div>
       <div class="flex-1 min-w-[9rem] sm:flex-none sm:w-52"><label class="lb">วันที่ปิดใบงาน ถึง</label><input id="blD2" type="date" class="inp" value="${BL.d2}"></div>
       <button type="button" class="btn btn-o" style="${BL.d1 || BL.d2 ? '' : 'display:none'}" id="blDx">ล้างวันที่</button></div>
     <p class="text-xs text-[#5b2c83] mt-1">กรองจากวันที่ผู้ตรวจสอบปิดใบงาน</p>
-    <p class="text-xs text-zinc-500 mt-2">${adj ? 'ใบสั่งตรวจสอบมิเตอร์รายใหญ่และรายย่อย ที่ผลเป็นมิเตอร์ชำรุด ไฟรั่วลงดิน หรือละเมิดการใช้ไฟฟ้า' : ok ? 'ใบสั่งตรวจสอบมิเตอร์รายใหญ่และรายย่อย ที่ผลเป็นมิเตอร์ทำงานปกติ' : 'ใบสั่งงานอื่นที่ไม่อยู่ในสองแถบแรก'} แสดงเฉพาะใบที่ผู้อนุมัติปิดงานแล้ว</p>
-    ${adj ? '<div id="blF" class="flex flex-wrap gap-2 mt-3"></div>' : ''}<div id="blL" class="mt-3 grid gap-2"><div class="text-zinc-400 text-sm">กำลังโหลด…</div></div>${adj ? '<div id="blB"></div>' : ''}</div>`;
+    <p class="text-xs text-zinc-500 mt-2" id="blH">${adj ? 'ใบสั่งตรวจสอบมิเตอร์รายใหญ่และรายย่อย ที่ผลเป็นมิเตอร์ชำรุด ไฟรั่วลงดิน หรือละเมิดการใช้ไฟฟ้า' : ok ? 'ใบสั่งตรวจสอบมิเตอร์รายใหญ่และรายย่อย ที่ผลเป็นมิเตอร์ทำงานปกติ' : 'ใบสั่งตรวจสอบมิเตอร์รายใหญ่และรายย่อยที่ไม่อยู่ในสองแถบแรก เช่น ดำเนินการไม่ได้ หรือไม่มีผลตรวจสอบ'} แสดงเฉพาะใบที่ผู้อนุมัติปิดงานแล้ว</p>
+    <div id="blL" class="mt-3 grid gap-2"><div class="text-zinc-400 text-sm">กำลังโหลด…</div></div><div id="blB"></div></div>`;
   $$('[data-bt]').forEach(b => b.onclick = () => { if (BL.tab === b.dataset.bt) return; BL.tab = b.dataset.bt; viewBill(); });
-  const q = $('#blQ'), d1 = $('#blD1'), d2 = $('#blD2');
-  let reload = () => { BL.n = BILL_PAGE; if (BL.rows) billDraw(); };
-  const setD = (a, b) => { BL.d1 = a; BL.d2 = b; d1.value = a; d2.value = b; refreshHints(); $('#blDx').style.display = a || b ? '' : 'none'; reload(); };
+  const q = $('#blQ'), d1 = $('#blD1'), d2 = $('#blD2'), here = () => S.view === 'bill' && $('#blQ') === q;
+  let max = 100, run = 0, tm = null;
+  /* แถบ 2 และ 3 ตอนไม่ได้ค้น: server ส่งครั้งละ 100 รายการ */
+  const load = () => { const me = ++run;
+    call('billSearch', { kind: tab, q: '', from: BL.d1, to: BL.d2, limit: max }, { silent: true }).then(r => {
+      if (me !== run || !here() || billFind()) return;
+      BL.rows2 = r.rows;
+      $('#blL').innerHTML = `<div class="text-xs text-zinc-500">${BL.d1 || BL.d2 ? 'พบ' : 'ทั้งหมด'} ${r.total.toLocaleString('th-TH')} รายการ${r.total > r.rows.length ? ' แสดง ' + r.rows.length + ' รายการล่าสุด' : ''}</div>` + (r.rows.map(x => billCard(x)).join('') || '<div class="text-zinc-400 text-sm p-4 text-center">ไม่พบใบสั่งงาน ลองขยายช่วงวันที่ หรือดูในแถบอื่น ใบที่ยังไม่ปิดงานจะไม่แสดงในเมนูนี้</div>')
+        + (r.total > r.rows.length ? `<button type="button" class="btn btn-o" data-bmore>แสดงเพิ่ม (เหลือ ${(r.total - r.rows.length).toLocaleString('th-TH')} รายการ)</button>` : '');
+      billBind($('#blL')); const more = $('#blL [data-bmore]'); if (more) more.onclick = () => { more.disabled = true; more.textContent = 'กำลังโหลด…'; max += 100; load(); };
+    }, e => { if (me === run && here() && !billFind()) $('#blL').innerHTML = `<div class="text-red-700 text-sm">${esc(e.message)}</div>`; }); };
+  /* ค้นหา: ใช้ข้อมูลในเครื่องทันที ; ค่าที่วัดได้ของรายการนอกแถบแรกไม่อยู่ในดัชนี จึงเติมจาก server เมื่อหยุดพิมพ์ */
+  const useIx = () => { const d = idxPeek('billIndex'); if (d && !d.big && BL.ixd !== d) { BL.ixd = d; BL.ix = billIx(d); } };
+  const find = () => {
+    clearTimeout(tm); useIx(); const v = billFind(), big = (idxPeek('billIndex') || {}).big;
+    BL.wait = !BL.rows || !BL.ix || big || !idxFresh('billIndex'); if (big) BL.ix = [];
+    billDraw();
+    const now = () => here() && billFind() === v;
+    LIVE['billIndex:'] = { key: 'billIndex{}', action: 'billIndex', payload: {}, render: () => { if (here() && billFind()) { useIx(); billDraw(); } }, view: S.view };
+    if (!big && !idxFresh('billIndex')) idxLoad('billIndex').then(d => { if (!here() || !billFind()) return; if (d.big) return find(); useIx(); BL.wait = !BL.rows; billDraw(); },
+      e => { if (now()) { BL.wait = false; billDraw(); toast('ค้นในใบสั่งงานอื่นไม่สำเร็จ: ' + (e.message || e), 'err'); } });
+    tm = setTimeout(() => { if (now()) call('billSearch', { q: v, limit: big ? 500 : 100 }, { silent: true }).then(r => { if (!now()) return;
+      let add = false; r.rows.forEach(x => { if (x.meas && BL.meas[billK(x)] !== x.meas) { BL.meas[billK(x)] = x.meas; add = true; } });
+      if (big) { BL.ix = r.rows; BL.wait = false; } if (big || add) billDraw(); }, () => { if (big && now()) { BL.wait = false; billDraw(); } }); }, 400);
+  };
+  const mode = () => { const on = !!billFind(); $('#blT').style.display = on ? 'none' : ''; $('#blH').classList.toggle('hidden', on); };
+  const show = () => { max = 100; BL.n = BILL_PAGE; mode(); if (billFind()) return find(); clearTimeout(tm); run++; delete LIVE['billIndex:']; $('#blF').innerHTML = ''; $('#blB').innerHTML = ''; $('#blB').className = '';
+    if (adj) { if (BL.rows) billDraw(); else $('#blL').innerHTML = '<div class="text-zinc-400 text-sm">กำลังโหลด…</div>'; } else { $('#blL').innerHTML = '<div class="text-zinc-400 text-sm">กำลังโหลด…</div>'; load(); } };
+  const setD = (a, b) => { BL.d1 = a; BL.d2 = b; d1.value = a; d2.value = b; refreshHints(); $('#blDx').style.display = a || b ? '' : 'none'; show(); };
   d1.onchange = () => { if (d1.value !== BL.d1) setD(d1.value, BL.d2 && BL.d2 < d1.value ? d1.value : BL.d2); };   // เลือกวันเริ่มหลังวันสิ้นสุด (หรือกลับกัน) = เลื่อนอีกช่องมาเป็นวันเดียวกัน
   d2.onchange = () => { if (d2.value !== BL.d2) setD(d2.value && BL.d1 > d2.value ? d2.value : BL.d1, d2.value); };
   $('#blDx').onclick = () => setD('', '');
-  if (adj) {
-    q.oninput = () => { BL.q = q.value; BL.n = BILL_PAGE; if (BL.rows) billDraw(); };
-    cachedCall('billList', {}, rows => { BL.base = rows; billMix(); if (BL.tab === 'adj') billDraw(); }).catch(e => { if (S.view === 'bill' && BL.tab === 'adj' && !BL.rows) $('#blL').innerHTML = `<div class="text-red-700 text-sm">${esc(e.message)}</div>`; else err(e); });
-    return;
-  }
-  let tm = null, run = 0, max = 100; const tab = BL.tab;
-  const load = () => { const me = ++run;
-    call('billSearch', { kind: tab, q: BL[qk], from: BL.d1, to: BL.d2, limit: max }, { silent: true }).then(r => {
-      if (me !== run || S.view !== 'bill' || BL.tab !== tab || $('#blQ') !== q) return;
-      BL.rows2 = r.rows;
-      $('#blL').innerHTML = `<div class="text-xs text-zinc-500">${BL[qk].trim() || BL.d1 || BL.d2 ? 'พบ' : 'ทั้งหมด'} ${r.total.toLocaleString('th-TH')} รายการ${r.total > r.rows.length ? ' แสดง ' + r.rows.length + ' รายการล่าสุด' : ''}</div>` + (r.rows.map(x => billCard(x)).join('') || '<div class="text-zinc-400 text-sm p-4 text-center">ไม่พบใบสั่งงาน ลองพิมพ์ให้สั้นลง ขยายช่วงวันที่ หรือดูในแถบอื่น ใบที่ยังไม่ปิดงานจะไม่แสดงในเมนูนี้</div>')
-        + (r.total > r.rows.length ? `<button type="button" class="btn btn-o" data-bmore>แสดงเพิ่ม (เหลือ ${(r.total - r.rows.length).toLocaleString('th-TH')} รายการ)</button>` : '');
-      billBind($('#blL')); const more = $('#blL [data-bmore]'); if (more) more.onclick = () => { more.disabled = true; more.textContent = 'กำลังโหลด…'; max += 100; load(); };
-    }, e => { if (me === run && $('#blQ') === q) $('#blL').innerHTML = `<div class="text-red-700 text-sm">${esc(e.message)}</div>`; }); };
-  const fresh = () => { max = 100; load(); };
-  q.oninput = () => { BL[qk] = q.value; clearTimeout(tm); tm = setTimeout(fresh, 350); };
-  reload = fresh; load();
+  q.oninput = () => { const was = billFind(); BL.q = q.value; if (billFind() === was) return; BL.fst = ''; show(); };   // พิมพ์ใหม่ = กลับไปค้นทุกสถานะ
+  show();
+  cachedCall('billList', {}, rows => { BL.base = rows; billMix(); if (billFind()) { BL.wait = !idxPeek('billIndex'); billDraw(); } else billShow(); }).catch(e => { if (here() && BL.tab === 'adj' && !BL.rows) $('#blL').innerHTML = `<div class="text-red-700 text-sm">${esc(e.message)}</div>`; else err(e); });
+  idxLoad('billIndex').catch(() => {});
+}
+/** ดัชนีจาก billIndex_ → แถวรูปแบบเดียวกับ billSearch_ (ไม่มีค่าที่วัดได้) */
+function billIx(d) {
+  return d.r.map(a => { const o = d.o[a[0]], z = k => a[k] || '';
+    return { wo_no: a[0], key: z(1), pea: z(2), new_pea: z(3), title: o[0], cat: o[1], catLabel: o[2], status: o[3], closed_at: o[4], start_at: o[5], supervisor: o[6], ca: z(4), name: z(5), addr: z(6), mru: z(7), req_no: z(8), result: z(9), inspect: z(10), cause: z(11), note: z(12), at: z(13), by: z(14) }; });
 }
 /** รายการที่แสดง = ข้อมูลจาก server + สถานะที่เพิ่งเลือกและกำลังบันทึกอยู่เบื้องหลัง */
 function billMix() {
@@ -2856,7 +3093,7 @@ function billSave(rows, st) {
   rows.filter(r => !BL.pend.has(billK(r))).forEach(r => { BL.pend.set(billK(r), { st: st, at: at, by: by }); BL.queue.push({ k: billK(r), st: st, wo_no: r.wo_no, pea_no: r.key }); BL.sel.delete(billK(r)); });
   billMix(); billShow(); billPump();
 }
-function billShow() { if (S.view === 'bill' && BL.tab === 'adj') billDraw(); }
+function billShow() { if (S.view === 'bill') billDraw(); }
 function billPump() {
   if (BL.busy || !BL.queue.length) return;
   const st = BL.queue[0].st, me = S.token; let m = 0; while (m < BL.queue.length && m < 500 && BL.queue[m].st === st) m++;
@@ -2873,7 +3110,7 @@ function billPump() {
 }
 window.addEventListener('beforeunload', e => { if (BL.pend.size) { e.preventDefault(); e.returnValue = ''; } });   // ปิดหน้าเว็บขณะยังบันทึกไม่เสร็จ: ให้เบราว์เซอร์ถามก่อน
 /** ล้างข้อมูลของเมนูนี้เมื่อออกจากระบบ */
-function billReset() { IQ.wo = IQ.q = ''; CS.mine = CS.all = ''; Object.assign(BL, { tab: 'adj', q: '', q2: '', q3: '', d1: '', d2: '', st: '', rows: null, rows2: [], base: [], queue: [], busy: false }); BL.sel.clear(); BL.pend.clear(); }
+function billReset() { IQ.wo = IQ.q = ''; CS.mine = CS.all = ''; Object.assign(BL, { tab: 'adj', q: '', fst: '', d1: '', d2: '', st: '', rows: null, rows2: [], ix: null, ixd: null, meas: {}, wait: false, base: [], queue: [], busy: false }); BL.sel.clear(); BL.pend.clear(); }
 /** เปลี่ยนสถานะรายการที่เลือกไว้ ; มีรายการที่จะย้อนสถานะ = ให้ยืนยันก่อน */
 async function billBulk(st) {
   const R = { NEW: 0, ACK: 1, DONE: 2 }, rows = BL.rows.filter(r => BL.sel.has(billK(r))), go2 = rows.filter(r => r.st !== st), back = go2.filter(r => R[r.st] > R[st]);
@@ -2883,15 +3120,20 @@ async function billBulk(st) {
   billSave(go2, st);
 }
 function billDraw() {
-  const box = $('#blL'), fb = $('#blF'), bar = $('#blB'); if (!box || !fb) return;
-  const hit = BL.rows.filter(r => billHit(r, BL.q) && billIn(r)), n = k => hit.filter(r => r.st === k).length, list = BL.st ? hit.filter(r => r.st === BL.st) : hit;
-  const range = BL.d1 || BL.d2;
-  fb.innerHTML = [['', 'ทั้งหมด', hit.length]].concat(Object.keys(BILL_L).map(k => [k, BILL_L[k], n(k)])).map(([k, t, c]) => `<button type="button" class="bl-f ${BL.st === k ? 'on' : ''}" aria-pressed="${BL.st === k}" data-bf="${k}">${k ? `<i style="background:${BILL_C[k]}"></i>` : ''}${t} <b>${c}</b></button>`).join('');
-  fb.querySelectorAll('[data-bf]').forEach(b => b.onclick = () => { BL.st = b.dataset.bf; BL.n = BILL_PAGE; billDraw(); });
-  const can = S.boot.billSet ? list.filter(r => !r.saving) : [], on = can.filter(r => BL.sel.has(billK(r))).length;
-  box.innerHTML = (can.length ? `<label class="bl-all"><input type="checkbox" id="blAll" ${on === can.length ? 'checked' : ''}>เลือกทั้งหมด ${can.length} รายการ${BL.st || BL.q.trim() || range ? 'ตามตัวกรอง' : ''}</label>` : '')
-    + (list.slice(0, BL.n).map(r => billCard(r)).join('') || `<div class="text-zinc-400 text-sm p-4 text-center">${BL.rows.length ? 'ไม่พบรายการที่ตรงกับคำค้น สถานะ หรือช่วงวันที่ปิดใบงาน หรือลองค้นในแถบอื่น' : 'ยังไม่มีใบสั่งงานที่ปิดแล้วและต้องปรับปรุงค่าไฟ'}</div>`)
-    + (list.length > BL.n ? `<button type="button" class="btn btn-o" data-bmore>แสดงเพิ่ม (เหลือ ${list.length - BL.n} รายการ)</button>` : '');
+  const box = $('#blL'), fb = $('#blF'), bar = $('#blB'), q = billFind(); if (!box || !fb || (!q && BL.tab !== 'adj')) return;
+  const all = q ? (BL.rows || []).concat(BL.ix || []).filter(r => billHit(r, q)) : BL.rows || [], hit = all.filter(billIn), cur = q ? BL.fst : BL.st, n = {}, range = BL.d1 || BL.d2;
+  hit.forEach(r => { const k = billKind(r); n[k] = (n[k] || 0) + 1; });
+  const list = cur ? hit.filter(r => billKind(r) === cur) : hit, names = Object.assign({}, BILL_L, q ? BILL_X : {}), num = x => x.toLocaleString('th-TH');
+  fb.innerHTML = [['', 'ทั้งหมด', hit.length]].concat(Object.keys(names).map(k => [k, names[k], n[k] || 0])).map(([k, t, c]) => `<button type="button" class="bl-f ${cur === k ? 'on' : ''}" aria-pressed="${cur === k}" data-bf="${k}">${BILL_C[k] ? `<i style="background:${BILL_C[k]}"></i>` : ''}${t} <b>${num(c)}</b></button>`).join('');
+  fb.querySelectorAll('[data-bf]').forEach(b => b.onclick = () => { BL[q ? 'fst' : 'st'] = b.dataset.bf; BL.n = BILL_PAGE; billDraw(); });
+  const can = S.boot.billSet ? list.filter(r => r.st && !r.saving) : [], on = can.filter(r => BL.sel.has(billK(r))).length, out1 = q ? all.length - hit.length : 0;
+  const none = q ? (BL.wait ? '' : `ไม่พบ "${esc(q)}" ในใบที่ปิดงานแล้ว ลองพิมพ์ให้สั้นลง ใบที่ยังไม่ปิดงานจะไม่แสดงในเมนูนี้`) : BL.rows.length ? 'ไม่พบรายการที่ตรงกับสถานะหรือช่วงวันที่ปิดใบงาน' : 'ยังไม่มีใบสั่งงานที่ปิดแล้วและต้องปรับปรุงค่าไฟ';
+  box.innerHTML = (q && BL.wait ? `<div class="text-xs text-zinc-500" data-bwait>${BL.ix ? 'กำลังตรวจข้อมูลล่าสุด…' : 'กำลังค้นในสถานะอื่น…'}</div>` : '')
+    + (out1 ? `<div class="bg-[#f3edf8] text-[#3f2a56] rounded-lg p-2 text-sm flex flex-wrap items-center gap-2"><span class="flex-1">พบอีก ${num(out1)} รายการนอกช่วงวันที่ที่เลือก</span><button type="button" class="btn btn-o btn-s" data-ball>ค้นทุกวันที่</button></div>` : '')
+    + (can.length ? `<label class="bl-all"><input type="checkbox" id="blAll" ${on === can.length ? 'checked' : ''}>เลือกทั้งหมด ${can.length} รายการ${cur || q || range ? 'ตามตัวกรอง' : ''}${q && can.length < list.length ? 'ที่ต้องปรับปรุงค่าไฟ' : ''}</label>` : '')
+    + (list.slice(0, BL.n).map(r => billCard(r)).join('') || (none ? `<div class="text-zinc-400 text-sm p-4 text-center">${none}</div>` : ''))
+    + (list.length > BL.n ? `<button type="button" class="btn btn-o" data-bmore>แสดงเพิ่ม (เหลือ ${num(list.length - BL.n)} รายการ)</button>` : '');
+  const ba = box.querySelector('[data-ball]'); if (ba) ba.onclick = () => $('#blDx').click();
   billBind(box);
   const more = box.querySelector('[data-bmore]'); if (more) more.onclick = () => { BL.n += BILL_PAGE; billDraw(); };
   const al = box.querySelector('#blAll'); if (al) { al.indeterminate = on > 0 && on < can.length; al.onchange = () => { can.forEach(r => al.checked ? BL.sel.add(billK(r)) : BL.sel.delete(billK(r))); billDraw(); }; }
@@ -2905,13 +3147,14 @@ function billDraw() {
 }
 /** การ์ด 1 รายการ ; r.st มีเฉพาะรายการที่ต้องปรับปรุงค่าไฟ */
 function billCard(r) {
+  if (!r.meas && BL.meas[billK(r)]) r = Object.assign({}, r, { meas: BL.meas[billK(r)] });
   const b = S.boot, m = r.result === 'DONE' ? measOf(r) : null, set = r.st && b.billSet, dis = r.saving ? 'disabled' : '', on = set && BL.sel.has(billK(r));
   const who = (t, at, by) => at ? `<div class="text-xs text-zinc-600">${t} ${esc(thDT(at))} โดย ${esc(by)}</div>` : '';
   const ins = r.inspect && b.inspect[r.inspect] ? esc(b.inspect[r.inspect]) + (r.cause ? ': ' + esc(r.cause) : '') : r.result === 'FAIL' ? 'ดำเนินการไม่ได้' : r.result ? 'ปฏิบัติงานแล้วเสร็จ' : 'ยังไม่บันทึกผล';
   return `<div class="bl ${r.st ? 'bl-' + r.st : ''} ${on ? 'sel' : ''}" data-bw="${esc(r.wo_no)}" data-bp="${esc(r.key)}"><div class="flex gap-3">
     ${set ? `<label class="bl-pick"><input type="checkbox" data-bpick aria-label="เลือก ${esc(r.name || r.pea || r.wo_no)}" ${on ? 'checked' : ''} ${dis}></label>` : ''}<div class="flex flex-wrap gap-x-4 gap-y-2 flex-1 min-w-0">
     <div class="flex-1 min-w-[14rem]">
-      <div class="flex flex-wrap items-center gap-1.5">${r.st ? `<span class="pill blp-${r.st}">${BILL_L[r.st]}</span>` : ''}<b class="text-sm">${ins}</b>${r.saving ? '<span class="text-xs text-zinc-600">กำลังบันทึก…</span>' : ''}</div>
+      <div class="flex flex-wrap items-center gap-1.5">${r.st ? `<span class="pill blp-${r.st}">${BILL_L[r.st]}</span>` : billFind() ? `<span class="pill bg-zinc-100 text-zinc-700">${BILL_X[billKind(r)]}</span>` : ''}<b class="text-sm">${ins}</b>${r.saving ? '<span class="text-xs text-zinc-600">กำลังบันทึก…</span>' : ''}</div>
       <div class="font-semibold mt-1">${esc(r.name || 'ไม่มีชื่อผู้ใช้ไฟในใบสั่งงาน')}</div>
       <div class="text-sm">CA <span class="font-mono">${esc(r.ca || '-')}</span> · PEA <span class="font-mono">${r.pea ? peaTxt(r.pea) : '-'}</span>${r.new_pea ? ` · มิเตอร์ใหม่ <span class="font-mono">${esc(r.new_pea)}</span>` : ''}</div>
       ${r.addr ? `<div class="text-xs text-zinc-600">${esc(r.addr)}</div>` : ''}
@@ -2952,7 +3195,7 @@ function billOpen(r) {
 }
 function billBind(box) {
   box.querySelectorAll('[data-bw]').forEach(el => {
-    const wo = el.dataset.bw, pea = el.dataset.bp, r = ((BL.tab === 'adj' ? BL.rows : BL.rows2) || []).find(x => x.wo_no === wo && x.key === pea);
+    const wo = el.dataset.bw, pea = el.dataset.bp, r = (billFind() ? (BL.rows || []).concat(BL.ix || []) : (BL.tab === 'adj' ? BL.rows : BL.rows2) || []).find(x => x.wo_no === wo && x.key === pea);
     el.querySelector('[data-bo]').onclick = () => billOpen(r);
     const save = st => billSave([r], st), pk = el.querySelector('[data-bpick]');
     if (pk) pk.onchange = () => { if (pk.checked) BL.sel.add(billK(r)); else BL.sel.delete(billK(r)); billDraw(); };
@@ -3209,7 +3452,7 @@ function trFilter(d) {
 }
 function trBindPick(redraw) {
   $('#tGrp').onchange = () => { TR.grp = $('#tGrp').value; redraw(); };
-  $('#tQ').oninput = () => { TR.q = $('#tQ').value; clearTimeout(TR._qt); TR._qt = setTimeout(() => { redraw(); const q = $('#tQ'); q.focus(); q.setSelectionRange(q.value.length, q.value.length); }, 250); };
+  $('#tQ').oninput = () => { TR.q = $('#tQ').value; clearTimeout(TR._qt); TR._qt = setTimeout(() => { redraw(); const q = $('#tQ'); q.focus(); q.setSelectionRange(q.value.length, q.value.length); }, 80); };
 }
 /* ----- ข้อมูลหม้อแปลง ----- */
 function trListView() {
@@ -3546,15 +3789,25 @@ function crMyList() {
   const reload = () => { CR.lmonth = $('#lMon').value; CR.lq = $('#lQ').value.trim(); CR.mine = $('#lMine').checked; crLoadList(); };
   $('#lMon').onchange = reload; $('#lMine').onchange = reload;
   $('#lXls').onclick = crExport;
-  let t = null; $('#lQ').oninput = () => { clearTimeout(t); t = setTimeout(reload, 400); };
+  $('#lQ').oninput = reload;
   crLoadList();
 }
+/** ค้นในรายการที่โหลดไว้ทันที ; ถ้าเดือน/ตัวกรองนี้มีมากกว่าที่โหลดมา (500 รายการ) จึงค้นที่ server */
+let crRun = 0;
 function crLoadList() {
-  cachedCall('crList', { view: CR.mine ? 'mine' : '', month: CR.lmonth, q: CR.lq }, d => {
-    const el = $('#lBody'); if (!el) return;
+  const base = { view: CR.mine ? 'mine' : '', month: CR.lmonth, q: '' }, run = ++crRun;
+  const show = d => { const el = $('#lBody'); if (!el || run !== crRun) return;
     el.className = '';
-    el.innerHTML = crTable(d.rows, false, 'ยังไม่มีคำร้อง') + (d.total > d.rows.length ? `<p class="text-xs text-zinc-500 mt-1">แสดง ${d.rows.length} จาก ${d.total} รายการ ใช้ตัวกรองเพื่อค้นหา</p>` : '');
-    crBindTable(el, crLoadList);
+    el.innerHTML = crTable(d.rows, false, CR.lq ? 'ไม่พบคำร้องที่ตรงกับคำค้น' : 'ยังไม่มีคำร้อง') + (d.total > d.rows.length ? `<p class="text-xs text-zinc-500 mt-1">แสดง ${d.rows.length} จาก ${d.total} รายการ ใช้ตัวกรองเพื่อค้นหา</p>` : '');
+    crBindTable(el, crLoadList); };
+  let tm = null;
+  cachedCall('crList', base, d => {
+    const q = CR.lq.toLowerCase();
+    if (!q) return show(d);
+    const rows = d.rows.filter(r => [r.req_no, r.ca, r.cust_name, r.phone, r.address, r.typeText, r.note].join(' ').toLowerCase().includes(q));
+    if (d.total <= d.rows.length) return show({ total: rows.length, rows: rows });
+    show({ total: rows.length, rows: rows }); clearTimeout(tm);
+    tm = setTimeout(() => { if (run === crRun) call('crList', Object.assign({}, base, { q: CR.lq }), { silent: true }).then(show, err); }, 300);
   }).catch(err);
 }
 /* Export Excel: คำร้องทุกรายการตามตัวกรอง (อ่านจากเซิร์ฟเวอร์ใหม่ทุกครั้ง) ชีต "สรุป" + ชีต "รายการคำร้อง" */

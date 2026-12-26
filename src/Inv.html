@@ -621,8 +621,7 @@ const PAGES = {
          <select id="scat" class="inp"><option value="">ทุกประเภท</option>${S.cfg.categories.map(c => `<option value="${c.code}" ${cat === c.code ? 'selected' : ''}>${esc(c.name_th)}</option>`).join('')}</select>
          <select id="sst" class="inp"><option value="">ทุกสถานะ</option><option value="IN_STOCK" selected>คงคลัง</option><option value="RESERVED">จอง</option><option value="ISSUED">จ่ายแล้ว</option></select>
        </div><div id="sres"></div>`);
-    let h; const go = () => { clearTimeout(h); h = setTimeout(doSearch, 300); };
-    ['#sq', '#scat', '#sst'].forEach(s => $(s).addEventListener(s === '#sq' ? 'input' : 'change', go));
+    ['#sq', '#scat', '#sst'].forEach(s => $(s).addEventListener(s === '#sq' ? 'input' : 'change', doSearch));
     doSearch();
   },
 
@@ -800,12 +799,22 @@ const PAGES = {
   }
 };
 
-async function doSearch() {
-  const res = await call('searchItems', { q: $('#sq').value, category: $('#scat').value, status: $('#sst').value }, { silent: true });
+/* ค้นหาพัสดุ (2026-12-26.3): ของคงคลังแสดงผลจากข้อมูลในเครื่องทันที แล้วตรวจกับ server เมื่อหยุดพิมพ์ ; ผลของคำค้นเก่าที่มาถึงช้าไม่ทับผลใหม่ */
+let searchRun = 0, searchTm = null;
+function doSearch() {
+  const run = ++searchRun, p = { q: $('#sq').value, category: $('#scat').value, status: $('#sst').value }, here = () => run === searchRun && $('#sres');
+  const local = () => { const q = p.q.trim().toUpperCase(), l = Stock.rows.filter(r => (!p.category || r.category === p.category) && (!q || (r.serial + ' ' + r.material_code + ' ' + r.description + ' ' + r.brand + ' ' + r.mfr_serial).toUpperCase().indexOf(q) >= 0));
+    drawSearch({ total: l.length, rows: l.slice(0, 200).map(r => Object.assign({ status: 'IN_STOCK' }, r)) }); };
+  let done = false;
+  if (p.status === 'IN_STOCK') { if (Stock.rows) local(); else Stock.get().then(() => { if (here() && !done) local(); }, () => {}); }
+  clearTimeout(searchTm);
+  searchTm = setTimeout(async () => { const res = await call('searchItems', p, { silent: true }).catch(() => null); if (!here() || !res) return; done = true; drawSearch(res); }, p.q ? 250 : 0);
+}
+function drawSearch(res) {
   $('#sres').innerHTML = `<div class="text-sm text-zinc-500 mb-2">พบ ${res.total.toLocaleString()} ชิ้น${res.total > res.rows.length ? ' (แสดง ' + res.rows.length + ')' : ''}</div>
     <div class="card divide-y">${res.rows.map(i => `<a href="#item/${encodeURIComponent(i.serial)}" class="p-3 flex justify-between gap-2">
       <div class="min-w-0"><b>${esc(i.serial)}</b> <span class="text-xs text-zinc-400">${esc(i.material_code)}</span><div class="text-sm text-zinc-600 truncate">${esc(i.description)}</div>
-      <div class="text-xs text-zinc-400">${esc(i.brand)} · แบทช์ ${esc(i.batch)} · ${esc(statusTh(i.user_status))}</div></div>${badge(ITEM_TH, i.status)}</a>`).join('')}</div>`;
+      <div class="text-xs text-zinc-400">${esc(i.brand)}${i.batch === undefined ? '' : ' · แบทช์ ' + esc(i.batch)} · ${esc(statusTh(i.user_status))}</div></div>${badge(ITEM_TH, i.status)}</a>`).join('')}</div>`;
 }
 function quickLookup() {
   Scanner.open({ title: 'สแกนดูข้อมูลพัสดุ', single: true, onCode: async code => { setTimeout(() => { location.hash = 'item/' + encodeURIComponent(code); }, 50); return code; } });
@@ -883,7 +892,7 @@ function bindCountByCat(s, id) {
     sg.querySelectorAll('[data-i]').forEach(b => b.onmousedown = e => { e.preventDefault(); q.value = top[+b.dataset.i].r.serial; sg.classList.add('hidden'); render(); });
   };
   let t;
-  q.oninput = () => { clearTimeout(t); t = setTimeout(() => { render(); suggest(); }, 150); };
+  q.oninput = () => { clearTimeout(t); t = setTimeout(() => { render(); suggest(); }, 40); };
   q.onfocus = suggest;
   q.onblur = () => setTimeout(() => sg.classList.add('hidden'), 150);
   q.onkeydown = e => { if (e.key === 'Enter') { clearTimeout(t); sg.classList.add('hidden'); render(); } if (e.key === 'Escape') sg.classList.add('hidden'); };
@@ -1014,7 +1023,7 @@ const CountList = {
       sg.querySelectorAll('[data-i]').forEach(b => b.onmousedown = e => { e.preventDefault(); q.value = top[+b.dataset.i].r.serial; sg.classList.add('hidden'); apply(); });
     };
     let t;
-    q.oninput = () => { clearTimeout(t); t = setTimeout(() => { apply(); suggest(); }, 150); };
+    q.oninput = () => { clearTimeout(t); t = setTimeout(() => { apply(); suggest(); }, 40); };
     q.onfocus = suggest;
     q.onblur = () => setTimeout(() => sg.classList.add('hidden'), 150);
     q.onkeydown = e => { if (e.key === 'Enter') { sg.classList.add('hidden'); apply(); } if (e.key === 'Escape') sg.classList.add('hidden'); };
@@ -1740,7 +1749,7 @@ PAGES.order = async function (no, pre) {
     const rg = sg.querySelector('[data-reg]'); if (rg) rg.onmousedown = e => { e.preventDefault(); sg.classList.add('hidden'); registerDeviceForm(v, r => add(r.serial)); };
     const ex = exact(v); if (ex) preview(ex); else prev.innerHTML = '';
   };
-  let t; inp.oninput = () => { clearTimeout(t); t = setTimeout(suggest, 120); };
+  let t; inp.oninput = () => { clearTimeout(t); t = setTimeout(suggest, 40); };
   inp.onfocus = () => { if (inp.value) suggest(); };
   inp.onblur = () => setTimeout(() => sg.classList.add('hidden'), 150);
   inp.onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); clearTimeout(t); sg.classList.add('hidden'); const v = inp.value.trim().toUpperCase(); if (v) { const ex = exact(v); ex ? preview(ex) : add(v); } } };
