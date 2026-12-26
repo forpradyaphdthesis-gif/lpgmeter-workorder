@@ -150,7 +150,7 @@ function parseMeas_(o, p, required) {
     ph.push(y); }
   const elec = isElecAmp_(raw.amp);
   const m = { mtype: mtype, reading: num(raw.reading), phases: ph, k: num(raw.k), revs: elec ? '' : num(raw.revs), sec: elec ? '' : num(raw.sec) };
-  // มิเตอร์ไม่หมุน (2026-12-24.2, กติกาของ prad): ไม่ต้องจับรอบ kW จากการจับรอบ = 0 และ %Error = -100 ; kW จากการวัดคำนวณตามปกติ
+  // มิเตอร์ไม่หมุน/ขัดหลัก: ไม่ต้องจับรอบ kW จากการจับรอบ = 0, %Error = -100 ; ค่าอื่นกรอกเท่าที่มี ไม่บังคับ (2026-12-26.14, กติกาของ prad)
   const stop = !elec && (raw.stop === true || raw.stop === '1');
   if (stop) { m.stop = true; m.revs = 0; m.sec = ''; }
   if (p3 || elec) { m.c093 = stop ? '' : num(raw.c093); m.ccode = String(raw.ccode) === '097' ? '097' : '093'; }   // c093 = kW ที่อ่านจากรหัส ccode
@@ -1098,7 +1098,7 @@ function confirmEmail_(user, p) {
 }
 
 // ===================== ข้อมูลเริ่มต้นของหน้าเว็บ =====================
-const APP_VERSION = '2026-12-26.10';
+const APP_VERSION = '2026-12-26.14';
 function bootstrap_(user) {
   const staff = table_('Staff').rows.filter(s => String(s.active).toUpperCase() !== 'FALSE').map(strip_);
   const vehicles = table_('Vehicles').rows.filter(v => String(v.active).toUpperCase() !== 'FALSE').map(strip_);
@@ -2428,19 +2428,9 @@ function recordItem_(user, p) {
     if (inspect === 'VIOLATION' && !clean_(p.note)) throw new Error('กรุณาระบุรายละเอียดการละเมิดการใช้ไฟฟ้า');
     if (swapForm) { readings = parseReadings_(p.readings); newPea = peaNo_(p.new_pea); } else if (swap) readings = PHOTO_ONLY_MARK;
     if (isInspect_(o) || swapForm) {
-      // ตั้งแต่ 2026-12-16.4: บังคับเฉพาะประเภท ผลิตภัณฑ์ และขนาดมิเตอร์ (ทุกผล ยกเว้นมิเตอร์หาย/ถูกสับเปลี่ยนแล้ว) ค่าการวัดอื่นกรอกเท่าที่มี
+      // 2026-12-26.14 (prad): ช่องตามแบบฟอร์มตรวจสอบมิเตอร์ไม่บังคับทุกกรณี ยกเว้นประเภทมิเตอร์ซึ่งใช้เลือกแบบฟอร์มและจำนวนเฟส (มิเตอร์หาย/ถูกสับเปลี่ยนแล้ว ไม่ต้องระบุ)
       const m = parseMeas_(o, p, false); meas = m ? JSON.stringify(m) : '';
-      if (swapForm || (cause !== METER_LOST && cause !== METER_SWAPPED)) {
-        const miss = [!(m && m.mtype) ? 'ประเภทมิเตอร์' : '',   // ใบเดิมที่เลือกประเภทไว้ตอนเปิดใบ ใช้ค่านั้น
-          !(m && m.brand) ? 'ผลิตภัณฑ์ของมิเตอร์' : '', !(m && m.amp) ? 'ขนาดของมิเตอร์ (กระแส)' : ''].filter(Boolean);
-        if (miss.length) throw new Error('กรุณากรอก' + miss.join(' และ '));
-        if (m.mtype === '3P4W') {   // มิเตอร์ 3 เฟส 4 สาย (สำคัญ): บังคับ V, I, cos θ, คลิปออน ครบทุกเฟส ; ผลปกติต้องมี kW มิเตอร์ (จับรอบ หรือ Code 093)
-          const ms = [];
-          m.phases.forEach((x, i) => { const t = ' เฟส ' + 'ABC'[i]; if (x.v === '') ms.push('แรงดัน' + t); if (x.i === '') ms.push('กระแส' + t); if (x.pf === '') ms.push('cos θ' + t); if (x.clip === '') ms.push('คลิปออนกิโลวัตต์' + t); });
-          if (inspect === 'NORMAL' && m.mkw === '') ms.push('kW มิเตอร์ ' + (isElecAmp_(m.amp) ? '(kW ที่ Code 093 หรือ 097)' : '(จำนวนรอบ ระยะเวลา และค่าคงที่การหมุน หรือ kW ที่ Code 093/097)'));
-          if (ms.length) throw new Error('มิเตอร์ 3 เฟส 4 สาย กรุณากรอก: ' + ms.join(', '));
-        }
-      }
+      if ((swapForm || (cause !== METER_LOST && cause !== METER_SWAPPED)) && !(m && m.mtype)) throw new Error('กรุณาเลือกประเภทมิเตอร์');   // ใบเดิมที่เลือกประเภทไว้ตอนเปิดใบ ใช้ค่านั้น
     }
     if (swap) {   // รูปของงานสับเปลี่ยนมิเตอร์อัปโหลดแยกเป็นหัวข้อ (uploadPhoto) แทนรูปมิเตอร์ 1 รูป
       const ms = swapMissing_(o, String(p.pea_no), table_('Photos').rows);
@@ -3294,8 +3284,9 @@ function lookupCustomers_(user, p) {
 function meterText_(text) {
   const t = clean_(text).replace(/\s+/g, ' ').toUpperCase(), out = {};
   if (!t || /หม้อแปลง|(^|\s)(CT|VT)\.?(\s|$)/.test(t)) return out;
-  const raw = t.split(/มิเตอ|\sMETER|\sELEC/)[0].trim(), key = x => x.toUpperCase().replace(/[^A-Z0-9]/g, '');
-  if (/[A-Z]/.test(raw) && raw.length <= 40) out.brand = METER_BRANDS.find(b => key(b) === key(raw)) || raw;
+  const mark = t.search(/\s*(มิ|\sMETER|\sELEC)/), raw = (mark < 0 ? t : t.slice(0, mark)).trim(), key = x => x.toUpperCase().replace(/[^A-Z0-9]/g, '');
+  const known = METER_BRANDS.find(b => key(b) === key(raw));   // บรรทัดที่ถูกตัดก่อนถึงคำว่า "มิเตอร์" ชื่ออาจขาด ใช้เฉพาะเมื่อตรงกับรายการ
+  if (known) out.brand = known; else if (mark >= 0 && /[A-Z]/.test(raw) && raw.length <= 40) out.brand = raw;
   const w = t.match(/(\d) ?P\.? ?(\d) ?W/), a = t.match(/(\d+) ?\( ?(\d+) ?\)/) || t.match(/V\.? (\d+) ?A\b/), v = t.match(/W\.? ?([\d\/]+) ?V/);
   if (a) out.amp = a[2] ? a[1] + '(' + a[2] + ')' : a[1];
   if (v) out.volt = v[1];
@@ -3304,8 +3295,8 @@ function meterText_(text) {
     else if (k === '3P4W' && a) out.mtype = !a[2] || out.amp === '5(6)' ? '3P4W_CT' : '3P4W'; }   // 5 A และ 5(6) = ต่อผ่าน CT ; ไม่ทราบขนาด = ไม่เดา
   return out;
 }
-const METER_KEEP = ['mtype', 'brand', 'amp', 'volt', 'model', 'k'];   // ข้อมูลประจำตัวมิเตอร์ (ไม่รวมค่าที่วัดแต่ละครั้งและตราตะกั่ว)
-/** {wo_no} → {หมายเลข PEA: {mtype, brand, amp, volt, model, k, src: [ที่มา]}} เฉพาะรายการที่ยังไม่มีผลตรวจ
+const METER_KEEP = ['brand', 'amp'];   // เติมให้เฉพาะผลิตภัณฑ์กับขนาด ช่องอื่นผู้ใช้กรอกเอง (2026-12-26.14, prad)
+/** {wo_no} → {หมายเลข PEA: {brand, amp, src: [ที่มา]}} เฉพาะรายการที่ยังไม่มีผลตรวจ
  *  ใช้ผลตรวจครั้งล่าสุดของมิเตอร์ตัวเดียวกันในระบบก่อน ช่องที่ยังว่างใช้ทะเบียนผู้ใช้ไฟฟ้า (ไฟล์ TXT) */
 function meterInfo_(user, p) {
   const o = findOrder_(p.wo_no);
