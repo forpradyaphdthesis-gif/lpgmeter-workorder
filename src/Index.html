@@ -195,7 +195,7 @@ window.addEventListener('error', function (e) {
 const START_PAGE = (function () {   /* GitHub Pages อ่านจาก ?page=register (Apps Script ดูท้ายไฟล์) */
   try { return new URLSearchParams(location.search).get('page') || ''; } catch (e) { return ''; }
 })();
-const APP_VERSION = '2026-12-25.12';
+const APP_VERSION = '2026-12-26.1';
 try { document.getElementById('verTxt').textContent = 'เวอร์ชัน ' + APP_VERSION; } catch (e) {}   // เลขบนหน้า login มาจากตัวแปรนี้เสมอ (กันลืมแก้ในสองที่)
 // Apps Script ตัดข้อความระหว่างเครื่องหมายคอมเมนต์ออกจากสคริปต์ จึงห้ามมีสแลชตามด้วยดอกจันในสตริง (เช่น image/ดอกจัน) ต้องต่อสตริงแบบนี้แทน
 const IMG_ACCEPT = 'image/' + '*';
@@ -723,7 +723,7 @@ const MENU_ = () => {
     exec,
     crMenu(),
     ctMenu(),
-    ['ใบงานของฉัน', [['new', '➕ เปิดใบสั่งงาน'], ['mine', '📋 ใบงานของฉัน', c.myOpen]].concat(ap ? [['approve', '✅ อนุมัติใบงาน', (c.toApprove || 0) + (c.toReview || 0)]] : [])],
+    ['ใบงานของฉัน', [['new', '➕ เปิดใบสั่งงาน'], ['mine', '📋 ใบงานของฉัน', c.myOpen]].concat(ap ? [['approve', '✅ อนุมัติใบงาน', (c.toApprove || 0) + (c.toReview || 0) + (c.toReItem || 0)]] : [])],
     billMenu(),
     ['งานหม้อแปลง', [['tr', '⚡ บันทึกผลการวัดโหลดหม้อแปลง']]],
     invMenu(),
@@ -1529,7 +1529,7 @@ function orderRows(list, emptyMsg) {
       <td class="whitespace-nowrap text-xs">${provDate(o) ? '-' : thDT(o.due_date || o.due_req)}${lateTxt(o) ? `<div class="text-red-700 font-semibold">ล่าช้า ${lateTxt(o)}</div>` : ''}</td>
       <td class="text-xs">${waitAsg(o) ? '<span class="pill bg-amber-100 text-amber-900">รอมอบหมาย</span>' : esc(o.supervisor_name)}</td><td class="text-xs">${o.approver_name ? esc(o.approver_name) : '<span class="text-zinc-400">รอผู้อนุมัติรับงาน</span>'}</td>
       <td class="text-center">${o.pieces}</td>
-      <td>${stPill(o.status, o.merged_to ? 'รวมเข้าใบเดิมแล้ว' : '')} ${prPill(o.priority)}${canCancelRow(o) ? `<div><button class="btn btn-o btn-s text-red-700 mt-1" onclick="event.stopPropagation(); cancelOrder('${esc(o.wo_no)}')">✕ ยกเลิกใบสั่งงาน</button></div>` : ''}</td></tr>`).join('')}
+      <td>${stPill(o.status, o.merged_to ? 'รวมเข้าใบเดิมแล้ว' : '')} ${prPill(o.priority)}${o.re ? `<div class="text-xs mt-1 ${o.re.back ? 'text-red-700' : 'text-amber-800'}">${o.re.back ? 'ใบสั่งย่อยถูกตีกลับ ' + o.re.back + ' รายการ' : 'ใบสั่งย่อยแก้ไขแล้ว รออนุมัติ ' + o.re.wait + ' รายการ'}</div>` : ''}${canCancelRow(o) ? `<div><button class="btn btn-o btn-s text-red-700 mt-1" onclick="event.stopPropagation(); cancelOrder('${esc(o.wo_no)}')">✕ ยกเลิกใบสั่งงาน</button></div>` : ''}</td></tr>`).join('')}
     </tbody></table></div>`;
 }
 function canCancelRow(o) {
@@ -1590,7 +1590,8 @@ function custDraw(box, r, view) {
   box.innerHTML = `<div class="text-xs text-zinc-500 mb-2">พบผู้ใช้ไฟ ${n(r.total)} ราย ค้นจากทุกสถานะและทุกเดือน${r.total > r.groups.length ? ' แสดง ' + r.groups.length + ' รายแรก พิมพ์เพิ่มเพื่อให้แคบลง' : ''}</div>${more}
     <div class="grid gap-2">${r.groups.map(g => custCard(g, view)).join('') || `<div class="text-zinc-400 text-sm p-4 text-center">ไม่พบผู้ใช้ไฟรายนี้ใน${view === 'mine' ? 'ใบงานของฉัน' : 'ใบสั่งงานใดเลย'} ลองพิมพ์ให้สั้นลง</div>`}</div>`;
   const a = box.querySelector('[data-csall]'); if (a) a.onclick = () => { CS.all = CS.mine; go('all'); };
-  box.querySelectorAll('[data-cw]').forEach(b => b.onclick = () => openOrder(b.dataset.cw, b.dataset.cp));
+  box.querySelectorAll('[data-cw]').forEach(b => b.onclick = () => openOrder(b.dataset.cw, b.dataset.cp, b.dataset.cm));
+  box.querySelectorAll('[data-reopen]').forEach(b => b.onclick = () => reopenOrder(b.dataset.reopen));
 }
 /** ผู้ใช้ไฟ 1 ราย: ใบที่ยังไม่ปิดอยู่บนสุด ถ้าปิดหมดแล้วแสดงใบล่าสุด ใบอื่นพับไว้ */
 function custCard(g, view) {
@@ -1611,23 +1612,54 @@ function custRow(r, view) {
       <div class="flex flex-wrap items-center gap-2"><b class="font-mono text-sm">${esc(r.wo_no)}</b>${stPill(r.status)}${view === 'mine' && !r.mine ? '<span class="text-xs text-zinc-600">ใบของทีมอื่น</span>' : ''}</div>
       <div class="text-sm mt-1">${esc(r.title)}</div>
       <div class="text-sm">${r.key ? 'ใบสั่งย่อย PEA <span class="font-mono">' + peaTxt(r.pea) + '</span>: ' : 'ผล: '}<b>${esc(res)}</b>${r.new_pea ? ' · มิเตอร์ใหม่ <span class="font-mono">' + esc(r.new_pea) + '</span>' : ''}</div>
+      ${r.re ? `<div class="mt-1">${reLine(r)}</div>` : ''}${r.edit === 'NO' ? `<div class="text-xs text-zinc-600">แก้ไขได้เฉพาะผู้ควบคุมงานของใบนี้ หรือ หผ.มต.</div>` : ''}
       ${r.fwd ? `<div class="text-xs text-amber-800">รออนุมัติส่งต่อให้ ${esc(r.fwd.supervisor)} (${esc(r.fwd.wo_no)})</div>` : ''}
       <div class="text-xs text-zinc-600">${r.supervisor ? 'ผู้ควบคุมงาน ' + esc(r.supervisor) : 'ยังไม่มอบหมายผู้ควบคุมงาน'}${r.start_at ? ' · ปฏิบัติงาน ' + esc(thDT(r.start_at)) : ''}${r.closed_at ? ' · ปิดใบงาน ' + esc(thDate(r.closed_at)) : ''}</div></div>
-    <button type="button" class="btn btn-o btn-s" data-cw="${esc(r.wo_no)}" data-cp="${esc(r.key)}">เปิดใบสั่งงาน</button></div>`;
+    <div class="flex flex-wrap gap-2">${r.edit === 'WORK' || r.edit === 'FIX' ? `<button type="button" class="btn btn-p btn-s" data-cw="${esc(r.wo_no)}" data-cp="${esc(r.key)}" data-cm="edit">${r.result ? 'แก้ไข' : 'บันทึกผล'}${r.key ? 'ใบสั่งย่อย' : ''}</button>` : r.edit === 'REOPEN' ? `<button type="button" class="btn btn-p btn-s" data-reopen="${esc(r.wo_no)}">แก้ไขใบสั่งงาน</button>` : ''}
+      <button type="button" class="btn btn-o btn-s" data-cw="${esc(r.wo_no)}" data-cp="${esc(r.key)}" data-cm="${r.edit === 'FIX' ? 'see' : ''}">เปิดใบสั่งงาน</button></div></div>`;
+}
+/** ใบที่ไม่มีใบสั่งย่อยและส่งงาน/ปิดแล้ว: เปิดทั้งใบกลับมาแก้ไข แล้วส่งให้ผู้อนุมัติตรวจใหม่ */
+async function reopenOrder(wo) {
+  if (!(await ask('แก้ไขใบสั่งงาน ' + esc(wo), 'ใบนี้ไม่มีใบสั่งย่อย จึงเปิดกลับมาแก้ไขทั้งใบ แก้แล้วต้องกดส่งให้ผู้อนุมัติตรวจและปิดงานใหม่อีกครั้ง', 'เปิดแก้ไข'))) return;
+  call('reopenOrder', { wo_no: wo }).then(() => { invalidate(); refreshCounts(); openOrder(wo); }, err);
+}
+const reLine = i => (i.re_st || i.re) === 'PENDING' ? '<span class="pill bg-amber-100 text-amber-900">แก้ไขหลังปิดงาน รออนุมัติใหม่</span>' : (i.re_st || i.re) === 'RETURNED' ? `<span class="pill bg-red-100 text-red-800">ผู้อนุมัติตีกลับ: ${esc(i.re_note)}</span>` : '';
+const resTxt = r => { const ins = S.boot.inspect[r.inspect]; return r.result === 'FAIL' ? 'ดำเนินการไม่ได้' : ins ? ins + (r.cause ? ': ' + r.cause : '') : r.result ? 'ปฏิบัติงานแล้วเสร็จ' : 'ยังไม่บันทึกผล'; };
+const reOld = i => { try { return JSON.parse(i.re_old || '{}'); } catch (e) { return {}; } };
+/** ใบสั่งย่อยที่แก้ไขหลังปิดงาน: เทียบผลเดิมกับผลที่แก้ และปุ่มของผู้อนุมัติ/ผู้แก้ไข */
+function rePanel(o, i) {
+  const a = reOld(i), wait = i.re_st === 'PENDING', m = x => x.result === 'DONE' && measOf(x) ? measText(measOf(x)) : '', now = o.photos.filter(p => p.pea_no === i.pea_no).map(p => p.photo_id).sort().join();
+  const rows = [['ผล', esc(resTxt(a)), esc(resTxt(i))], ['หมายเหตุ', esc(a.result_note || ''), esc(i.result_note || '')], ['ค่าที่ตรวจวัด', m(a), m(i)], ['มิเตอร์ใหม่', esc(a.new_pea || ''), esc(i.new_pea || '')],
+    ['ใบอ่านหน่วย', a.readings || '', i.readings || '', 1]].filter(r => r[1] !== r[2]);
+  const pic = x => x ? `<div class="w-24 h-24 bg-zinc-100 rounded overflow-hidden text-[10px] text-zinc-500 flex items-center justify-center" data-photo="${esc(x)}">โหลด…</div>` : '-';
+  if ((a.file_id || '') !== (i.file_id || '')) rows.push(['รูปมิเตอร์', pic(a.file_id), pic(i.file_id)]);
+  if ((a.ph || []).slice().sort().join() !== now) rows.push(['รูปอื่น', (a.ph || []).length + ' รูป', (now ? now.split(',').length : 0) + ' รูป (มีการเปลี่ยนรูป)']);
+  return `<div class="border-2 ${wait ? 'border-[#e8a200]' : 'border-[#c92a2a]'} rounded-xl p-3 mb-3" data-re="${esc(i.pea_no)}"><div class="font-bold">ใบสั่งย่อย PEA <span class="font-mono">${peaTxt(i.pea_no)}</span> ${esc(i.cust_name || '')}</div>
+    <div class="mt-1">${reLine(i)}</div><div class="text-xs text-zinc-600 mt-1">แก้ไขโดย ${esc(i.re_by)} ${esc(thDT(i.re_at))} · ใบสั่งย่อยอื่นในใบนี้ยังปิดอยู่เหมือนเดิม</div>
+    ${rows.length ? `<div class="overflow-x-auto"><table class="tbl mt-2"><thead><tr><th></th><th>ที่เคยอนุมัติ</th><th>ที่แก้ไข</th></tr></thead><tbody>${rows.map(r => `<tr><td class="text-xs text-zinc-600">${r[0]}</td><td class="text-sm">${r[3] ? (r[1] ? 'มีข้อมูล' : '-') : r[1] || '-'}</td><td class="text-sm font-semibold">${r[3] ? (r[2] ? 'มีการเปลี่ยนค่า' : '-') : r[2] || '-'}</td></tr>`).join('')}</tbody></table></div>` : '<div class="text-sm mt-2">บันทึกซ้ำโดยไม่มีค่าเปลี่ยน</div>'}
+    <div class="flex flex-wrap gap-2 justify-end mt-3">${o.can.reBack || o.can.fixItem ? '<button type="button" class="btn btn-o" data-rea="UNDO">ใช้ผลเดิม</button>' : ''}${o.can.fixItem ? '<button type="button" class="btn btn-o" data-refix>แก้ไขต่อ</button>' : ''}
+      ${wait && o.can.reBack ? '<button type="button" class="btn btn-y" data-rea="BACK">ตีกลับให้แก้ไข</button>' : ''}${wait && o.can.reOk ? '<button type="button" class="btn btn-g" data-rea="OK">อนุมัติใบสั่งย่อยนี้</button>' : ''}</div></div>`;
 }
 function viewApprove() {
   $('#view').innerHTML = `<div class="grid gap-4">
     <div class="card p-3"><h2 class="font-bold text-lg mb-1">ใบสั่งงานรออนุมัติ (ทั้งหมด)</h2><p class="text-xs text-zinc-500 mb-2">ผู้มีสิทธิ์อนุมัติทุกท่านเห็นรายการนี้ เลือกใบที่จะรับอนุมัติ: กำหนดลำดับความสำคัญ หมวดหมู่ และกำหนดแล้วเสร็จ เมื่อกดอนุมัติ ท่านจะเป็นผู้ติดตามงานและตรวจปิดงานใบนั้น</p><div id="lA">กำลังโหลด…</div></div>
     <div class="card p-3"><h2 class="font-bold text-lg mb-1">งานที่ส่งปิดงานแล้ว รอตรวจสอบ</h2><p class="text-xs text-zinc-500 mb-2">เฉพาะใบที่ท่านอนุมัติ${isHead() ? ' (หผ.มต. และผู้ควบคุมระบบ เห็นทุกใบ)' : ' · ใบของผู้อนุมัติท่านอื่นเปิดปิดงานแทนได้ที่เมนูใบงานทั้งหมด'}: ตรวจรายละเอียดและรูป แล้วปิดงานหรือตีกลับให้แก้ไข</p><div id="lR">กำลังโหลด…</div></div>
+    <div class="card p-3"><h2 class="font-bold text-lg mb-1">ใบสั่งย่อยที่แก้ไขหลังปิดงาน รออนุมัติใหม่</h2><p class="text-xs text-zinc-500 mb-2">อนุมัติเฉพาะใบสั่งย่อยที่แก้ไข ใบสั่งย่อยอื่นในใบเดียวกันยังปิดอยู่ ผู้อนุมัติทุกท่านอนุมัติได้</p><div id="lE">กำลังโหลด…</div></div>
     <div class="card p-3"><h2 class="font-bold text-lg mb-1">งานที่ฉันอนุมัติ กำลังดำเนินการ</h2><p class="text-xs text-zinc-500 mb-2">ใบที่ท่านอนุมัติแล้วและยังไม่ส่งปิดงาน</p><div id="lT">กำลังโหลด…</div></div></div>`;
   cachedCall('listOrders', { view: 'approve' }, l => { $('#lA').innerHTML = orderRows(l, 'ไม่มีใบสั่งงานรออนุมัติ'); }).catch(err);
   cachedCall('listOrders', { view: 'review' }, l => { $('#lR').innerHTML = orderRows(l, 'ไม่มีงานรอตรวจสอบ'); }).catch(err);
+  cachedCall('itemReviews', {}, l => { const bx = $('#lE'); if (!bx) return;
+    bx.innerHTML = l.length ? `<div class="grid gap-2">${l.map((r, k) => `<div class="bl flex flex-wrap items-center gap-3" style="border-left-color:#e8a200"><div class="flex-1 min-w-[14rem]"><div class="font-semibold">${esc(r.name || 'ไม่มีชื่อผู้ใช้ไฟในใบสั่งงาน')}</div>
+      <div class="text-sm">PEA <span class="font-mono">${peaTxt(r.pea_no)}</span> · CA <span class="font-mono">${esc(r.ca || '-')}</span></div><div class="text-sm">${resTxt(r.old) === resTxt(r.now) ? 'ผลคงเดิม: <b>' + esc(resTxt(r.now)) + '</b>' : 'เดิม ' + esc(resTxt(r.old)) + ' แก้เป็น <b>' + esc(resTxt(r.now)) + '</b>'}</div>
+      <div class="text-xs text-zinc-600">${esc(r.wo_no)} ${esc(r.title)} · แก้ไขโดย ${esc(r.by)} ${esc(thDT(r.at))}${r.approver ? ' · ผู้อนุมัติของใบ ' + esc(r.approver) : ''}</div></div><button type="button" class="btn btn-p btn-s" data-rk="${k}">ตรวจและอนุมัติ</button></div>`).join('')}</div>` : '<div class="text-zinc-400 text-sm p-4 text-center">ไม่มีใบสั่งย่อยรออนุมัติใหม่</div>';
+    bx.querySelectorAll('[data-rk]').forEach(b => b.onclick = () => { const r = l[+b.dataset.rk]; openOrder(r.wo_no, r.pea_no, 're'); });
+  }).catch(err);
   cachedCall('listOrders', { view: 'tracking' }, l => { $('#lT').innerHTML = orderRows(l, 'ไม่มีงานที่กำลังติดตาม'); }).catch(err);
 }
 
 /* ===================== รายละเอียดใบสั่งงาน ===================== */
 const EV_LABEL = { CREATE: 'เปิดใบสั่งงาน', EDIT: 'แก้ไขใบสั่งงาน', RESUBMIT: 'แก้ไขและส่งขออนุมัติอีกครั้ง', APPROVE: 'อนุมัติใบสั่งงาน', RETURN: 'ส่งกลับแก้ไขใบสั่งงาน',
-  INV_CANCEL: 'ใบเบิกพัสดุ', SUBMIT: 'บันทึกปิดงาน (ส่งตรวจ)', EDIT_REQ: 'ขอให้ผู้อนุมัติแก้ไขใบสั่งงาน', CLOSE: 'ปิดงาน', REWORK: 'ตีกลับให้แก้ไขงาน', CANCEL: 'ยกเลิก', ADD_ITEMS: 'เพิ่มหมายเลข PEA', MERGE: 'เพิ่มงานซ้ำผู้ใช้ไฟรายเดียวกัน', TRANSFER: 'โอนงานให้ทีมอื่น', FORWARD: 'ขอส่งต่องานให้ช่างอื่น', BILL: 'การปรับปรุงค่าไฟฟ้า (ผบร.)' };
+  INV_CANCEL: 'ใบเบิกพัสดุ', SUBMIT: 'บันทึกปิดงาน (ส่งตรวจ)', EDIT_REQ: 'ขอให้ผู้อนุมัติแก้ไขใบสั่งงาน', CLOSE: 'ปิดงาน', REWORK: 'ตีกลับให้แก้ไขงาน', CANCEL: 'ยกเลิก', ADD_ITEMS: 'เพิ่มหมายเลข PEA', MERGE: 'เพิ่มงานซ้ำผู้ใช้ไฟรายเดียวกัน', TRANSFER: 'โอนงานให้ทีมอื่น', FORWARD: 'ขอส่งต่องานให้ช่างอื่น', BILL: 'การปรับปรุงค่าไฟฟ้า (ผบร.)', RE_EDIT: 'แก้ไขใบสั่งย่อย', RE_OK: 'อนุมัติใบสั่งย่อยที่แก้ไข', RE_BACK: 'ตีกลับใบสั่งย่อยที่แก้ไข', RE_UNDO: 'คืนผลเดิมของใบสั่งย่อย', REOPEN: 'เปิดใบกลับมาแก้ไข' };
 /* ช่องรูป 1 หัวข้อ (ใช้ทั้งรูปปิดงานและรูป WeSafe) */
 function photoSlot(k, ph, editable, max, pea) {
   return `<div class="slot ${ph.length ? 'okk' : ''}" data-kind="${k.code}" data-pea="${esc(pea)}">
@@ -1721,7 +1753,7 @@ function itemEdit(i, o, open) {
       <div class="text-[11px]" data-ipicmsg></div>
       <div class="bg-sky-50/60 border border-sky-200 rounded-lg p-2"><div class="text-xs font-semibold text-sky-900">🦺 WeSafe ${ord ? 'ของใบสั่งงาน' : 'ของ PEA ' + pea} (ทางเลือก บันทึกเพิ่มภายหลังได้)</div>${wsBlock(o, i.pea_no, true)}</div>
       <div class="flex flex-wrap items-center gap-2 justify-end">
-        ${ord ? '' : `<a class="text-xs text-red-600 cursor-pointer mr-auto" data-rmi="${pea}">ลบหมายเลขนี้</a>`}
+        ${ord || !o.can.report ? '' : `<a class="text-xs text-red-600 cursor-pointer mr-auto" data-rmi="${pea}">ลบหมายเลขนี้</a>`}
         <button class="btn btn-p btn-s" data-isave>💾 ${ord ? 'บันทึกผลการตรวจสอบมิเตอร์' : 'บันทึกผล PEA ' + pea}</button></div>
       <div class="text-[11px] text-zinc-500" data-imsg></div></div></div>`;
 }
@@ -1897,7 +1929,7 @@ const RES_LABEL = { DONE: '✓ ปฏิบัติงานแล้วเส�
 function itemView(i, o) {
   const b = S.boot, insCls = { NORMAL: 'bg-green-100 text-green-800', DAMAGED: 'bg-amber-100 text-amber-800', VIOLATION: 'bg-red-100 text-red-800' };
   return `<div class="text-sm border rounded-lg px-2 py-1 ${i.result === 'DONE' ? 'bg-green-50 border-green-200' : i.result === 'FAIL' ? 'bg-red-50 border-red-200' : ''}" data-iv="${esc(i.pea_no)}"><div class="flex flex-wrap items-center gap-2">
-    ${o && i.go_seq ? `<span class="pill bg-[#ede4f7] text-[#5b2c83]">ลำดับ ${esc(i.go_seq)}</span>` : ''}<span class="font-mono">${peaTxt(i.pea_no)}</span>${o ? fwdLine(i) : ''}${i.cust_name || i.cust_ca ? `<span class="text-xs text-zinc-600">${esc(i.cust_name || '')}${i.cust_ca ? (i.cust_name ? ' · ' : '') + 'CA <span class="font-mono">' + esc(i.cust_ca) + '</span>' : ''}</span>` : ''}
+    ${o && i.go_seq ? `<span class="pill bg-[#ede4f7] text-[#5b2c83]">ลำดับ ${esc(i.go_seq)}</span>` : ''}<span class="font-mono">${peaTxt(i.pea_no)}</span>${o ? fwdLine(i) + reLine(i) : ''}${i.cust_name || i.cust_ca ? `<span class="text-xs text-zinc-600">${esc(i.cust_name || '')}${i.cust_ca ? (i.cust_name ? ' · ' : '') + 'CA <span class="font-mono">' + esc(i.cust_ca) + '</span>' : ''}</span>` : ''}
     ${i.result ? `<b class="${i.result === 'DONE' ? 'text-green-700' : 'text-red-700'}">${RES_LABEL[i.result]}</b>` : '<span class="text-xs text-zinc-400">ยังไม่บันทึกผล</span>'}
     ${i.inspect && b.inspect[i.inspect] ? `<span class="pill ${insCls[i.inspect]}">${esc(b.inspect[i.inspect])}${i.cause ? ': ' + esc(i.cause) : ''}</span>` : ''}
     ${i.new_pea ? `<span class="text-xs">มิเตอร์ใหม่ <b class="font-mono">${esc(i.new_pea)}</b></span>` : ''}
@@ -1930,11 +1962,34 @@ function showPhotos(root) {
     }), () => part.forEach(id => need[id].forEach(d => { d.textContent = 'โหลดรูปไม่ได้'; })));
   }
 }
-/** pea = เลื่อนไปที่ใบสั่งย่อยนี้และตีกรอบให้เห็น (เปิดจากผลค้นหาผู้ใช้ไฟ) */
-function openOrder(wo, pea) {
+/* ค้นหาใบสั่งย่อยในใบสั่งงานที่เปิดอยู่ (2026-12-26.1): กรองรายการในหน้าจอ ค่าที่กรอกค้างไว้ในกรอบที่ซ่อนไม่หาย */
+const IQ = { wo: '', q: '' };   // จำคำค้นไว้เมื่อใบเดิมวาดใหม่ (เช่น หลังแนบรูป)
+function itemFindBox(o) {
+  return o.items.length < 2 ? '' : `<div class="my-2"><label class="lb" for="iQ">ค้นหาใบสั่งย่อยในใบนี้</label><input id="iQ" type="search" class="inp" autocomplete="off" placeholder="CA, หมายเลข PEA หรือชื่อ พิมพ์บางส่วนได้"><div id="iQn" class="text-xs text-zinc-600 mt-1" aria-live="polite"></div></div>`;
+}
+/** หลักเดียวกับ custHit_ ใน Code.gs: ทุกคำต้องพบ เลข 0 นำหน้าและขีดไม่มีผล */
+function itemHit(i, q) {
+  const nums = [i.cust_ca, peaTmp(i.pea_no) ? '' : i.pea_no, i.new_pea].filter(Boolean).map(x => String(x).toLowerCase().replace(/[\s-]/g, '')), name = String(i.cust_name || '').toLowerCase();
+  return String(q || '').toLowerCase().split(/\s+/).filter(Boolean).every(t => { const n = t.replace(/-/g, ''), z = /^0+\d+$/.test(n) ? n.replace(/^0+/, '') : '';
+    return name.includes(t) || (!!n && nums.some(x => x.includes(n) || (!!z && x.replace(/^0+/, '').startsWith(z)))); });
+}
+function bindItemFind(el, o, pea) {
+  const q = el.querySelector('#iQ'); if (!q) return;
+  if (IQ.wo !== o.wo_no || pea) { IQ.wo = o.wo_no; IQ.q = ''; }
+  const run = () => {
+    IQ.q = q.value; const on = q.value.trim(), hit = new Set(o.items.filter(i => itemHit(i, on)).map(i => i.pea_no));
+    el.querySelectorAll('[data-item],[data-iv],[data-fwditem]').forEach(x => { if (x.parentElement.closest('[data-item]')) return;
+      const k = x.dataset.item || x.dataset.iv || x.dataset.fwditem; if (k) x.classList.toggle('hidden', !hit.has(k)); });
+    el.querySelector('#iQn').textContent = !on ? '' : hit.size ? `พบ ${hit.size} จาก ${o.items.length} รายการ` : 'ไม่พบในใบสั่งงานนี้ ลองพิมพ์ให้สั้นลง';
+  };
+  q.value = IQ.q; q.oninput = run; if (IQ.q) run();
+}
+/** pea = เลื่อนไปที่ใบสั่งย่อยนี้และตีกรอบให้เห็น (เปิดจากผลค้นหาผู้ใช้ไฟ)
+    mode: 'edit' = เปิดช่องแก้ไขผลของใบสั่งย่อยนี้เลย (ใบที่ส่งงาน/ปิดแล้วแก้ได้เฉพาะใบสั่งย่อยนี้) · 'see' = ดูทั้งใบ มีปุ่มแก้ไขใบสั่งย่อยนี้ · 're' = ไปที่กรอบรออนุมัติใหม่ */
+function openOrder(wo, pea, mode) {
   call('getOrder', { wo_no: wo }).then(o => {
     S.curOrder = o;
-    const b = S.boot, kinds = b.photoKinds;
+    const b = S.boot, kinds = b.photoKinds, fixIt = pea && o.can.fixItem ? o.items.find(i => i.pea_no === pea && !i.fwd) : null, fix = mode === 'edit' && !!fixIt;
     const row = (k, v) => `<div class="flex gap-2 text-sm py-0.5"><div class="w-32 shrink-0 text-zinc-500">${k}</div><div class="flex-1">${v}</div></div>`;
     const photosByKind = k => o.photos.filter(p => p.kind === k && !p.pea_no);
     const noMain = isInsp(o);   // งานตรวจสอบมิเตอร์ (4.5): ไม่ต้องแนบรูปหน้างาน ใช้ผลตรวจสอบ + รูปมิเตอร์แทน
@@ -1970,7 +2025,7 @@ function openOrder(wo, pea) {
       </div>
       ${o.item_type && o.item_type !== 'NONE' ? `<div class="mt-3 border-t pt-2"><div class="flex flex-wrap items-center justify-between gap-2"><div class="font-semibold text-sm">ใบสั่งย่อย: ${esc(b.itemTypes[o.item_type])} จำนวน ${esc(o.item_qty || o.itemCount)} เครื่อง · นับเป็น ${o.pieces} ชิ้นงาน</div>
           ${o.items.length > 1 && (isInsp(o) || o.items.some(i => isSwapForm(o, i))) ? '<button type="button" class="btn btn-o btn-s" data-mformall>🖨️ Export แบบฟอร์มตรวจสอบมิเตอร์ทุกใบ</button>' : ''}</div>
-        ${o.can.report ? '' : `<div class="mt-1 space-y-1">${o.items.map(i => itemView(i, o)).join('') || '<span class="text-xs text-zinc-400">ยังไม่ระบุหมายเลข PEA</span>'}</div>`}</div>` : ''}
+        ${o.can.report ? '' : `${fix ? '' : itemFindBox(o)}<div class="mt-1 space-y-1">${o.items.filter(i => !fix || i !== fixIt).map(i => itemView(i, o)).join('') || (fix ? ' ' : '') || '<span class="text-xs text-zinc-400">ยังไม่ระบุหมายเลข PEA</span>'}</div>`}</div>` : ''}
       ${o.result_detail || o.photos.length || (ordIns && o.orderIns.result && !o.can.report) ? `<div class="mt-3 border-t pt-2"><div class="font-semibold">ผลการปฏิบัติงาน</div>
         ${ordIns && o.orderIns.result && !o.can.report ? `<div class="mt-1"><div class="text-xs text-zinc-500">ผลการตรวจสอบมิเตอร์</div>${itemView(o.orderIns, null)}</div>` : ''}${o.result_detail ? `<div class="text-sm whitespace-pre-line bg-zinc-50 rounded p-2 my-1">${esc(o.result_detail)}</div><div class="text-xs text-zinc-500">ส่งปิดงานล่าสุด ${thDT(o.submitted_at)}</div>` : ''}
         ${!o.can.report ? `<div class="grid sm:grid-cols-2 gap-2 mt-2">${photoGrid(false)}</div>${wsBlock(o, '', false)}` : ''}</div>` : ''}
@@ -1985,9 +2040,14 @@ function openOrder(wo, pea) {
     el.addEventListener('click', e => { const bt = e.target.closest('[data-mform]'); if (!bt) return;
       const pea = bt.dataset.mform, it = pea ? o.items.find(x => x.pea_no === pea) : o.orderIns; if (it) printMeterForm(o, it); });
     el.addEventListener('click', e => { if (e.target.closest('[data-mformall]')) printAllMeterForms(o); });
-    const reload = () => { invalidate(); el.remove(); refreshCounts(); openOrder(wo); };
+    const reload = () => { invalidate(); el.remove(); refreshCounts(); openOrder(wo, fix ? pea : '', fix ? 'edit' : ''); };
     const after = (msg) => { invalidate(); toast(msg); el.remove(); refreshCounts(); go(S.view); };
     let h = '';
+    if (!fix) h += o.items.filter(i => i.re_st).map(i => rePanel(o, i)).join('');
+    if (fixIt && !fix && mode === 'see' && !fixIt.re_st) h += `<div class="flex justify-end mb-3"><button type="button" class="btn btn-p" data-refix="${esc(pea)}">แก้ไขใบสั่งย่อย PEA ${peaTxt(pea)}</button></div>`;
+    if (fix) h += `<div class="border-2 border-[#5b2c83] rounded-xl p-3"><div class="font-bold text-[#5b2c83] mb-1">แก้ไขใบสั่งย่อย</div>
+        <p class="text-sm mb-2">${o.status === 'CLOSED' ? 'ใบสั่งงานนี้ปิดแล้ว เมื่อบันทึกหรือเปลี่ยนรูป เฉพาะใบสั่งย่อยนี้จะกลับไปรอผู้อนุมัติอนุมัติใหม่ ใบสั่งย่อยอื่นยังปิดอยู่เหมือนเดิม' : 'ใบสั่งงานนี้ส่งตรวจแล้ว แก้ไขและบันทึกได้เลย ผู้อนุมัติจะเห็นค่าที่แก้ไขตอนตรวจปิดงาน'}</p>
+        ${fixIt.re_st ? `<div class="mb-2">${reLine(fixIt)}</div>` : ''}<div class="text-xs mb-2" id="locNote"></div><textarea id="rDet" class="hidden"></textarea>${itemEdit(fixIt, o, true)}</div>`;
     if (o.can.approve && !o.supervisor_id) {   // ใบสั่งงานจากคำร้อง (ยังไม่มีผู้ควบคุมงาน): มอบหมายงานในฟอร์มแก้ไข แล้วอนุมัติพร้อมกัน
       h += `<div class="border-2 border-[#5b2c83] rounded-xl p-3"><div class="font-bold text-[#5b2c83] mb-1">มอบหมายงานและอนุมัติ</div>
         <p class="text-xs text-zinc-500 mb-2">เลือกผู้ควบคุมงาน ผู้ปฏิบัติงาน ยานพาหนะ และวันเริ่มงาน แล้วติ๊ก "อนุมัติใบสั่งงานนี้ทันที" ในหน้าเดียวกัน</p>
@@ -2025,6 +2085,7 @@ function openOrder(wo, pea) {
             <div class="text-[11px] text-zinc-500 mt-1">หมายเลขที่เพิ่มจะบันทึกผลแบบเดียวกับใบสั่งย่อยที่เปิดไว้ตั้งแต่ต้น</div></div>
         ${o.items.length ? `<div>
           <p class="text-[11px] text-zinc-500">กด "📝 บันทึกผล" ที่แต่ละหมายเลข กรอกผล แล้วกดบันทึก · <b>ต้องบันทึกอย่างน้อย 1 หมายเลขก่อนส่งปิดงาน</b> · ถ้าบันทึกแล้วบางส่วน กดส่งปิดงานได้ หมายเลขที่ยังไม่บันทึกจะย้ายไปใบสั่งงานใหม่อัตโนมัติ · หมายเลขที่บันทึกแล้ว กด "แก้ไขผล / บันทึก WeSafe" เพื่อแก้ไขหรือเพิ่มรูป WeSafe ได้</p>
+          ${itemFindBox(o)}
           ${o.can.seq ? seqBar('ใบสั่งย่อย') : ''}
           <div class="space-y-2 mt-2" id="iList">${o.items.map(i => itemEdit(i, o)).join('')}</div></div>` : ''}</div>
         ${ordIns ? `<div class="mb-3"><div class="font-semibold text-sm mb-1">ผลการตรวจสอบมิเตอร์ของใบสั่งงานนี้ <span class="text-red-600">*</span></div><div id="oIns" class="one-save">${itemEdit(o.orderIns, o, true)}</div>
@@ -2087,8 +2148,17 @@ function openOrder(wo, pea) {
           .then(r => after('อนุมัติแล้ว กำหนดแล้วเสร็จ ' + thDT(r.due_date)), err);
       };
     }
+    // ใบสั่งย่อยที่แก้ไขหลังปิดงาน
+    act.querySelectorAll('[data-refix]').forEach(x => x.onclick = () => { const k = x.dataset.refix || x.closest('[data-re]').dataset.re; el.remove(); openOrder(wo, k, 'edit'); });
+    act.querySelectorAll('[data-rea]').forEach(x => x.onclick = async () => {
+      const it = o.items.find(i => i.pea_no === x.closest('[data-re]').dataset.re), k = x.dataset.rea; let note = '';
+      if (k === 'BACK') note = await ask('ตีกลับใบสั่งย่อย PEA ' + peaTxt(it.pea_no), '<label class="lb">สิ่งที่ต้องแก้ไข *</label><textarea class="inp" rows="3"></textarea>', 'ตีกลับ', 'btn-r');
+      if (note === null) return;
+      if (k === 'UNDO' && !(await ask('ใช้ผลเดิม', 'ค่าและรูปที่แก้ไขของ PEA ' + peaTxt(it.pea_no) + ' จะถูกยกเลิก กลับไปใช้ผลที่เคยอนุมัติไว้', 'ใช้ผลเดิม', 'btn-r'))) return;
+      call('itemReview', { wo_no: wo, pea_no: it.pea_no, act: k, note: note, seen: it.re_at }).then(r => after({ OK: 'อนุมัติใบสั่งย่อย PEA ' + it.pea_no + ' แล้ว', BACK: 'ตีกลับใบสั่งย่อยแล้ว', UNDO: 'กลับไปใช้ผลเดิมแล้ว' }[k] + invTxt(r)), err);
+    });
     // บันทึกผล
-    if (o.can.report) {
+    if (o.can.report || fix) {
       let loc = null;
       const locNote = el.querySelector('#locNote');
       const askLoc = () => getLocation().then(l => { loc = l; locNote.innerHTML = l ? `<span class="text-green-700">📍 พิกัดปัจจุบัน ${l.lat.toFixed(6)}, ${l.lng.toFixed(6)} (±${l.acc} ม.)</span>` : '<span class="text-amber-700">⚠ ยังไม่ได้รับพิกัด (ตรวจสอบการอนุญาตตำแหน่งในเบราว์เซอร์) รูปจะบันทึกเป็น "ไม่มีพิกัด"</span>'; });
@@ -2111,7 +2181,8 @@ function openOrder(wo, pea) {
             `${thStamp(takenAt)}  ${S.user.name}`,
             loc ? `Lat ${loc.lat.toFixed(6)}  Long ${loc.lng.toFixed(6)}  (±${loc.acc} m)` : 'ไม่มีพิกัด'
           ]);
-          const rec = await call('uploadPhoto', { wo_no: wo, pea_no: pea, kind: kind.code, dataUrl: dataUrl, taken_at: takenAt, lat: loc ? loc.lat : null, lng: loc ? loc.lng : null, acc: loc ? loc.acc : null });
+          const rec = await call('uploadPhoto', { wo_no: wo, pea_no: pea, kind: kind.code, dataUrl: dataUrl, taken_at: takenAt, lat: loc ? loc.lat : null, lng: loc ? loc.lng : null, acc: loc ? loc.acc : null, fix: fix });
+          if (rec && rec.re) Object.assign(fixIt, rec.re);
           if (rec && rec.file_id) photoPut(rec.file_id, dataUrl);
           if (pea) { o.photos.push(rec); invalidate(); (/^SW_/.test(kind.code) ? redrawSw : redrawWs)(pea); toast('บันทึกรูป ' + kind.label + ' แล้ว'); return; }
           sessionStorage.setItem('rDet_' + wo, el.querySelector('#rDet').value);
@@ -2121,7 +2192,8 @@ function openOrder(wo, pea) {
       root.querySelectorAll('[data-rm]').forEach(bn => bn.onclick = () => {
         const ph = o.photos.find(x => x.photo_id === bn.dataset.rm), pea = ph && ph.pea_no;
         sessionStorage.setItem('rDet_' + wo, el.querySelector('#rDet').value);
-        call('removePhoto', { photo_id: bn.dataset.rm }).then(() => {
+        call('removePhoto', { photo_id: bn.dataset.rm, fix: fix }).then(r => {
+          if (r && r.re) Object.assign(fixIt, r.re);
           if (!pea) return reload();
           o.photos = o.photos.filter(x => x.photo_id !== bn.dataset.rm); invalidate(); (/^SW_/.test(ph.kind) ? redrawSw : redrawWs)(pea);
         }, err);
@@ -2289,10 +2361,11 @@ function openOrder(wo, pea) {
               }
             }
           }
-          return call('recordItem', { wo_no: wo, pea_no: it.pea_no, order: ord, meas: res === 'DONE' ? readMeas() : null, readings: sw && res === 'DONE' ? readReadings() : null, new_pea: npea ? npea.value.trim() : '', result: res, note: note, inspect: insp && res === 'DONE' ? ins : '', cause: ins === 'DAMAGED' ? cause : '', dataUrl: pic ? pic.dataUrl : '', lat: pic ? pic.lat : null, lng: pic ? pic.lng : null })
+          return call('recordItem', { wo_no: wo, pea_no: it.pea_no, order: ord, fix: fix, meas: res === 'DONE' ? readMeas() : null, readings: sw && res === 'DONE' ? readReadings() : null, new_pea: npea ? npea.value.trim() : '', result: res, note: note, inspect: insp && res === 'DONE' ? ins : '', cause: ins === 'DAMAGED' ? cause : '', dataUrl: pic ? pic.dataUrl : '', lat: pic ? pic.lat : null, lng: pic ? pic.lng : null })
             .then(r => {
               if (pic && r.file_id) photoPut(r.file_id, pic.dataUrl);
               Object.assign(it, r); invalidate();
+              if (fix) { toast(r.re_st ? 'บันทึก PEA ' + it.pea_no + ' แล้ว รอผู้อนุมัติอนุมัติใหม่' : 'บันทึกผล PEA ' + it.pea_no + ' แล้ว' + invTxt(r)); el.remove(); refreshCounts(); return openOrder(wo, it.pea_no, r.re_st ? 're' : 'see'); }
               const nb = document.createElement('div'); nb.innerHTML = itemEdit(it, o); const n = nb.firstElementChild;
               box.replaceWith(n); bindItem(n); bindUp(n); showPhotos(n); iCnt();
               n.querySelector('[data-imsg]').innerHTML = '<span class="text-green-700">บันทึกแล้ว</span>';
@@ -2304,8 +2377,8 @@ function openOrder(wo, pea) {
         box.querySelector('[data-isave]').onclick = () => doSave().catch(err);
       };
       el.querySelectorAll('[data-item]').forEach(bindItem); iCnt();
-      el.querySelector('#rPeaAdd').onclick = () => { sessionStorage.setItem('rDet_' + wo, el.querySelector('#rDet').value); call('addItems', { wo_no: wo, pea_list: el.querySelector('#rPea').value, item_type: el.querySelector('#rPeaType') ? el.querySelector('#rPeaType').value : '' }).then(r => { toast(`เพิ่ม ${r.added} หมายเลข${r.skipped ? ' (ซ้ำ ' + r.skipped + ')' : ''}`); reload(); }, err); };
-      el.querySelector('#rGo').onclick = async () => {
+      if (!fix) el.querySelector('#rPeaAdd').onclick = () => { sessionStorage.setItem('rDet_' + wo, el.querySelector('#rDet').value); call('addItems', { wo_no: wo, pea_list: el.querySelector('#rPea').value, item_type: el.querySelector('#rPeaType') ? el.querySelector('#rPeaType').value : '' }).then(r => { toast(`เพิ่ม ${r.added} หมายเลข${r.skipped ? ' (ซ้ำ ' + r.skipped + ')' : ''}`); reload(); }, err); };
+      if (!fix) el.querySelector('#rGo').onclick = async () => {
         /* บันทึกกรอบผลที่กรอกไว้แต่ยังไม่ได้กดบันทึก (เช่น ผลการตรวจสอบมิเตอร์) ให้ก่อน แล้วจึงส่งปิดงาน */
         try {
           for (const bx of el.querySelectorAll('[data-item]')) { const cur = el.querySelector(`[data-item="${CSS.escape(bx.dataset.item)}"]`) || bx; if (cur._dirty && cur._dirty()) await cur._save(); }
@@ -2313,6 +2386,7 @@ function openOrder(wo, pea) {
           const fw = o.items.filter(i => i.fwd);
           if (fw.length) throw new Error(`มีใบสั่งย่อย ${fw.length} รายการรออนุมัติส่งต่อ (${[...new Set(fw.map(i => i.fwd.wo_no))].join(', ')}) ส่งปิดงานได้เมื่อผู้อนุมัติอนุมัติแล้ว หรือยกเลิกใบส่งต่อก่อน`);
           const pend = o.items.filter(i => !i.result);
+          const iq = el.querySelector('#iQ'); if (iq && iq.value && pend.length === o.items.length) { iq.value = ''; iq.oninput(); }
           if (pend.length && pend.length === o.items.length) {   // ยังไม่ได้บันทึกเลย: เปิดช่องบันทึกผลของหมายเลขแรกให้ (2026-12-22.4)
             const bx = el.querySelector(`[data-item="${CSS.escape(pend[0].pea_no)}"]`);
             if (bx) { if (bx.querySelector('[data-ibody]').classList.contains('hidden')) bx.querySelector('[data-iedit]').click(); bx.scrollIntoView({ behavior: 'smooth', block: 'start' }); }
@@ -2328,7 +2402,7 @@ function openOrder(wo, pea) {
     }
     // ตรวจงาน
     if (o.can.close) {
-      el.querySelector('#vOk').onclick = () => call('closeOrder', { wo_no: wo, note: el.querySelector('#vNote').value }).then(() => after('ปิดงานเรียบร้อย'), err);
+      el.querySelector('#vOk').onclick = () => call('closeOrder', { wo_no: wo, seen: o.updated_at, note: el.querySelector('#vNote').value }).then(() => after('ปิดงานเรียบร้อย'), err);
       if (o.can.review) el.querySelector('#vRe').onclick = () => call('reworkOrder', { wo_no: wo, note: el.querySelector('#vNote').value }).then(() => after('ตีกลับให้ผู้ปฏิบัติงานแก้ไขแล้ว'), err);
     }
     if (o.can.edit) el.querySelector('#bEdit').onclick = () => { el.remove(); go('new', { order: o }); };
@@ -2345,8 +2419,10 @@ function openOrder(wo, pea) {
       const note = await ask('ยกเลิกใบสั่งงาน ' + esc(wo), '<label class="lb">เหตุผล</label><textarea class="inp" rows="2"></textarea>', 'ยืนยันยกเลิก', 'btn-r');
       if (note === null) return; call('cancelOrder', { wo_no: wo, note: note }).then(r => after('ยกเลิกใบสั่งงานแล้ว' + invTxt(r)), err);
     };
-    if (pea) { const it = [...el.querySelectorAll('[data-item],[data-iv],[data-fwditem]')].find(x => (x.dataset.item || x.dataset.iv || x.dataset.fwditem) === pea);
-      if (it) { it.style.outline = '3px solid var(--p)'; it.style.outlineOffset = '2px'; it.scrollIntoView({ block: 'center' }); } }
+    bindItemFind(el, o, pea);
+    if (mode === 'edit' && !fix && o.can.report) { const bx = [...el.querySelectorAll('[data-item]')].find(x => x.dataset.item === (pea || '')), ed = bx && bx.querySelector('[data-iedit]'); if (ed && bx.querySelector('[data-ibody]').classList.contains('hidden')) ed.click(); }
+    if (pea) { const q = mode === 're' ? '[data-re]' : '[data-item],[data-iv],[data-fwditem]', it = [...el.querySelectorAll(q)].find(x => (x.dataset.re || x.dataset.item || x.dataset.iv || x.dataset.fwditem) === pea);
+      if (it) { it.style.outline = '3px solid var(--p)'; it.style.outlineOffset = '2px'; it.scrollIntoView({ block: mode === 'edit' || mode === 're' ? 'start' : 'center' }); } }
   }, err);
 }
 /** ส่งต่อใบสั่งย่อยให้ช่างควบคุมงานคนอื่น: เลือกผู้รับ + เลือกรายการ → ใบสั่งใหม่รออนุมัติ */
@@ -2797,7 +2873,7 @@ function billPump() {
 }
 window.addEventListener('beforeunload', e => { if (BL.pend.size) { e.preventDefault(); e.returnValue = ''; } });   // ปิดหน้าเว็บขณะยังบันทึกไม่เสร็จ: ให้เบราว์เซอร์ถามก่อน
 /** ล้างข้อมูลของเมนูนี้เมื่อออกจากระบบ */
-function billReset() { CS.mine = CS.all = ''; Object.assign(BL, { tab: 'adj', q: '', q2: '', q3: '', d1: '', d2: '', st: '', rows: null, rows2: [], base: [], queue: [], busy: false }); BL.sel.clear(); BL.pend.clear(); }
+function billReset() { IQ.wo = IQ.q = ''; CS.mine = CS.all = ''; Object.assign(BL, { tab: 'adj', q: '', q2: '', q3: '', d1: '', d2: '', st: '', rows: null, rows2: [], base: [], queue: [], busy: false }); BL.sel.clear(); BL.pend.clear(); }
 /** เปลี่ยนสถานะรายการที่เลือกไว้ ; มีรายการที่จะย้อนสถานะ = ให้ยืนยันก่อน */
 async function billBulk(st) {
   const R = { NEW: 0, ACK: 1, DONE: 2 }, rows = BL.rows.filter(r => BL.sel.has(billK(r))), go2 = rows.filter(r => r.st !== st), back = go2.filter(r => R[r.st] > R[st]);
