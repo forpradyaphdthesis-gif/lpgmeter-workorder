@@ -217,7 +217,7 @@ window.addEventListener('error', function (e) {
 const START_PAGE = (function () {   /* GitHub Pages อ่านจาก ?page=register (Apps Script ดูท้ายไฟล์) */
   try { return new URLSearchParams(location.search).get('page') || ''; } catch (e) { return ''; }
 })();
-const APP_VERSION = '2026-12-26.10';
+const APP_VERSION = '2026-12-26.11';
 try { document.getElementById('verTxt').textContent = 'เวอร์ชัน ' + APP_VERSION; } catch (e) {}   // เลขบนหน้า login มาจากตัวแปรนี้เสมอ (กันลืมแก้ในสองที่)
 // Apps Script ตัดข้อความระหว่างเครื่องหมายคอมเมนต์ออกจากสคริปต์ จึงห้ามมีสแลชตามด้วยดอกจันในสตริง (เช่น image/ดอกจัน) ต้องต่อสตริงแบบนี้แทน
 const IMG_ACCEPT = 'image/' + '*';
@@ -1986,11 +1986,12 @@ const phX = m => Object.assign(isW3(m.mtype) && !m.w3 ? [] : (m.phases || []).sl
 const isElec = a => /^5\((100|6)\)/.test(String(a == null ? '' : a).replace(/\s+/g, ''));
 const nPhaseT = t => t && t !== '1P2W' ? 3 : 1;
 const nPhase = o => nPhaseT(o && o.meter_type);
+const STOP_REQ = ' <span class="text-red-600 hidden" data-stopreq>*</span>';   // บังคับเมื่อเลือกไม่หมุน/ขัดหลัก
 function phaseRows(n, ph, mt) {
   const inp = (key, label, val) => `<label class="block text-[11px] text-zinc-600">${label}<input class="inp !py-1 font-mono" inputmode="decimal" data-m="${key}" value="${val == null ? '' : esc(val)}"></label>`;
   if (isP3(mt)) return phase3Rows(ph, mt);
   return '<div class="grid grid-cols-3 gap-2">' + Array.from({ length: n }, (_, j) => { const x = ph[j] || {}, t = n > 1 ? ' ' + 'ABC'[j] : '';
-    return inp('v' + j, 'แรงดันเฟส' + t + ' (V)', x.v) + inp('i' + j, 'กระแสเฟส' + t + ' (A)', x.i) + inp('pf' + j, 'PF เฟส' + t, x.pf); }).join('') + '</div>';
+    return inp('v' + j, 'แรงดันเฟส' + t + ' (V)', x.v) + inp('i' + j, 'กระแสเฟส' + t + ' (A)' + STOP_REQ, x.i) + inp('pf' + j, 'PF เฟส' + t, x.pf); }).join('') + '</div>';
 }
 /* มิเตอร์ 3 เฟส 4 สาย: ตารางตามแบบฟอร์ม มต.ทม.5 (เฟส A/B/C + รวม) บังคับ V, I, cos θ, คลิปออน ทุกเฟส */
 function phase3Rows(ph, mt) {
@@ -2002,7 +2003,7 @@ function phase3Rows(ph, mt) {
   const lag = j => `<td class="p-0.5"><select class="inp !py-1 !px-1 text-[12px]" data-m="lag${j}">${[['', 'Lag/Lead'], ['LAG', 'Lag'], ['LEAD', 'Lead']].map(([k, t]) => `<option value="${k}" ${k === ((ph[j] || {}).lag || '') ? 'selected' : ''}>${t}</option>`).join('')}</select></td>`;
   const out = (key) => j => `<td class="text-center font-mono text-[12px] text-[#5b2c83]" data-${key}="${j}">-</td>`;
   return `<div class="overflow-x-auto"><table class="w-full text-sm"><thead><tr class="text-[11px] text-zinc-500"><th></th>${(w3 ? ['A (ab)', 'B', 'C (cb)'] : ['เฟส A', 'เฟส B', 'เฟส C']).map(x => `<th>${x}</th>`).join('')}<th>รวม</th></tr></thead><tbody>
-    ${row(w3 ? 'แรงดันสาย (V)<br>Vab / Vca / Vcb' : 'แรงดันเฟส (V) ' + req, 'v')}${row('กระแสเฟส (A) ' + req, 'i')}${row(w3 ? 'cos θ ab / cos θ cb' : 'cos θ ระหว่าง V กับ I ' + req, 'pf', ac(cellK('pf')))}${row('Lag / Lead', '', ac(lag))}
+    ${row(w3 ? 'แรงดันสาย (V)<br>Vab / Vca / Vcb' : 'แรงดันเฟส (V) ' + req, 'v')}${row('กระแสเฟส (A) ' + (req || STOP_REQ), 'i')}${row(w3 ? 'cos θ ab / cos θ cb' : 'cos θ ระหว่าง V กับ I ' + req, 'pf', ac(cellK('pf')))}${row('Lag / Lead', '', ac(lag))}
     ${row('มุม θ (องศา)', '', out('ang'))}${row('กิโลวัตต์ (kW) = V×I×cos θ', '', out('pk'), '<b class="text-[#5b2c83]" data-pkt>-</b>')}
     ${row('คลิปออนกิโลวัตต์ (kW) ' + req, 'clip', ac(cellK('clip')), '<b class="text-[#5b2c83]" data-ckt>-</b>')}</tbody></table></div>
     ${isCT(mt) ? `<div class="mt-2 border-t border-amber-200 pt-2"><div class="text-[11px] font-semibold">อุปกรณ์ประกอบ CT/PT <span class="font-normal text-zinc-500">(ไม่บังคับ) กรอกแรงดัน กระแส และ kW ทุกช่องเป็นด้านเดียวกัน ระบบไม่คูณอัตราส่วน CT/PT ให้</span></div>
@@ -2013,7 +2014,7 @@ function phase3Rows(ph, mt) {
 function calcMeas(m) {
   const elec = isElec(m.amp), stop = !elec && !!m.stop, kw = stop ? 0 : elec || m.revs === '' ? null : calcKw(m.revs, m.k, m.sec), pkw = calcPkw(elems(m.mtype, m.phases)), r = { kw, pkw };
   const ok = x => x !== '' && x != null && isFinite(+x);
-  if (stop) { r.mkw = 0; r.src = 'มิเตอร์ไม่หมุน'; }
+  if (stop) { r.mkw = 0; r.src = STOP_TXT; }
   else if (isP3(m.mtype) || elec) { r.mkw = ok(m.c093) ? +m.c093 : kw; r.src = ok(m.c093) ? 'Code ' + (m.ccode || '093') : kw != null ? 'จับรอบ' : ''; }
   if (isP3(m.mtype)) {
     r.ph = m.phases.map(x => ok(x.v) && ok(x.i) && ok(x.pf) ? x.v * x.i * x.pf / 1000 : null);
@@ -2024,8 +2025,9 @@ function calcMeas(m) {
   if (stop) r.err = -100;
   return r;
 }
-function sumBox(mt, elec) {
+function sumBox(mt, elec, lite) {
   const p3 = isP3(mt), n = nPhaseT(mt);
+  if (lite) return `<div>ค่าที่ได้จากการจับรอบ (kW) = <b class="font-mono text-[#5b2c83]" data-kw>-</b></div><div>ความคลาดเคลื่อน (%Error) = <b class="font-mono" data-err>-</b></div>`;
   return `${elec ? '' : `<div>ค่าที่ได้จากการจับรอบ (kW) = <b class="font-mono text-[#5b2c83]" data-kw>-</b>
         <div class="text-[10px] text-zinc-500">= (จำนวนรอบ / ค่าคงที่การหมุน) / (ระยะเวลา (วินาที) / 3600)</div></div>`}
       ${p3 || elec ? `<div>กิโลวัตต์มิเตอร์ที่ใช้เทียบ (kW) = <b class="font-mono text-[#5b2c83]" data-mkw>-</b>
@@ -2090,7 +2092,12 @@ function bindCombo(w, onChange) {
     else { toast('"' + q.value + '" ไม่อยู่ในรายการ กรุณาเลือกจากรายการ' + (oth ? ' หรือเลือก อื่นๆ แล้วระบุ' : ''), 'warn'); q.value = shown; } };
   if (oth) oth.oninput = () => set(oth.value.trim());
 }
-const stopLabel = on => on ? '✓ มิเตอร์ไม่หมุน (กดอีกครั้งเพื่อยกเลิก)' : '⛔ มิเตอร์ไม่หมุน';
+/* มิเตอร์ไม่หมุน/ขัดหลัก (2026-12-26.11): กรอกแค่หน่วยปัจจุบันและกระแสแต่ละเฟส ผลเดิมที่บันทึกเป็น "มิเตอร์ไม่หมุน" ใช้ข้อความเดียวกัน
+   stopOld = ผลเดิมก่อนเวอร์ชันนี้ที่มีแรงดัน/PF/คลิปออนอยู่ ยังแสดงช่องเหล่านั้นให้ ค่าที่วัดไว้ไม่หาย */
+const STOP_TXT = 'มิเตอร์ไม่หมุน/ขัดหลัก';
+const stopOld = m => !!(m && m.stop && (m.phases || []).some(x => [x.v, x.pf, x.clip].some(y => y !== '' && y != null)));
+const stopMiss = m => (m.reading === '' ? ['หน่วยปัจจุบัน'] : []).concat(m.phases.map((x, j, a) => x.i === '' && !(isW3(m.mtype) && j === 1) ? 'กระแส' + (a.length > 1 ? 'เฟส ' + 'ABC'[j] : '') : '').filter(Boolean));
+const stopLabel = on => on ? '✓ ' + STOP_TXT + ' (กดอีกครั้งเพื่อยกเลิก)' : '⛔ ' + STOP_TXT;
 function measBox(i, o) {
   const m = measOf(i) || {}, mt = mtypeOf(i, o), n = nPhaseT(mt), elec = isElec(m.amp), stop = !!m.stop && !elec, off = elec || stop, ph = m.phases || [], v = x => x == null ? '' : esc(x);
   const inp = (key, label, val) => `<label class="block text-[11px] text-zinc-600">${label}<input class="inp !py-1 font-mono" inputmode="decimal" data-m="${key}" value="${v(val)}"></label>`;
@@ -2102,15 +2109,15 @@ function measBox(i, o) {
     <div><div class="text-[11px] text-zinc-600 mb-1">ประเภทมิเตอร์ <span class="text-red-600">*</span></div><input type="hidden" data-m="mtype" value="${v(mt)}">
       <div class="flex flex-wrap gap-1" data-mtsel>${Object.keys(S.boot.meterTypes).map(k => `<button type="button" class="btn btn-s ${mt === k ? 'btn-p' : 'btn-o'}" data-mtv="${k}">${esc(S.boot.meterTypes[k])}</button>`).join('')}</div></div>
     <div class="grid grid-cols-2 gap-2">${comboBox('brand', 'ผลิตภัณฑ์ของมิเตอร์', m.brand)}${comboBox('amp', 'ขนาดของมิเตอร์ (กระแส แอมป์)', m.amp)}</div>
-    <div class="grid grid-cols-2 gap-2">${inp('reading', 'หน่วยปัจจุบัน (kWh)', m.reading)}${inp('k', 'ค่าคงที่การหมุน (รอบ/kWh)', m.k)}</div>
-    <div data-phrows>${phaseRows(n, phX(Object.assign({}, m, { mtype: mt })), mt)}</div>
-    <div class="${elec || isP3(mt) ? '' : 'hidden'}" data-c93><div class="text-[11px] text-zinc-600">กิโลวัตต์ที่อ่านจากหน้าจอมิเตอร์ Code 093 หรือ 097 (kW) <span class="text-zinc-500" data-c93n>${c93Note(elec)}</span></div>
-      <div class="flex gap-2 text-[11px]"><select class="inp !py-1 !w-28 shrink-0" data-m="ccode" ${stop ? 'disabled' : ''}>${['093', '097'].map(k => `<option value="${k}" ${k === (m.ccode || '093') ? 'selected' : ''}>Code ${k}</option>`).join('')}</select>
-        <input class="inp !py-1 font-mono flex-1 min-w-0" inputmode="decimal" placeholder="kW" data-m="c093" ${stop ? 'disabled' : ''} value="${v(m.c093)}"></div></div>
-    <div class="text-[11px] bg-zinc-100 text-zinc-700 rounded-lg px-2 py-1.5 ${elec ? '' : 'hidden'}" data-nopulse>มิเตอร์ 5(100) และ 5(6) เป็นมิเตอร์อิเล็กทรอนิกส์ จับรอบการหมุนไม่ได้${elec && m.revs !== '' && m.revs != null ? `<div class="text-amber-800">ผลเดิมบันทึกจากการจับรอบไว้ (${fmtN(m.revs)} รอบ / ${fmtN(m.sec, 1)} วินาที = ${fmtN(m.kw)} kW) เมื่อบันทึกใหม่จะใช้ค่าจาก Code 093/097 แทน</div>` : ''}</div>
     <div class="border-t border-amber-200 pt-2 ${elec ? 'hidden' : ''}" data-stopbox><input type="hidden" data-m="stop" value="${stop ? '1' : ''}">
       <button type="button" class="btn btn-s ${stop ? 'btn-r' : 'btn-o'}" data-stop aria-pressed="${stop}">${stopLabel(stop)}</button>
-      <div class="text-[11px] bg-red-50 text-red-700 rounded-lg px-2 py-1.5 mt-1 ${stop ? '' : 'hidden'}" data-stopn>ไม่ต้องจับรอบการหมุน ระบบให้ kW จากการจับรอบ = 0 และ %Error = -100% ส่วน kW จากการวัดคำนวณจากแรงดัน กระแส และ PF ที่กรอก<div class="font-semibold hidden" data-stopw>⚠ kW จากการวัดเป็น 0 (ไม่มีโหลด) มิเตอร์อาจไม่หมุนตามปกติ กรุณาตรวจสอบโหลดก่อนบันทึก</div></div></div>
+      <div class="text-[11px] bg-red-50 text-red-700 rounded-lg px-2 py-1.5 mt-1 ${stop ? '' : 'hidden'}" data-stopn>ไม่ต้องจับรอบและไม่ต้องวัดแรงดัน กรอกแค่<b>หน่วยปัจจุบัน</b>และ<b>กระแสแต่ละเฟส</b> ระบบให้ kW จากการจับรอบ = 0 และ %Error = -100%<div class="font-semibold hidden" data-stopw>⚠ กระแสเป็น 0 ทุกเฟส (ไม่มีโหลด) มิเตอร์อาจไม่หมุนตามปกติ กรุณาตรวจสอบโหลดก่อนบันทึก</div></div></div>
+    <div class="grid grid-cols-2 gap-2">${inp('reading', 'หน่วยปัจจุบัน (kWh)' + STOP_REQ, m.reading)}${inp('k', 'ค่าคงที่การหมุน (รอบ/kWh)', m.k)}</div>
+    <div data-phrows>${phaseRows(n, phX(Object.assign({}, m, { mtype: mt })), mt)}</div>
+    <div class="${elec || isP3(mt) ? '' : 'hidden'}" data-c93><div class="text-[11px] text-zinc-600">กิโลวัตต์ที่อ่านจากหน้าจอมิเตอร์ Code 093 หรือ 097 (kW) <span class="text-zinc-500" data-c93n>${c93Note(elec)}</span></div>
+      <div class="flex gap-2 text-[11px]"><select class="inp !py-1 !w-28 shrink-0" data-m="ccode" >${['093', '097'].map(k => `<option value="${k}" ${k === (m.ccode || '093') ? 'selected' : ''}>Code ${k}</option>`).join('')}</select>
+        <input class="inp !py-1 font-mono flex-1 min-w-0" inputmode="decimal" placeholder="kW" data-m="c093" value="${v(m.c093)}"></div></div>
+    <div class="text-[11px] bg-zinc-100 text-zinc-700 rounded-lg px-2 py-1.5 ${elec ? '' : 'hidden'}" data-nopulse>มิเตอร์ 5(100) และ 5(6) เป็นมิเตอร์อิเล็กทรอนิกส์ จับรอบการหมุนไม่ได้${elec && m.revs !== '' && m.revs != null ? `<div class="text-amber-800">ผลเดิมบันทึกจากการจับรอบไว้ (${fmtN(m.revs)} รอบ / ${fmtN(m.sec, 1)} วินาที = ${fmtN(m.kw)} kW) เมื่อบันทึกใหม่จะใช้ค่าจาก Code 093/097 แทน</div>` : ''}</div>
     <fieldset class="space-y-2 min-w-0 ${off ? 'opacity-40' : ''}" data-pulse ${off ? 'disabled' : ''}>
     <div class="border-t border-amber-200 pt-2"><div class="text-[11px] text-zinc-600 mb-1">จับเวลาจานหมุน: กดเริ่มเมื่อจานผ่านเครื่องหมาย กดหยุดเมื่อครบจำนวนรอบที่นับ</div>
       <div class="flex flex-wrap items-center gap-2"><button type="button" class="btn btn-g btn-s" data-sw>▶ เริ่มจับเวลา</button><button type="button" class="btn btn-o btn-s" data-swr>รีเซ็ต</button>
@@ -2126,8 +2133,9 @@ function measBox(i, o) {
 function measText(m) {
   if (!m) return '';
   if (m.mtype || m.brand) return `${m.mtype && S.boot.meterTypes[m.mtype] ? esc(S.boot.meterTypes[m.mtype]) + ' · ' : ''}${m.brand ? esc(m.brand) + ' ' : ''}${m.amp ? esc(m.amp) + ' A · ' : ''}` + measText(Object.assign({}, m, { mtype: '', brand: '' }));
+  if (m.stop && !stopOld(m)) return `หน่วย ${fmtN(m.reading)} · กระแส ${(m.phases || []).map((x, j, a) => `${a.length > 1 ? 'ABC'[j] + ': ' : ''}${fmtN(x.i)} A`).join(' | ')} · <b class="text-red-700">${STOP_TXT}</b> · %Error <b>-100%</b>`;
   const ph = (m.phases || []).map((x, j, a) => `${a.length > 1 ? 'ABC'[j] + ': ' : ''}${fmtN(x.v)} V ${fmtN(x.i)} A ${isP3(m.mtype) ? 'cos θ' : 'PF'} ${fmtN(x.pf)}${x.clip !== undefined ? ' คลิปออน ' + fmtN(x.clip) + ' kW' : ''}`).join(' | ');
-  const pulse = m.stop ? ' · <b class="text-red-700">มิเตอร์ไม่หมุน</b>' : isElec(m.amp) && (m.revs === '' || m.revs == null) ? '' : ` · ${fmtN(m.revs)} รอบ/${fmtN(m.sec, 1)} วิ`;
+  const pulse = m.stop ? ` · <b class="text-red-700">${STOP_TXT}</b>` : isElec(m.amp) && (m.revs === '' || m.revs == null) ? '' : ` · ${fmtN(m.revs)} รอบ/${fmtN(m.sec, 1)} วิ`;
   if (isP3(m.mtype) && m.mkw !== undefined) return `หน่วย ${fmtN(m.reading)} · ${ph} · K ${fmtN(m.k)} รอบ/kWh${pulse}${m.c093 !== '' && m.c093 != null ? ' · Code ' + (m.ccode || '093') + ' ' + fmtN(m.c093) + ' kW' : ''} · kW มิเตอร์ <b>${fmtN(m.mkw)}</b> · คำนวณรวม <b>${fmtN(m.pkw)} kW</b> · คลิปออนรวม <b>${fmtN(m.ckw)} kW</b> · %Error <b>${m.err === '' || m.err == null ? '-' : fmtN(m.err, 2) + '%'}</b>`;
   return `หน่วย ${fmtN(m.reading)} · ${ph} · K ${fmtN(m.k)} รอบ/kWh${pulse} · ${m.ksrc === 'C093' ? `Code ${m.ccode || '093'} <b>${fmtN(m.c093)} kW</b>` : `จับรอบ <b>${m.kw === '' || m.kw == null ? '-' : fmtN(m.kw)} kW</b>`} · วัด <b>${m.pkw === '' || m.pkw == null ? '-' : fmtN(m.pkw)} kW</b> · %Error <b>${m.err === '' || m.err == null ? '-' : fmtN(m.err, 2) + '%'}</b>`;
 }
@@ -2512,7 +2520,10 @@ function openOrder(wo, pea, mode) {
           out[g.dataset.rdg] = { at: g.querySelector('[data-rat]').value.replace('T', ' '), method: g.querySelector('[data-rmd]').value.trim(), v: v,
             err: [...g.querySelectorAll('[data-re]:checked')].map(x => x.dataset.re), warn: [...g.querySelectorAll('[data-rw]:checked')].map(x => x.dataset.rw) }; }); return out; };
         const mb = box.querySelector('[data-meas]');
-        const readMeas = () => { if (!mb) return null; const g = k => { const x = mb.querySelector(`[data-m="${k}"]`); return x ? x.value.trim().replace(/,/g, '') : ''; };
+        const old = measOf(it), wasStop = !!(old && old.stop), keepV = stopOld(old);
+        /* ค่าที่ใช้จริง: เลือกไม่หมุน/ขัดหลัก = ตัดแรงดัน PF คลิปออนที่ค้างในช่องซึ่งซ่อนอยู่ */
+        const readMeas = () => { const m = readAll(); if (m && m.stop && !isElec(m.amp) && !keepV) m.phases.forEach(x => { x.v = x.pf = ''; if ('clip' in x) x.clip = x.lag = ''; }); return m; };
+        const readAll = () => { if (!mb) return null; const g = k => { const x = mb.querySelector(`[data-m="${k}"]`); return x ? x.value.trim().replace(/,/g, '') : ''; };
           const gt = k => { const x = mb.querySelector(`[data-m="${k}"]`); return x ? x.value.trim() : ''; };
           return { brand: gt('brand'), model: gt('model'), amp: gt('amp'), volt: gt('volt'), seal1: gt('seal1'), seal1no: gt('seal1no'), seal1st: gt('seal1st'),
             seal2: gt('seal2'), seal2no: gt('seal2no'), seal2st: gt('seal2st'), lag: gt('lag'), newseal: gt('newseal'), mtype: gt('mtype'), reading: g('reading'), k: g('k'), revs: g('revs'), sec: g('sec'), stop: gt('stop') === '1', c093: g('c093'), ccode: gt('ccode') || '093', ct: gt('ct'), pt: gt('pt'), mult: gt('mult'), trva: gt('trva'), side: gt('side'),
@@ -2520,14 +2531,14 @@ function openOrder(wo, pea, mode) {
         const upKw = () => { if (!mb) return; const m = readMeas(), c = calcMeas(m), kw = c.kw, pkw = c.pkw, k3 = x => x == null ? '-' : x.toFixed(3);
           const put = (k, v) => { const x = mb.querySelector(k); if (x) x.textContent = v; };
           put('[data-kw]', kw == null ? '-' : kw.toFixed(3) + ' kW'); put('[data-mkw]', c.mkw == null ? '-' : c.mkw.toFixed(3) + ' kW (' + c.src + ')');
-          mb.querySelector('[data-pkw]').textContent = pkw == null ? '-' : pkw.toFixed(3) + ' kW';
+          put('[data-pkw]', pkw == null ? '-' : pkw.toFixed(3) + ' kW');
           if (c.ph) {
             mb.querySelectorAll('[data-pk]').forEach(x => x.textContent = k3(c.ph[+x.dataset.pk]));
             mb.querySelectorAll('[data-ang]').forEach(x => { const a = c.ang[+x.dataset.ang]; x.textContent = a == null ? '-' : a.toFixed(1) + '°'; });
             mb.querySelector('[data-pkt]').textContent = k3(pkw); mb.querySelector('[data-ckt]').textContent = k3(c.ckw);
-            mb.querySelector('[data-ckw]').textContent = c.ckw == null ? '-' : c.ckw.toFixed(3) + ' kW';
+            put('[data-ckw]', c.ckw == null ? '-' : c.ckw.toFixed(3) + ' kW');
           }
-          mb.querySelector('[data-stopw]').classList.toggle('hidden', pkw !== 0);
+          mb.querySelector('[data-stopw]').classList.toggle('hidden', !elems(m.mtype, m.phases).every(x => x.i !== '' && +x.i === 0));
           const e = c.err, ee = mb.querySelector('[data-err]');
           ee.textContent = e == null ? '-' : (e > 0 ? '+' : '') + e.toFixed(2) + ' %'; ee.className = 'font-mono ' + (e == null ? '' : Math.abs(e) > 2.5 ? 'text-red-700' : 'text-green-700'); };
         let setElec = () => {};
@@ -2535,23 +2546,26 @@ function openOrder(wo, pea, mode) {
           mb.addEventListener('input', e => { if (e.target.closest('[data-m]')) upKw(); });
           // เลือกประเภทมิเตอร์: จำนวนเฟสของ V/I/PF เปลี่ยนตาม (คงค่าที่กรอกไว้)
           mb.querySelectorAll('[data-mtv]').forEach(bt => bt.onclick = () => {
-            const cur = readMeas(); mb.querySelector('[data-m="mtype"]').value = bt.dataset.mtv; dirty = true;
+            const cur = readAll(); mb.querySelector('[data-m="mtype"]').value = bt.dataset.mtv; dirty = true;
             mb.querySelectorAll('[data-mtv]').forEach(x => x.className = 'btn btn-s ' + (x === bt ? 'btn-p' : 'btn-o'));
             mb.querySelector('[data-phrows]').innerHTML = phaseRows(nPhaseT(bt.dataset.mtv), Object.assign(phX(Object.assign({}, cur, { mtype: '' })), isW3(cur.mtype) !== isW3(bt.dataset.mtv) ? cur.phases.map(x => ({ i: x.i })) : {}), bt.dataset.mtv);   // สลับ 3 สาย/4 สาย: แรงดันสายกับแรงดันเฟสใช้แทนกันไม่ได้
             setElec();
           });
           let t0 = null, tm = null;
           setElec = () => {   // 5(100)/5(6) = ปิดการจับรอบ เปิดช่อง Code 093/097 ; ค่าที่จับรอบไว้คงอยู่ในช่อง เผื่อเลือกขนาดผิดแล้วเปลี่ยนกลับ
-            const m = readMeas(), on = isElec(m.amp), stop = m.stop && !on, off = on || stop, pb = mb.querySelector('[data-pulse]'), sb = mb.querySelector('[data-stop]');
+            const m = readMeas(), on = isElec(m.amp), stop = m.stop && !on, off = on || stop, lite = stop && !keepV, pb = mb.querySelector('[data-pulse]'), sb = mb.querySelector('[data-stop]');
             if (off && t0 != null) mb.querySelector('[data-swr]').onclick();
-            pb.disabled = off; pb.classList.toggle('opacity-40', off); mb.querySelector('[data-nopulse]').classList.toggle('hidden', !on);
-            mb.querySelector('[data-c93]').classList.toggle('hidden', !(on || isP3(m.mtype))); mb.querySelector('[data-c93n]').textContent = c93Note(on);
+            pb.disabled = off; pb.classList.toggle('opacity-40', off); pb.classList.toggle('hidden', stop); mb.querySelector('[data-nopulse]').classList.toggle('hidden', !on);
+            mb.querySelector('[data-c93]').classList.toggle('hidden', stop || !(on || isP3(m.mtype))); mb.querySelector('[data-c93n]').textContent = c93Note(on);
             mb.querySelector('[data-stopbox]').classList.toggle('hidden', on); mb.querySelector('[data-stopn]').classList.toggle('hidden', !stop);
             sb.textContent = stopLabel(stop); sb.className = 'btn btn-s ' + (stop ? 'btn-r' : 'btn-o'); sb.setAttribute('aria-pressed', String(!!stop));
-            ['c093', 'ccode'].forEach(k => { mb.querySelector(`[data-m="${k}"]`).disabled = stop; });
-            mb.querySelector('[data-sum]').innerHTML = sumBox(m.mtype, on); upKw();
+            /* ซ่อนทุกช่องที่ไม่ต้องกรอก เหลือหน่วยปัจจุบันและกระแสแต่ละเฟส */
+            mb.querySelector('[data-m="k"]').closest('label').classList.toggle('hidden', stop);
+            mb.querySelectorAll('[data-phrows] [data-m], [data-phrows] [data-ang], [data-phrows] [data-pk]').forEach(x => { if (!x.dataset.m || /^(v|pf|clip|lag)\d$/.test(x.dataset.m)) x.closest('tr,label').classList.toggle('hidden', lite); });
+            mb.querySelectorAll('[data-stopreq]').forEach(x => x.classList.toggle('hidden', !stop));
+            mb.querySelector('[data-sum]').innerHTML = sumBox(m.mtype, on, lite); upKw();
           };
-          /* มิเตอร์ไม่หมุน: ปิดการจับรอบ (และ Code 093/097) kW จากการจับรอบ = 0, %Error = -100 ; กดซ้ำ = ยกเลิก ค่าที่กรอกไว้เดิมกลับมา */
+          /* มิเตอร์ไม่หมุน/ขัดหลัก: ซ่อนการจับรอบ แรงดัน PF คลิปออน และ Code 093/097 ; kW จากการจับรอบ = 0, %Error = -100 ; กดซ้ำ = ยกเลิก ค่าที่กรอกไว้เดิมกลับมา */
           mb.querySelector('[data-stop]').onclick = () => { const h = mb.querySelector('[data-m="stop"]'); h.value = h.value === '1' ? '' : '1'; dirty = true; setElec(); };
           mb.querySelectorAll('[data-cb]').forEach(w => bindCombo(w, setElec));
           const sw = mb.querySelector('[data-sw]'), swt = mb.querySelector('[data-swt]'), secEl = mb.querySelector('[data-m="sec"]');
@@ -2563,7 +2577,7 @@ function openOrder(wo, pea, mode) {
           };
           mb.querySelector('[data-swr]').onclick = () => { clearInterval(tm); t0 = null; swt.textContent = '0.0'; secEl.value = ''; sw.textContent = '▶ เริ่มจับเวลา'; sw.className = 'btn btn-g btn-s'; upKw(); };
           secEl.addEventListener('input', () => { if (t0 == null) swt.textContent = secEl.value ? (+secEl.value || 0).toFixed(1) : '0.0'; });
-          upKw();
+          setElec();
         }
         /* เติมข้อมูลมิเตอร์ที่มีในฐานข้อมูล (2026-12-26.3): เฉพาะช่องที่ยังว่างของรายการที่ยังไม่เคยบันทึกค่า แก้ไขได้ และไม่นับเป็นการแก้ไขของผู้ใช้ */
         if (mb && !measOf(it) && !isSwapForm(o, it)) box._fill = d => {
@@ -2612,7 +2626,8 @@ function openOrder(wo, pea, mode) {
             if (mm && (sw || !['มิเตอร์หาย', 'มิเตอร์ถูกสับเปลี่ยนแล้ว ก่อนตรวจสอบ'].includes(cause))) {
               const miss = [!mm.mtype ? 'ประเภทมิเตอร์' : '', !mm.brand ? 'ผลิตภัณฑ์ของมิเตอร์' : '', !mm.amp ? 'ขนาดของมิเตอร์' : ''].filter(Boolean);
               if (miss.length) return bad('กรุณากรอก' + miss.join(' และ ') + ' (' + label + ')');
-              if (mm.mtype === '3P4W') {
+              if (mm.stop && !isElec(mm.amp)) { const ms = wasStop ? [] : stopMiss(mm); if (ms.length) return bad(STOP_TXT + ' กรุณากรอก: ' + ms.join(', ') + ' (' + label + ')'); }
+              else if (mm.mtype === '3P4W') {
                 const ms = []; mm.phases.forEach((x, j) => { const t = ' เฟส ' + 'ABC'[j]; if (x.v === '') ms.push('แรงดัน' + t); if (x.i === '') ms.push('กระแส' + t); if (x.pf === '') ms.push('cos θ' + t); if (x.clip === '') ms.push('คลิปออนกิโลวัตต์' + t); });
                 if (ins === 'NORMAL' && calcMeas(mm).mkw == null) ms.push(isElec(mm.amp) ? 'kW ที่ Code 093 หรือ 097' : 'kW มิเตอร์ (จับรอบ หรือ Code 093/097)');
                 if (ms.length) return bad('มิเตอร์ 3 เฟส 4 สาย กรุณากรอก: ' + ms.join(', ') + ' (' + label + ')');
@@ -2990,7 +3005,7 @@ function meterFormHtml(o, i, cust) {
   const ins = i.inspect || '', insLab = b.inspect[ins] || '';
   const signers = o.signers || [o.supervisor_name].filter(Boolean);   // ผู้ควบคุมงาน + ผู้ปฏิบัติงานที่เป็นพนักงาน/ลูกจ้าง ไม่เกิน 2 คน (จากเซิร์ฟเวอร์)
   const lines = [insLab ? insLab + (i.cause ? ' : ' + i.cause : '') : '', i.result_note || '',
-    m.err !== '' && m.err != null ? m.stop ? `มิเตอร์ไม่หมุน ความคลาดเคลื่อน ${n(m.err, 2)} % (kW จากการจับรอบ 0 / kW จากการวัด ${n(m.pkw, 3) || '-'})` : `ความคลาดเคลื่อน ${n(m.err, 2)} % (kW ${c93 ? 'จาก Code ' + (m.ccode || '093') : 'จากการจับรอบ'} ${n(c93 ? m.c093 : m.kw, 3)} / kW จากการวัด ${n(m.pkw, 3)})` : '',
+    m.err !== '' && m.err != null ? m.stop ? `${STOP_TXT} ความคลาดเคลื่อน ${n(m.err, 2)} %${!n(m.pkw, 3) ? '' : ` (kW จากการจับรอบ 0 / kW จากการวัด ${n(m.pkw, 3)})`}` : `ความคลาดเคลื่อน ${n(m.err, 2)} % (kW ${c93 ? 'จาก Code ' + (m.ccode || '093') : 'จากการจับรอบ'} ${n(c93 ? m.c093 : m.kw, 3)} / kW จากการวัด ${n(m.pkw, 3)})` : '',
     `อ้างอิงใบสั่งงาน ${o.wo_no}${o.cust_addr && !cust ? ' · ' + o.cust_addr : cust && cust.addr ? ' · ' + cust.addr : ''}`];
   const err = m.err === '' || m.err == null ? '' : (m.err > 0 ? '+' : '') + n(m.err, 2);
   return `<div class="mf-page">
@@ -3051,7 +3066,7 @@ function meterForm3Html(o, i, cust) {
   const pt = String(m.pt || '').split('/').map(x => x.trim()), P = w3 ? [{}, {}, {}] : ph, L = w3 ? ph : [{}, {}, {}];   // P = ค่าต่อเฟส (4 สาย), L = ค่าต่อสาย (3 สาย)
   const src = m.ksrc === 'C093' ? 'Code ' + (m.ccode || '093') : 'การจับรอบ';
   const lines = [insLab ? insLab + (i.cause ? ' : ' + i.cause : '') : '', i.result_note || '',
-    ok(m.err) ? m.stop ? `มิเตอร์ไม่หมุน ความคลาดเคลื่อน ${n(m.err, 2)} % (kW มิเตอร์ 0 เทียบคลิปออนรวม ${n(m.ckw, 3) || '-'} kW · คำนวณรวม ${n(m.pkw, 3) || '-'} kW)` : `ความคลาดเคลื่อน ${(m.err > 0 ? '+' : '') + n(m.err, 2)} % (kW มิเตอร์จาก ${src} ${n(m.mkw, 3)} kW เทียบคลิปออนรวม ${n(m.ckw, 3)} kW · คำนวณรวม ${n(m.pkw, 3)} kW)` : '',
+    ok(m.err) ? m.stop ? `${STOP_TXT} ความคลาดเคลื่อน ${n(m.err, 2)} %${ok(m.ckw) || ok(m.pkw) ? ` (kW มิเตอร์ 0 เทียบคลิปออนรวม ${n(m.ckw, 3) || '-'} kW · คำนวณรวม ${n(m.pkw, 3) || '-'} kW)` : ''}` : `ความคลาดเคลื่อน ${(m.err > 0 ? '+' : '') + n(m.err, 2)} % (kW มิเตอร์จาก ${src} ${n(m.mkw, 3)} kW เทียบคลิปออนรวม ${n(m.ckw, 3)} kW · คำนวณรวม ${n(m.pkw, 3)} kW)` : '',
     `อ้างอิงใบสั่งงาน ${o.wo_no}${o.cust_addr && !cust ? ' · ' + o.cust_addr : cust && cust.addr ? ' · ' + cust.addr : ''}`].filter(Boolean);
   const seal = (y, lab, nm, no, st) => t(34, y, lab) + fd(136, 176, y, nm) + t(178, y, 'หมายเลข') + fd(214, 290, y, no) + pk(292, y, st === 'NORMAL', 26) + t(330, y, 'ปกติ')
     + pk(362, y, st === 'ABNORMAL', 28) + t(399, y, 'ไม่ปกติ') + pk(431, y, st === 'NONE', 31) + t(471, y, 'ไม่มี');
