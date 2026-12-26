@@ -2315,6 +2315,70 @@ function woDropReqs_(w, d) {
 function woOpenDamaged_() {
   return table_('Orders').rows.filter(o => isDmg_(o) && o.status === ORDER_ST.WAITING).map(o => { const k = o.source_key.split(':'); return { wo_no: k[1], pea: k.slice(2).join(':') }; });
 }
+/* ===== สรุปคำร้องสำหรับหน้าภาพรวมการดำเนินการ (2026-12-26.8): นับจำนวนอย่างเดียว ไม่มีข้อมูลผู้ใช้ไฟ =====
+ * แหล่งข้อมูล = ชีตรับส่งคำร้องของ ผบส. (แท็บรายเดือน + คอลัมน์สถานะของแผนกมิเตอร์ที่ ผมต. กรอก) รวมกับคำร้องจากเมนูส่งคำร้อง
+ * ไม่ใช้แถว source "ผบส." ในชีต Orders เพราะดึงมาเฉพาะแถวที่สถานะว่าง และไม่อัปเดตเมื่อกรอกสถานะในชีตเอง */
+const PET_DMG = 'เปลี่ยนมิเตอร์ชำรุด';
+const PET_TYPES = [[/ยกเลิ/, 'ยกเลิกการใช้ไฟฟ้า'], [/ชำรุด/, PET_DMG], [/สาธารณะ/, 'ขอใช้ไฟสาธารณะ'], [/ชค|ชั่วคราว/, 'ขอใช้ไฟฟ้าชั่วคราว'], [/ใหม่/, 'ติดตั้งมิเตอร์ใหม่'],
+  [/เพิ่ม/, 'เพิ่มขนาดมิเตอร์'], [/ต่อกลับ/, 'ขอต่อกลับมิเตอร์'], [/ย้าย/, 'ขอย้ายจุดติดตั้งมิเตอร์'], [/ประเภท|TOU/i, 'เปลี่ยนประเภทการคิดเงิน']];
+/** ข้อความประเภทในชีต (พิมพ์เอง มีสระ/วรรณยุกต์ซ้ำ) → ประเภทมาตรฐาน ; หลายประเภทในแถวเดียว เช่น "เพิ่ม + TOU" นับ 1 รายในประเภทแรกที่ตรงตามลำดับข้างบน */
+function petType_(txt, other) {
+  const t = String(txt || '').replace(/\s+/g, '').replace(/[\u0E31\u0E34-\u0E3A\u0E47-\u0E4E]{2,}/g, m => m.split('').filter((c, i, l) => l.indexOf(c) === i).join('')), r = PET_TYPES.find(x => x[0].test(t));
+  return r ? r[1] : other;
+}
+/** สถานะที่ ผมต. กรอกในชีต → C ผู้รับเหมา / S ผมต. (ตามด้วย D = แล้วเสร็จ) / N ยังไม่จ่ายงาน / U ไม่มีข้อมูลผู้ดำเนินการ */
+function petState_(st) {
+  if (!st) return 'N';
+  const d = /แล้วเสร็จ|เรียบร้อย/.test(st) ? 'D' : '';
+  return /ผู้รับจ้าง|ผู้รับเหมา/.test(st) ? 'C' + d : /ผมต/.test(st) ? 'S' + d : 'U';
+}
+/** นับคำร้องในแท็บของเดือน → { "ประเภท|สถานะ": จำนวน } แคช 10 นาที (เดือนก่อนหน้านั้น 6 ชม.) ; แท็บที่ไม่มีคอลัมน์สถานะ = U */
+function petTab_(ss, sh, ym, other) {
+  const c = CacheService.getScriptCache(), key = 'PETN_' + ym, hit = c.get(key);
+  if (hit) return JSON.parse(hit);
+  const out = {}, n = sh.getLastRow();
+  if (n > 1) {
+    const v = sh.getRange(1, 1, n, Math.min(sh.getLastColumn(), 12)).getDisplayValues(), h = v[0].map(x => String(x).trim()), col = t => h.findIndex(x => x.indexOf(t) === 0);
+    const cs = [col('หมายเลขผู้ใช้ไฟ'), col('ชื่อผู้ใช้ไฟ'), col('ที่อยู่'), col('ประเภทคำร้อง')], cSt = col('สถานะ');
+    if (cs[3] < 0) throw new Error('ไม่พบคอลัมน์ ประเภทคำร้อง ในแท็บ ' + sh.getName());
+    let prev = '';
+    for (let i = 1; i < v.length; i++) {
+      const g = k => k >= 0 ? String(v[i][k] || '').trim() : '';
+      if (!cs.some(g)) continue;
+      const ty = g(cs[3]) || prev; prev = ty;   // แถวต่อเนื่อง (หลายจุด) ไม่ได้พิมพ์ประเภทซ้ำ
+      const k = petType_(ty, other) + '|' + (cSt < 0 ? 'U' : petState_(g(cSt))); out[k] = (out[k] || 0) + 1;
+    }
+  }
+  const age = (new Date().getFullYear() - +ym.slice(0, 4)) * 12 + new Date().getMonth() + 1 - +ym.slice(5);
+  c.put(key, JSON.stringify(out), age > 1 ? 21600 : 600);
+  return out;
+}
+function crOverview_(period, types, other) {
+  ensureOrderSheets_();
+  const zero = () => ({ total: 0, CONTRACTOR: 0, SELF: 0, UNKNOWN: 0, WAIT: 0, cDone: 0, sDone: 0 }), all = zero(), dmg = zero(), byType = {};
+  let cancelled = 0, sheet = 0, web = 0, sheetErr = '';
+  const add = (y, k, n) => { const f = k[0]; y.total += n; y[f === 'C' ? 'CONTRACTOR' : f === 'S' ? 'SELF' : f === 'N' ? 'WAIT' : 'UNKNOWN'] += n; if (k === 'CD') y.cDone += n; if (k === 'SD') y.sDone += n; };
+  const both = (t, k, n) => { add(all, k, n); add(byType[t] = byType[t] || zero(), k, n); };
+  try {
+    const ss = SpreadsheetApp.openById(String(config_().PETITION_SHEET_ID || PETITION_SHEET_DEFAULT).trim());
+    ss.getSheets().forEach(sh => {
+      const m = String(sh.getName()).trim().match(/^(\S+) (\d{4})$/), mo = m ? TH_MONTHS.indexOf(m[1]) : -1; if (mo < 0) return;
+      const ym = (+m[2] - 543) + '-' + ('0' + (mo + 1)).slice(-2);
+      if (period !== 'all' && ym.indexOf(period) !== 0) return;
+      const t = petTab_(ss, sh, ym, other); Object.keys(t).forEach(k => { const x = k.split('|'); sheet += t[k]; both(x[0], x[1], t[k]); });
+    });
+  } catch (e) { sheetErr = String(e && e.message || e); console.warn('อ่านชีตคำร้อง ผบส.: ' + sheetErr); }
+  crRows_().forEach(o => {
+    if (period !== 'all' && String(o.received_iso || o.created_at).indexOf(period) !== 0) return;
+    const d = isDmg_(o), st = crStatusOf_(o);
+    if (st === 'CANCELLED') { if (!d) cancelled++; return; }
+    const k = st !== 'DISPATCHED' ? 'N' : o.dispatch === 'CONTRACTOR' ? (o.ct_done_date ? 'CD' : 'C') : o.dispatch === 'SELF' ? 'S' : 'U';
+    if (d) return add(dmg, k, 1);
+    web++; both(types.indexOf(o.req_type) >= 0 ? o.req_type : other, k, 1);
+  });
+  const order = types.filter(t => t !== other).concat(PET_DMG, other);
+  return { all: all, dmg: dmg, cancelled: cancelled, sheet: sheet, web: web, sheetErr: sheetErr, types: order.filter(t => byType[t]).map(t => Object.assign({ type: t }, byType[t])) };
+}
 function crCounts_() {
   const rows = crRows_().map(crStatusOf_);
   return { crToAck: rows.filter(s => s === 'SUBMITTED').length, crToDispatch: rows.filter(s => s === 'ACKNOWLEDGED').length };
@@ -2996,7 +3060,7 @@ return {
   run: run_,
   /** บทบาทในระบบพัสดุ (ไม่สร้างแถวใหม่) null = ไม่มีเมนูพัสดุ */
   roleOf: w => { const u = invUserOf_(w, false); return u ? u.role : null; },
-  cr: { create: crCreate_, update: crUpdate_, list: crList_, get: crGet_, cancel: crCancel_, ack: crAck_, counts: crCounts_ },
+  cr: { create: crCreate_, update: crUpdate_, list: crList_, get: crGet_, cancel: crCancel_, ack: crAck_, counts: crCounts_, overview: crOverview_ },
   wo: { damaged: woDamaged_, drop: woDropReqs_, openDamaged: woOpenDamaged_ },
   bulk: { post: bulkPost_ },
   onEdit: e => bump_(e.range.getSheet().getName()),
