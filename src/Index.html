@@ -11,6 +11,7 @@
   body { font-family: 'Sarabun', sans-serif; background: #f4f2f7; color: #1f1a24; }
   .card { background: #fff; border-radius: 14px; box-shadow: 0 1px 3px rgba(40,20,60,.08); }
   .btn { display: inline-flex; align-items: center; justify-content: center; gap: .35rem; padding: .55rem 1rem; border-radius: 10px; font-weight: 600; transition: .15s; }
+  .btn.hidden { display: none; }
   .btn:disabled { opacity: .5; cursor: not-allowed; }
   .btn-p { background: var(--p); color: #fff; } .btn-p:hover:not(:disabled) { background: #4a226c; }
   .btn-g { background: #2b8a3e; color: #fff; } .btn-r { background: #c92a2a; color: #fff; } .btn-y { background: #e8a200; color: #fff; }
@@ -78,7 +79,7 @@
   .tbl { width: 100%; border-collapse: collapse; font-size: .9rem; }
   .tbl th { text-align: left; background: #f6f2fa; padding: .45rem .5rem; font-weight: 600; color: #5d5266; white-space: nowrap; }
   .tbl td { padding: .45rem .5rem; border-top: 1px solid #efeaf3; vertical-align: top; }
-  /* สีตามกลุ่มสถานะ เฉพาะหน้าใบงานทั้งหมด (2026-12-26.6) */
+  /* สีตามกลุ่มสถานะ หน้าใบงานทั้งหมด (2026-12-26.6) และใบงานของฉัน (2026-12-26.7) */
   .wg-red { --wb: #ffe3e3; --wh: #ffd3d3; --wc: #d92626; --wt: #fff; } .wg-yel { --wb: #fff6cc; --wh: #ffefa8; --wc: #f5c400; --wt: #3d3000; }
   .wg-grn { --wb: #ddf6e1; --wh: #c8eecf; --wc: #2b8a3e; --wt: #fff; } .wg-gry { --wb: #e9ecef; --wh: #dee2e6; --wc: #868e96; --wt: #fff; }
   .tbl tr[class*="wg-"] td { background: var(--wb); border-top-color: #fff; border-top-width: 2px; } .tbl tr[class*="wg-"].cursor-pointer:hover td { background: var(--wh); }
@@ -149,6 +150,19 @@
   .bl-f.on { border-color: var(--p); box-shadow: 0 0 0 1px var(--p); } .bl-f i { width: .7rem; height: .7rem; border-radius: 99px; }
   .bl-ck { display: flex; align-items: center; gap: .5rem; font-size: .9rem; font-weight: 600; padding: .25rem 0; cursor: pointer; } .bl-ck input { width: 1.25rem; height: 1.25rem; accent-color: var(--p); flex-shrink: 0; }
   .bar { height: 10px; border-radius: 99px; background: var(--p); }
+  /* ภาพรวมการดำเนินการ (2026-12-26.8) */
+  .ov-key { display: flex; flex-wrap: wrap; gap: .25rem .9rem; font-size: .78rem; color: #5d5266; margin: .5rem 0; } .ov-key span { display: inline-flex; align-items: center; gap: .3rem; }
+  .ov-key i, .ov-i { display: inline-flex; align-items: center; justify-content: center; width: 1rem; height: 1rem; border-radius: 4px; font-size: .68rem; font-style: normal; font-weight: 700; line-height: 1; flex-shrink: 0; }
+  .ov-row { display: block; width: 100%; height: 52px; padding: .25rem .4rem; border-radius: 8px; text-align: left; } .ov-row:hover { background: #f6f2fa; } button.ov-row { cursor: pointer; } .ov-row.on { background: #f0e8f7; box-shadow: inset 3px 0 0 var(--p); }
+  .ov-n { display: flex; justify-content: space-between; align-items: baseline; gap: .5rem; font-size: .84rem; line-height: 1.25rem; color: #2b2333; } .ov-n > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; } .ov-n small { color: #6b6175; font-size: .74rem; white-space: nowrap; }
+  .ov-n em { display: inline-block; min-width: 1.35rem; font-style: normal; font-weight: 700; color: var(--p); }
+  .ov-t { display: flex; align-items: center; gap: .4rem; height: 1.35rem; } .ov-t > b { font-size: .84rem; color: #191919; font-variant-numeric: tabular-nums; }
+  .ov-b { display: flex; gap: 2px; height: 18px; min-width: 4px; border-radius: 0 4px 4px 0; overflow: hidden; }
+  .ov-b i { flex: 0 1 0; min-width: 3px; height: 100%; display: flex; align-items: center; justify-content: center; font-style: normal; font-size: .74rem; font-weight: 600; line-height: 1; } .ov-b i.hidden { display: none; } .ov-b u { text-decoration: none; padding: 1px 4px; border-radius: 3px; }
+  .ov-race { position: relative; } .ov-abs { position: absolute; left: 0; top: 0; transition: transform .4s ease; } .ov-abs .ov-b { transition: width .4s linear; } .ov-abs .ov-b i { transition: flex-grow .4s linear; }
+  .ov-day { font-size: 1.15rem; font-weight: 700; color: var(--p); text-align: right; }
+  .ov-box { border: 1px solid #ece6f2; border-left: 5px solid #adb5bd; border-radius: 10px; padding: .45rem .6rem; min-width: 0; } .ov-box small { font-size: .75rem; font-weight: 500; color: #6b6175; }
+  @media (prefers-reduced-motion: reduce) { .ov-abs, .ov-abs .ov-b, .ov-abs .ov-b i { transition: none; } }
 </style>
 </head>
 <!-- ตัวดักข้อผิดพลาด: อยู่นอกสคริปต์หลัก ถ้าสคริปต์หลักเสียจะแสดงสาเหตุบนหน้าเข้าสู่ระบบ (สคริปต์ inline ห้ามมีคอมเมนต์) -->
@@ -203,7 +217,7 @@ window.addEventListener('error', function (e) {
 const START_PAGE = (function () {   /* GitHub Pages อ่านจาก ?page=register (Apps Script ดูท้ายไฟล์) */
   try { return new URLSearchParams(location.search).get('page') || ''; } catch (e) { return ''; }
 })();
-const APP_VERSION = '2026-12-26.6';
+const APP_VERSION = '2026-12-26.9';
 try { document.getElementById('verTxt').textContent = 'เวอร์ชัน ' + APP_VERSION; } catch (e) {}   // เลขบนหน้า login มาจากตัวแปรนี้เสมอ (กันลืมแก้ในสองที่)
 // Apps Script ตัดข้อความระหว่างเครื่องหมายคอมเมนต์ออกจากสคริปต์ จึงห้ามมีสแลชตามด้วยดอกจันในสตริง (เช่น image/ดอกจัน) ต้องต่อสตริงแบบนี้แทน
 const IMG_ACCEPT = 'image/' + '*';
@@ -864,14 +878,14 @@ const invMenu = () => {
 const MENU = () => MENU_().filter(Boolean);
 /* ลำดับเมนูหลัก (prad กำหนด 18/12/2569): ข้อมูลผู้บริหาร → คำร้องติดตั้ง/จ่ายงาน → ใบงานของฉัน → งานหม้อแปลง → ระบบเบิกจ่ายพัสดุ → ข้อมูลพนักงานและยานพาหนะ → การกำหนดสิทธิ์ผู้ใช้ */
 /* สิทธิ์ตามบทบาท (prad กำหนด 21/12/2569): ALL = ผู้อนุมัติ + พนักงาน ผมต. ทุกเมนู · PBR = ผบร. ข้อมูลผู้บริหาร + ใบสั่งงาน + การปรับปรุงค่าไฟฟ้า (25/12/2569) · PBS = ผบส. ข้อมูลผู้บริหาร + คำร้อง/จ่ายงาน · DASH = ผจก. รจก. และสังกัดอื่น ข้อมูลผู้บริหาร */
-const EXEC_MENU = () => ['ข้อมูลผู้บริหาร', [['stats', '📊 Dashboard'], ['trdash', '📈 Dashboard โหลดหม้อแปลง (kW/kWh)'], ['calendar', '📅 ปฏิทินงาน']]];
+const EXEC_MENU = () => ['ข้อมูลผู้บริหาร', [['stats', '📊 ติดตามการดำเนินงาน'], ['overview', '🏁 ภาพรวมการดำเนินการ'], ['trdash', '📈 Dashboard โหลดหม้อแปลง (kW/kWh)'], ['calendar', '📅 ปฏิทินงาน']]];
 /* การปรับปรุงค่าไฟฟ้า: ผจก. รจก. ผมต. ผบร. (ตัวเลขบนเมนู = ยังไม่รับทราบ แสดงเฉพาะ ผบร.) */
 const billMenu = () => S.boot.bill ? ['การปรับปรุงค่าไฟฟ้า', [['bill', '💡 การปรับปรุงค่าไฟฟ้า', (S.boot.counts || {}).billNew]]] : null;
 const MENU_ = () => {
   const c = S.boot.counts || {}, myMenu = ['ใบงานของฉัน', [['new', '➕ เปิดใบสั่งงาน'], ['mine', '📋 ใบงานของฉัน', c.myOpen]]];
   if (acc() === 'PBS') return [EXEC_MENU(), crMenu(), myMenu];
   if (!canOrder()) return [EXEC_MENU(), myMenu, billMenu()];
-  const ap = isAp(), exec = ['ข้อมูลผู้บริหาร', [['calendar', '📅 ปฏิทินงาน'], ['stats', '📊 Dashboard'], ['trdash', '📈 Dashboard โหลดหม้อแปลง (kW/kWh)'], ['all', '🗃️ ใบงานทั้งหมด']]];
+  const ap = isAp(), exec = ['ข้อมูลผู้บริหาร', [['calendar', '📅 ปฏิทินงาน'], ['stats', '📊 ติดตามการดำเนินงาน'], ['overview', '🏁 ภาพรวมการดำเนินการ'], ['trdash', '📈 Dashboard โหลดหม้อแปลง (kW/kWh)'], ['all', '🗃️ ใบงานทั้งหมด']]];
   if (acc() === 'PBR') return [exec, myMenu, billMenu()];
   return [
     exec,
@@ -913,7 +927,7 @@ function go(v, arg) {
   if (!v || (ok && ok.indexOf(v) < 0) || (INV_PAGES[v] && !invRole())) v = homeView();
   S.view = v; renderNav();
   if (INV_PAGES[v]) return viewInv(arg || (v === 'crdisp' && (S.boot.counts || {}).crToAck ? 'orders/SUBMITTED' : INV_PAGES[v]));   // ผมต.จ่ายงาน: มีคำร้องรอรับทราบ = เปิดแท็บนั้นก่อน
-  const V = { calendar: viewCalendar, new: () => viewOrderForm(arg), mine: () => viewList('mine'), approve: viewApprove, all: () => viewList('all'), stats: viewStats, bill: viewBill, users: viewUsers, master: viewMaster, tr: () => viewTr(), trdash: () => viewTrDash(), crnew: () => viewCrNew(), ctrate: () => viewCtRates() };
+  const V = { calendar: viewCalendar, new: () => viewOrderForm(arg), mine: () => viewList('mine'), approve: viewApprove, all: () => viewList('all'), stats: viewStats, overview: viewOverview, bill: viewBill, users: viewUsers, master: viewMaster, tr: () => viewTr(), trdash: () => viewTrDash(), crnew: () => viewCrNew(), ctrate: () => viewCtRates() };
   (V[v] || viewCalendar)();
   window.scrollTo(0, 0);
 }
@@ -1655,7 +1669,7 @@ function seqPaint(root, pk) {
 }
 const seqBar = what => `<div class="flex flex-wrap items-center gap-2 bg-[#faf7fd] border border-[#e4dcec] rounded-lg p-2 my-2"><div class="text-xs text-zinc-600 flex-1 min-w-[16rem]"><b>ลำดับไปปฏิบัติงาน:</b> กดวงกลมหน้า${what}ตามลำดับที่จะไป (ใบแรก = 1, ใบถัดไป = 2 …) กดซ้ำเพื่อเอาออก แล้วกด "เรียงลำดับงาน"</div>
   <button type="button" class="btn btn-o btn-s hidden" data-seqclr>ล้างลำดับ</button><button type="button" class="btn btn-o btn-s" data-seqgo>🔢 เรียงลำดับงาน</button></div>`;
-/* ใบงานทั้งหมด: สีและลำดับตามกลุ่มสถานะ (2026-12-26.6, กติกาของ prad) บนลงล่าง: รออนุมัติ → อยู่ระหว่างดำเนินการ → เสร็จ/ปิดงาน → ยกเลิก
+/* ใบงานทั้งหมด + ใบงานของฉัน: สีและลำดับตามกลุ่มสถานะ (2026-12-26.6, กติกาของ prad) บนลงล่าง: รออนุมัติ → อยู่ระหว่างดำเนินการ → เสร็จ/ปิดงาน → ยกเลิก
    รออนุมัติ = ทุกใบที่รอผู้อนุมัติ (รวมส่งปิดงานรอตรวจ และใบสั่งย่อยที่แก้ไขหลังปิดงาน) ; ใบที่ถูกส่งกลับ/ตีกลับ = อยู่ระหว่างดำเนินการ */
 const WG = [['wg-red', 'รออนุมัติ'], ['wg-yel', 'อยู่ระหว่างดำเนินการ'], ['wg-grn', 'ดำเนินการเสร็จ/ปิดงาน'], ['wg-gry', 'ยกเลิก']];
 function wgOf(o) {
@@ -1663,16 +1677,20 @@ function wgOf(o) {
   if (o.status === 'PENDING' || o.status === 'SUBMITTED' || (o.re && o.re.wait)) return 0;
   return o.status === 'CLOSED' && !(o.re && o.re.back) ? 2 : 1;
 }
-const WSORT_KEY = 'pmt_allsort', WSORT = { new: 1, old: 1, st: 1 };
-let wSort = 'new'; try { const v = localStorage.getItem(WSORT_KEY); if (WSORT[v]) wSort = v; } catch (e) {}
-/** new/old = วันที่เปิดงาน ; st = กลุ่มสถานะ → ความเร่งด่วน (ยังไม่กำหนดอยู่ท้ายกลุ่ม) → เปิดล่าสุดก่อน */
-function wSorted(l) {
+/* การเรียง จำแยกแต่ละหน้า: new/old = วันที่เปิดงาน · st = สถานะ · seq = ลำดับไปปฏิบัติงานที่เลือกไว้ (เฉพาะใบงานของฉัน แสดงเมื่อมีลำดับที่บันทึกแล้ว) */
+const WSORT_KEY = { all: 'pmt_allsort', mine: 'pmt_minesort' }, WSORT = { all: ['new', 'old', 'st'], mine: ['seq', 'new', 'old', 'st'] }, wSort = { all: 'new', mine: 'seq' };
+Object.keys(wSort).forEach(k => { try { const v = localStorage.getItem(WSORT_KEY[k]); if (WSORT[k].includes(v)) wSort[k] = v; } catch (e) {} });
+function wSortSet(view, m) { wSort[view] = m; try { localStorage.setItem(WSORT_KEY[view], m); } catch (e) {} }
+const wHasSeq = l => l.some(o => o.go_seq);
+const wMode = (view, l) => wSort[view] === 'seq' && !wHasSeq(l) ? 'new' : wSort[view];
+/** st = กลุ่มสถานะ → ความเร่งด่วน (ยังไม่กำหนดอยู่ท้ายกลุ่ม) → เปิดล่าสุดก่อน ; seq = ใบที่จัดลำดับไว้ก่อน แล้วใบอื่นเปิดล่าสุดก่อน */
+function wSorted(l, m) {
   const at = (a, b) => String(b.created_at).localeCompare(String(a.created_at)), pr = o => { const p = S.boot.priorities[o.priority]; return p ? p.rank : 99; };
-  return l.slice().sort(wSort === 'st' ? (a, b) => wgOf(a) - wgOf(b) || pr(a) - pr(b) || at(a, b) : wSort === 'old' ? (a, b) => at(b, a) : at);
+  return l.slice().sort(m === 'st' ? (a, b) => wgOf(a) - wgOf(b) || pr(a) - pr(b) || at(a, b) : m === 'old' ? (a, b) => at(b, a) : m === 'seq' ? (a, b) => (a.go_seq || 1e9) - (b.go_seq || 1e9) || at(a, b) : at);
 }
-function wBar(l) {
-  const st = wSort === 'st', b = (on, k, t) => `<button type="button" class="bl-f ${on ? 'on' : ''}" aria-pressed="${on}" data-ws="${k}">${t}</button>`;
-  return `<div class="flex flex-wrap items-center gap-2 mb-2"><span class="text-sm font-semibold">เรียงตาม</span>${b(!st, 'at', 'วันที่เปิดงาน' + (st ? '' : wSort === 'old' ? ' ↑ เก่าไปใหม่' : ' ↓ ใหม่ไปเก่า'))}${b(st, 'st', 'สถานะงาน')}</div>
+function wBar(l, m, view) {
+  const day = m === 'new' || m === 'old', b = (on, k, t) => `<button type="button" class="bl-f ${on ? 'on' : ''}" aria-pressed="${on}" data-ws="${k}">${t}</button>`;
+  return `<div class="flex flex-wrap items-center gap-2 mb-2"><span class="text-sm font-semibold">เรียงตาม</span>${view === 'mine' && wHasSeq(l) ? b(m === 'seq', 'seq', 'ลำดับไปปฏิบัติงาน') : ''}${b(day, 'at', 'วันที่เปิดงาน' + (!day ? '' : m === 'old' ? ' ↑ เก่าไปใหม่' : ' ↓ ใหม่ไปเก่า'))}${b(m === 'st', 'st', 'สถานะงาน')}</div>
     <div class="flex flex-wrap gap-2 mb-2">${WG.map(([c, t], k) => `<span class="wg-key ${c}" data-wk="${k}"><i></i>${t} <b>${l.filter(o => wgOf(o) === k).length.toLocaleString('th-TH')}</b></span>`).join('')}</div>`;
 }
 function orderRows(list, emptyMsg, col) {
@@ -1710,25 +1728,26 @@ function viewList(view) {
     ${view === 'mine' && !canAssign() ? '<p class="text-xs text-zinc-500 mb-2">ใบสั่งงานที่คุณเปิด · ก่อนอนุมัติยกเลิกได้ และแก้ไขได้เมื่อผู้อนุมัติส่งกลับ · หลังมอบหมายช่างแล้วติดตามความคืบหน้าและผลได้ที่นี่</p>' : view === 'mine' ? '<p class="text-xs text-zinc-500 mb-2">ใบสั่งงานที่คุณเปิด เป็นผู้ควบคุมงาน หรือเป็นผู้ปฏิบัติงาน · ใบที่อนุมัติแล้วให้กดเข้าไปบันทึกผลการปฏิบัติงานพร้อมแนบรูปเมื่อทำงานเสร็จ</p>' : ''}
     <div id="lst"><div class="text-zinc-400 text-sm">กำลังโหลด…</div></div></div></div>`;
   const load = () => cachedCall('listOrders', { view: view, status: $('#fSt').value, month: $('#fMo').value }, l => {
-    if (view === 'all') {
-      const box = $('#lst'), draw = () => {
-        box.innerHTML = wBar(l) + orderRows(wSorted(l), '', true);
-        box.querySelectorAll('[data-ws]').forEach(b => b.onclick = () => {
-          wSort = b.dataset.ws === 'st' ? 'st' : wSort === 'new' ? 'old' : 'new';   // กดวันที่เปิดงานซ้ำ = สลับใหม่/เก่า
-          try { localStorage.setItem(WSORT_KEY, wSort); } catch (e) {}
-          draw(); box.querySelector(`[data-ws="${b.dataset.ws}"]`).focus();
-        });
-      };
-      return draw();
-    }
-    const box = $('#lst'), can = l.filter(o => o.canSeq); box.innerHTML = (can.length > 1 ? seqBar('ใบสั่งงาน') : '') + orderRows(can.length > 1 ? l : l.map(o => Object.assign({}, o, { canSeq: false })));
-    if (can.length < 2) return;
+    const box = $('#lst'), can = l.filter(o => o.canSeq), seq = can.length > 1, rows = seq ? l : l.map(o => Object.assign({}, o, { canSeq: false }));
     const saved = () => ({ list: can.filter(o => o.go_seq).sort((a, b) => a.go_seq - b.go_seq).map(o => o.wo_no), dirty: false });
-    if (!S.woPick || !S.woPick.dirty) S.woPick = saved();   // เลือกค้างไว้ยังไม่กดเรียง: รายการโหลดใหม่เองต้องไม่ล้างที่เลือก
-    const pk = S.woPick; pk.list = pk.list.filter(w => can.some(o => o.wo_no === w)); seqPaint(box, pk);
-    box.querySelectorAll('[data-seq]').forEach(x => x.onclick = () => { seqToggle(pk, x.dataset.seq); seqPaint(box, pk); });
-    const save = wos => call('saveOrderSeq', { wos: wos }).then(() => { S.woPick = null; invalidate(); toast(wos.length ? 'เรียงใบสั่งงานตามลำดับที่เลือกแล้ว' : 'ล้างลำดับแล้ว'); if (S.view === view) load(); }, err);
-    box.querySelector('[data-seqgo]').onclick = () => save(pk.list); box.querySelector('[data-seqclr]').onclick = () => save([]);
+    if (seq) {
+      if (!S.woPick || !S.woPick.dirty) S.woPick = saved();   // เลือกค้างไว้ยังไม่กดเรียง: รายการโหลดใหม่เองต้องไม่ล้างที่เลือก
+      S.woPick.list = S.woPick.list.filter(w => can.some(o => o.wo_no === w));
+    }
+    const pk = S.woPick;
+    const save = wos => call('saveOrderSeq', { wos: wos }).then(() => { S.woPick = null; if (wos.length) wSortSet(view, 'seq'); invalidate(); toast(wos.length ? 'เรียงใบสั่งงานตามลำดับที่เลือกแล้ว' : 'ล้างลำดับแล้ว'); if (S.view === view) load(); }, err);
+    const draw = () => {
+      const m = wMode(view, l); box.innerHTML = wBar(l, m, view) + (seq ? seqBar('ใบสั่งงาน') : '') + orderRows(wSorted(rows, m), '', true);
+      box.querySelectorAll('[data-ws]').forEach(b => b.onclick = () => {
+        const k = b.dataset.ws; wSortSet(view, k === 'at' ? (m === 'new' ? 'old' : 'new') : k);   // กดวันที่เปิดงานซ้ำ = สลับใหม่/เก่า
+        draw(); box.querySelector(`[data-ws="${k}"]`).focus();
+      });
+      if (!seq) return;
+      seqPaint(box, pk);
+      box.querySelectorAll('[data-seq]').forEach(x => x.onclick = () => { seqToggle(pk, x.dataset.seq); seqPaint(box, pk); });
+      box.querySelector('[data-seqgo]').onclick = () => save(pk.list); box.querySelector('[data-seqclr]').onclick = () => save([]);
+    };
+    draw();
   }).catch(err);
   $('#fSt').onchange = load; $('#fMo').onchange = load; load(); custBox(view);
 }
@@ -2745,20 +2764,10 @@ function stampPhoto(file, lines) {
   });
 }
 
-/* ===================== Dashboard สถิติ ===================== */
+/* ===================== ติดตามการดำเนินงาน (เดิมชื่อ Dashboard) ===================== */
 function viewStats() {
-  const cur = S.boot.today.slice(0, 7);
-  $('#view').innerHTML = `<div class="flex flex-wrap items-end gap-2 mb-3"><h2 class="font-bold text-lg flex-1">Dashboard ติดตามการดำเนินงาน</h2>
-    <div><label class="lb">ช่วงเวลา (ตามวันเริ่มงาน)</label><select id="sMode" class="inp"><option value="m">รายเดือน</option><option value="y">รายปี</option><option value="all">ทั้งหมด</option></select></div>
-    <div id="sMoBox"><label class="lb">เดือน</label><input id="sMo" type="month" class="inp" value="${cur}"></div>
-    <div id="sYrBox" class="hidden"><label class="lb">ปี (ค.ศ.)</label><input id="sYr" type="number" class="inp w-28" value="${cur.slice(0, 4)}"></div></div><div id="sBody">กำลังโหลด…</div>`;
-  const load = () => {
-    const mode = $('#sMode').value;
-    $('#sMoBox').classList.toggle('hidden', mode !== 'm'); $('#sYrBox').classList.toggle('hidden', mode !== 'y');
-    const period = mode === 'm' ? $('#sMo').value : mode === 'y' ? $('#sYr').value : 'all';
-    cachedCall('stats', { period: period }, renderStats).catch(err);
-  };
-  $('#sMode').onchange = load; $('#sMo').onchange = load; $('#sYr').onchange = load; load();
+  $('#view').innerHTML = `<div class="flex flex-wrap items-end gap-2 mb-3"><h2 class="font-bold text-lg flex-1">ติดตามการดำเนินงาน</h2>${periodBar('ช่วงเวลา (ตามวันเริ่มงาน)')}</div><div id="sBody">กำลังโหลด…</div>`;
+  periodWire(p => cachedCall('stats', { period: p }, renderStats).catch(err));
 }
 function renderStats(s) {
   /* 2026-12-25.1: นับเป็นชิ้น (ใบสั่งย่อย) จำนวนใบสั่งงานแสดงตัวเล็กใต้ตัวเลข ; pc = ข้อมูลจากเซิร์ฟเวอร์รุ่นใหม่ */
@@ -2789,6 +2798,172 @@ function renderStats(s) {
         ${cats.map(c => `<div class="mb-1.5"><div class="flex justify-between text-xs"><span>${esc(catLabel(c))}</span><b>${s.byCategory[c]}</b></div><div class="bg-zinc-100 rounded-full"><div class="bar" style="width:${Math.max(3, s.byCategory[c] / maxC * 100)}%"></div></div></div>`).join('') || '<div class="text-sm text-zinc-400">ยังไม่มีข้อมูล</div>'}
         <div class="flex flex-wrap gap-2 mt-3">${Object.keys(S.boot.priorities).map(k => `<span class="text-xs">${prPill(k)} ${s.byPriority[k] || 0} ใบ</span>`).join('')}</div></div></div>
     <div class="card p-3"><h3 class="font-bold mb-2 text-red-700">งานที่ยังไม่เสร็จและเลยกำหนดแล้วเสร็จ (${s.overdueList.length})</h3>${orderRows(s.overdueList.map(o => Object.assign(o, { canOpen: true })), 'ไม่มีงานค้างเลยกำหนด 🎉')}</div>`;
+}
+
+/* ===================== ภาพรวมการดำเนินการ (2026-12-26.8, prad) =====================
+   ข้อมูลทั้งหน้ามาจากคำสั่ง overview ครั้งเดียว เลือกหมวดหมู่/การจัดอันดับ/เล่นย้อนตามวัน คำนวณในหน้าเว็บ
+   สีคงที่ตามความหมาย ไม่เปลี่ยนตามอันดับ ; ทุกกราฟมีตัวเลขท้ายแท่ง คำอธิบายเมื่อชี้/แตะ และตาราง */
+/* สีเดียวกัน = สถานะเดียวกัน (เขียว เสร็จ, เหลือง ยังไม่เสร็จ เหมือนหน้าใบงาน) ; ลายทแยง (ช่องที่ 6) = เกินกำหนด */
+const OV_ST = [['ON', 'เสร็จตามกำหนด', '#2b8a3e', '#fff', '✓'], ['LATE', 'เสร็จเกินกำหนด', '#2b8a3e', '#fff', '', '#a9dfb3'], ['WIP', 'ยังไม่แล้วเสร็จ (ยังไม่ถึงกำหนด)', '#f5c400', '#191919', '…'], ['OVER', 'ยังไม่แล้วเสร็จ (เกินกำหนดแล้ว)', '#f5c400', '#191919', '', '#6b4e00']];
+const ovBg = d => `background:${d[5] ? `repeating-linear-gradient(135deg,${d[2]} 0 5px,${d[5]} 5px 8px)` : d[2]};color:${d[3]}`;
+const ovNum = (d, t) => t && d[5] ? `<u style="background:${d[2]}">${t}</u>` : t;
+const OV_INS = [['NORMAL', 'มิเตอร์ปกติ', '#2b8a3e', '#fff', '✓'], ['DAMAGED', 'มิเตอร์ชำรุด', '#f2a600', '#191919', '✕'], ['VIOLATION', 'ละเมิดการใช้ไฟฟ้า', '#6a4ce2', '#fff', '!'], ['FAIL', 'ดำเนินการไม่ได้', '#868e96', '#fff', '–'], ['NONE', 'ยังไม่บันทึกผล', '#dee2e6', '#191919', '…']];
+const OV_REQ = [['CONTRACTOR', 'จ่ายให้ผู้รับเหมา (ผรม.)', '#257de0', '#fff', 'ร'], ['SELF', 'ผมต. ดำเนินการเอง', '#00b894', '#191919', 'ม'], ['UNKNOWN', 'ไม่มีข้อมูลผู้ดำเนินการ', '#868e96', '#fff', '–'], ['WAIT', 'ยังไม่จ่ายงาน', '#dee2e6', '#191919', '…']];
+const OV_RANK = [['all', 'งานทั้งหมด'], ['ON', 'เสร็จตามกำหนด'], ['left', 'ยังไม่แล้วเสร็จ']], OV_H = 52;
+const OV = { d: null, cat: '', rank: 'all', tm: null, day: '' };
+const ovN = v => (+v || 0).toLocaleString('th-TH'), ovPct = (a, b) => b ? Math.round(a / b * 100) + '%' : '-';
+/** ช่วงเวลา ใช้ร่วมกับหน้าติดตามการดำเนินงาน */
+function periodBar(label) {
+  const cur = S.boot.today.slice(0, 7);
+  return `<div><label class="lb">${label}</label><select id="sMode" class="inp"><option value="m">รายเดือน</option><option value="y">รายปี</option><option value="all">ทั้งหมด</option></select></div>
+    <div id="sMoBox"><label class="lb">เดือน</label><input id="sMo" type="month" class="inp" value="${cur}"></div>
+    <div id="sYrBox" class="hidden"><label class="lb">ปี (ค.ศ.)</label><input id="sYr" type="number" class="inp w-28" value="${cur.slice(0, 4)}"></div>`;
+}
+function periodWire(cb) {
+  const load = () => {
+    const mode = $('#sMode').value;
+    $('#sMoBox').classList.toggle('hidden', mode !== 'm'); $('#sYrBox').classList.toggle('hidden', mode !== 'y');
+    cb(mode === 'm' ? $('#sMo').value : mode === 'y' ? $('#sYr').value : 'all');
+  };
+  $('#sMode').onchange = load; $('#sMo').onchange = load; $('#sYr').onchange = load; load();
+}
+function viewOverview() {
+  $('#view').innerHTML = `<div class="flex flex-wrap items-end gap-2 mb-3"><h2 class="font-bold text-lg flex-1 min-w-[200px]">ภาพรวมการดำเนินการ</h2>${periodBar('ช่วงเวลา')}</div><div id="ovBody">กำลังโหลด…</div>`;
+  OV.cat = ''; ovTips($('#ovBody'));
+  periodWire(p => { ovStop(); const b = $('#ovBody'); b.style.opacity = OV.d ? .5 : 1; cachedCall('overview', { period: p }, renderOverview).catch(e => { b.style.opacity = 1; err(e); }); });
+}
+/** คำอธิบายเมื่อชี้/แตะ/โฟกัส: ข้อความอยู่ใน data-tip (คั่นบรรทัดด้วย |) ใส่ด้วย textContent */
+function ovTips(root) {
+  const hide = () => { const t = $('#vizTip'); if (t) t.remove(); };
+  const show = (e, x, y) => {
+    const el = e.target.closest && e.target.closest('[data-tip]'); if (!el || !root.contains(el)) return hide();
+    const t = $('#vizTip') || document.body.appendChild(Object.assign(document.createElement('div'), { id: 'vizTip' }));
+    t.textContent = ''; el.dataset.tip.split('|').forEach((s, i) => { const d = document.createElement('div'); d.textContent = s; if (!i) d.style.fontWeight = 700; t.appendChild(d); });
+    const r = el.getBoundingClientRect(); if (x === undefined) { x = r.left + 20; y = r.bottom; }
+    t.style.left = Math.max(6, Math.min(x + 14, innerWidth - t.offsetWidth - 6)) + 'px'; t.style.top = (y + 16 + t.offsetHeight > innerHeight ? y - t.offsetHeight - 10 : y + 16) + 'px';
+  };
+  root.onpointermove = e => show(e, e.clientX, e.clientY); root.onpointerdown = root.onpointermove; root.onpointerleave = hide;
+  root.addEventListener('focusin', e => { if (e.target.matches(':focus-visible')) show(e); }); root.addEventListener('focusout', hide);
+}
+const ovKey = (defs, v) => `<div class="ov-key">${defs.filter(d => !v || v[d[0]]).map(d => `<span><i style="${ovBg(d)}">${d[4]}</i>${d[1]}${v ? ` <b>${ovN(v[d[0]])}</b>` : ''}</span>`).join('')}</div>`;
+const ovTipTxt = (name, defs, v, unit) => { const t = defs.reduce((a, d) => a + (v[d[0]] || 0), 0); return [`${name}: ${ovN(t)} ${unit}`].concat(defs.filter(d => v[d[0]]).map(d => `${ovN(v[d[0]])} ${d[1]} (${ovPct(v[d[0]], t)})`)).join('|'); };
+/** แท่งแนวนอนแบ่งสี: ยาวตามจำนวนเทียบกับ max ; ตัวเลขในช่องแสดงเมื่อกว้างพอ w = ความกว้างพื้นที่กราฟ (px) */
+function ovSegs(defs, v, max, w) {
+  return defs.map(d => { const n = v[d[0]] || 0; return `<i data-s="${d[0]}" class="${n ? '' : 'hidden'}" style="flex-grow:${n};${ovBg(d)}">${ovNum(d, n && w * n / max > 14 + 8 * ovN(n).length ? ovN(n) : '')}</i>`; }).join('');
+}
+const ovBarW = (t, max) => `calc((100% - 3.6rem) * ${max ? t / max : 0})`;
+function ovBars(defs, list, unit, w) {
+  const max = Math.max(1, ...list.map(x => x.t));
+  return list.map(x => `<${x.pick ? 'button type="button"' : 'div tabindex="0"'} class="ov-row ${x.on ? 'on' : ''}" ${x.pick ? `data-ovc="${esc(x.pick)}" aria-pressed="${!!x.on}"` : ''} data-tip="${esc(ovTipTxt(x.name, defs, x.v, unit))}">
+      <span class="ov-n"><span>${esc(x.name)}</span>${x.sub ? `<small>${x.sub}</small>` : ''}</span>
+      <span class="ov-t"><span class="ov-b" style="width:${ovBarW(x.t, max)}">${ovSegs(defs, x.v, max, w)}</span><b>${ovN(x.t)}</b></span></${x.pick ? 'button' : 'div'}>`).join('');
+}
+const ovTable = (head, rows) => `<details class="mt-2"><summary class="text-xs text-zinc-500 cursor-pointer">ดูเป็นตาราง</summary><div class="overflow-x-auto mt-1"><table class="tbl"><thead><tr>${head.map((h, i) => `<th class="${i ? 'text-right' : ''}">${h}</th>`).join('')}</tr></thead><tbody>${rows.map(r => `<tr>${r.map((c, i) => `<td class="${i ? 'text-right' : ''}">${i ? c : esc(c)}</td>`).join('')}</tr>`).join('')}</tbody></table></div></details>`;
+const ovZero = () => ({ ON: 0, LATE: 0, WIP: 0, OVER: 0, t: 0, jobs: 0, rec: 0 });
+/** รวมแถวข้อมูล [หมวดหมู่, รหัสช่าง, สถานะ, วันเริ่ม, วันส่งงาน, กำหนดเสร็จ, ชิ้น, ใบ, บันทึกผลแล้ว] ตามคอลัมน์ by ; day = สถานะ ณ สิ้นวันนั้น (ใช้ตอนเล่นย้อน) */
+function ovSum(rows, by, day) {
+  const out = {};
+  rows.forEach(r => {
+    if (day && r[3] > day) return;
+    const fin = r[2] === 'ON' || r[2] === 'LATE', st = !day || (fin && r[4] <= day) ? r[2] : r[5] && r[5] < day ? 'OVER' : 'WIP';
+    const x = out[by < 0 ? 'all' : r[by]] = out[by < 0 ? 'all' : r[by]] || ovZero();
+    x[st] += r[6]; x.t += r[6]; x.jobs += r[7]; x.rec += r[8];
+  });
+  return out;
+}
+const ovCat = c => { const x = S.boot.categories.find(y => y.code === c); return x ? x.code + ' ' + x.label : 'ยังไม่กำหนดหมวดหมู่'; };
+function renderOverview(d) {
+  const el = $('#ovBody'); if (!el) return;
+  ovStop(); OV.d = d; el.style.opacity = 1;
+  const all = ovSum(d.rows, -1).all || ovZero(), done = all.ON + all.LATE, left = all.WIP + all.OVER, byCat = ovSum(d.rows, 0);
+  if (OV.cat && !byCat[OV.cat]) OV.cat = '';
+  const tile = (t, v, sub, i) => `<div class="card p-3"><div class="text-xs text-zinc-500 flex items-center gap-1">${i ? `<i class="ov-i" style="${ovBg(i)}">${i[4]}</i>` : ''}${t}</div><div class="text-2xl font-bold text-zinc-900">${v}</div><div class="text-[11px] text-zinc-500">${sub}</div></div>`;
+  const box = (t, v, sub, c) => `<div class="ov-box"${c ? ` style="border-left-color:${c}"` : ''}><div class="text-xs text-zinc-500">${t}</div><div class="text-xl font-bold text-zinc-900">${v}</div>${sub ? `<div class="text-[11px] text-zinc-500">${sub}</div>` : ''}</div>`;
+  const cats = Object.keys(byCat).sort((a, b) => parseFloat(a.slice(2)) - parseFloat(b.slice(2)));
+  // ผลตรวจสอบมิเตอร์
+  const ic = Object.keys(d.insp.cats), iv = {}; OV_INS.forEach(k => { iv[k[0]] = ic.reduce((a, c) => a + d.insp.cats[c][k[0]], 0); });
+  const insd = iv.NORMAL + iv.DAMAGED + iv.VIOLATION, b = d.bill, adj = b.adj.NEW + b.adj.ACK + b.adj.DONE, wait = b.waitAdj + b.waitOk;
+  // คำร้อง
+  const q = d.req;
+  el.innerHTML = `<div class="grid grid-cols-2 md:grid-cols-5 gap-3 mb-4" id="ovKpi">
+      ${tile('ชิ้นงานทั้งหมด', ovN(all.t), ovN(all.jobs) + ' ใบสั่งงานที่อนุมัติแล้ว' + (d.pending.orders ? ` · รออนุมัติอีก ${ovN(d.pending.pieces)} ชิ้น (${ovN(d.pending.orders)} ใบ)` : ''))}
+      ${tile('เสร็จตามกำหนด', ovN(all.ON), done ? ovPct(all.ON, done) + ' ของงานที่เสร็จแล้ว' : 'ยังไม่มีงานที่เสร็จ', OV_ST[0])}
+      ${tile('เสร็จเกินกำหนด', ovN(all.LATE), done ? ovPct(all.LATE, done) + ' ของงานที่เสร็จแล้ว' : '&nbsp;', OV_ST[1])}
+      ${tile('ยังไม่แล้วเสร็จ', ovN(all.WIP), 'ยังไม่ถึงกำหนด' + (all.rec ? ` · บันทึกผลแล้วแต่ยังไม่ส่งปิดงาน ${ovN(all.rec)} ชิ้น` : ''), OV_ST[2])}
+      ${tile('ยังไม่แล้วเสร็จ เกินกำหนด', ovN(all.OVER), all.t ? ovPct(left, all.t) + ' ของงานทั้งหมดยังไม่เสร็จ' : '&nbsp;', OV_ST[3])}</div>
+    <div class="grid lg:grid-cols-2 gap-4 mb-4 items-start">
+      <div class="card p-3 min-w-0"><h3 class="font-bold">ชิ้นงานแยกตามหมวดหมู่ของงาน</h3><p class="text-xs text-zinc-500">นับตามใบสั่งย่อย · กดหมวดหมู่เพื่อดูอันดับช่างเฉพาะหมวดนั้น</p>
+        ${ovKey(OV_ST)}<div id="ovCats"></div>
+        ${cats.length ? ovTable(['หมวดหมู่', 'ใบสั่งงาน', 'ชิ้นงาน'].concat(OV_ST.map(s => s[1])), cats.map(c => [ovCat(c), ovN(byCat[c].jobs), ovN(byCat[c].t)].concat(OV_ST.map(s => ovN(byCat[c][s[0]]))))) : ''}</div>
+      <div class="card p-3 min-w-0"><div class="flex flex-wrap items-start gap-2"><div class="flex-1 min-w-[180px]"><h3 class="font-bold">อันดับช่างผู้ควบคุมงาน</h3><p class="text-xs text-zinc-500" id="ovCatT"></p></div><button class="btn btn-o btn-s" id="ovPlay" ${all.t ? '' : 'disabled'}></button></div>
+        <div class="flex flex-wrap items-center gap-1 mt-2" id="ovRank"><span class="text-xs text-zinc-500">เรียงตาม</span>${OV_RANK.map(r => `<button class="btn btn-s" data-ovr="${r[0]}">${r[1]}</button>`).join('')}</div>
+        ${ovKey(OV_ST)}<div id="ovDay" class="ov-day hidden" aria-live="off"></div><div id="ovRace" class="ov-race"></div><div id="ovRaceT"></div></div></div>
+    <div class="grid lg:grid-cols-2 gap-4 mb-4 items-start">
+      <div class="card p-3 min-w-0" id="ovInsp"><h3 class="font-bold">ผลการตรวจสอบมิเตอร์</h3><p class="text-xs text-zinc-500 mb-2">งานตรวจสอบมิเตอร์รายใหญ่ (4.3) และรายย่อย (4.5) · ${ovN(d.insp.orders)} ใบสั่งงาน ${ovN(d.insp.pieces)} ราย · ตรวจแล้ว ${ovN(insd)} ราย</p>
+        <div class="grid grid-cols-3 gap-2 mb-2">${OV_INS.slice(0, 3).map(k => box(k[1], ovN(iv[k[0]]) + ' <small>ราย</small>', insd ? ovPct(iv[k[0]], insd) + ' ของที่ตรวจแล้ว' : '', k[2])).join('')}</div>
+        ${ovKey(OV_INS)}<div id="ovInsB"></div>
+        ${d.insp.pieces ? ovTable(['หมวดหมู่', 'ใบสั่งงาน', 'ราย'].concat(OV_INS.map(s => s[1])), ic.map(c => [ovCat(c), ovN(d.insp.cats[c].orders), ovN(d.insp.cats[c].pieces)].concat(OV_INS.map(s => ovN(d.insp.cats[c][s[0]]))))) : ''}</div>
+      <div class="card p-3 min-w-0" id="ovBill"><h3 class="font-bold">การปรับปรุงค่าไฟฟ้า</h3><p class="text-xs text-zinc-500 mb-2">จากผลการตรวจสอบมิเตอร์ของใบที่ผู้อนุมัติปิดงานแล้ว ${ovN(adj + b.ok)} ราย${wait ? ` · ตรวจแล้วรอผู้อนุมัติปิดงานอีก ${ovN(wait)} ราย (ต้องปรับปรุง ${ovN(b.waitAdj)} · ไม่ต้อง ${ovN(b.waitOk)})` : ''}</p>
+        <div class="grid grid-cols-2 gap-2 mb-3">${box('ส่งไปปรับปรุงค่าไฟ (ต้องปรับปรุง)', ovN(adj) + ' <small>ราย</small>', 'มิเตอร์ชำรุด หรือละเมิดการใช้ไฟฟ้า', '#5b2c83')}${box('ไม่ต้องปรับปรุงค่าไฟ', ovN(b.ok) + ' <small>ราย</small>', 'มิเตอร์ทำงานปกติ', '#adb5bd')}</div>
+        <div class="text-xs font-semibold text-zinc-700 mb-1">สถานะของรายที่ส่งไปปรับปรุงค่าไฟ</div>
+        <div class="grid grid-cols-3 gap-2">${['NEW', 'ACK', 'DONE'].map(k => box(BILL_L[k], ovN(b.adj[k]) + ' <small>ราย</small>', adj ? ovPct(b.adj[k], adj) : '', BILL_C[k])).join('')}</div></div></div>
+    <div class="card p-3 min-w-0" id="ovReq"><h3 class="font-bold">คำร้องจาก ผบส. และการจ่ายงาน</h3>${!q ? `<div class="text-sm text-red-700 py-3">อ่านข้อมูลคำร้องไม่ได้: ${esc(d.reqErr || '')}</div>` : `
+      ${q.sheetErr ? `<div class="text-sm text-red-700 mb-2">อ่านชีตคำร้องของ ผบส. ไม่ได้ ตัวเลขด้านล่างจึงมีเฉพาะคำร้องที่ส่งในระบบ: ${esc(q.sheetErr)}</div>` : ''}
+      <p class="text-xs text-zinc-500 mb-2">จากชีตรับส่งคำร้องของ ผบส. ${ovN(q.sheet)} ราย (นับตามแท็บเดือน อัปเดตทุก 10 นาที) และเมนูส่งคำร้อง ${ovN(q.web)} ราย · คำร้องที่ระบุหลายประเภทในแถวเดียวนับในประเภทหลัก${q.cancelled ? ` · คำร้องในระบบที่ยกเลิก ${ovN(q.cancelled)} ราย ไม่นับรวม` : ''}</p>
+      <div class="grid grid-cols-2 md:grid-cols-4 gap-2 mb-2">${box('คำร้องทั้งหมด', ovN(q.all.total) + ' <small>ราย</small>', ovN(q.types.length) + ' ประเภท', '#5b2c83')}${box('จ่ายให้ผู้รับเหมา (ผรม.)', ovN(q.all.CONTRACTOR) + ' <small>ราย</small>', `ติดตั้งแล้วเสร็จ ${ovN(q.all.cDone)} · รอติดตั้ง ${ovN(q.all.CONTRACTOR - q.all.cDone)}`, OV_REQ[0][2])}${box('ผมต. ดำเนินการเอง', ovN(q.all.SELF) + ' <small>ราย</small>', `เรียบร้อยแล้ว ${ovN(q.all.sDone)} · รอดำเนินการ ${ovN(q.all.SELF - q.all.sDone)}`, OV_REQ[1][2])}
+        ${box('ยังไม่จ่ายงาน', ovN(q.all.WAIT) + ' <small>ราย</small>', q.all.UNKNOWN ? `ไม่มีข้อมูลผู้ดำเนินการอีก ${ovN(q.all.UNKNOWN)} ราย` : ovPct(q.all.WAIT, q.all.total) + ' ของคำร้อง', '#adb5bd')}</div>
+      ${ovKey(OV_REQ.filter(k => k[0] !== 'UNKNOWN' || q.all.UNKNOWN))}<div id="ovReqB"></div>
+      ${q.dmg.total ? `<p class="text-xs text-zinc-600 mt-2 pt-2 border-t border-zinc-200">ใบเบิกเปลี่ยนมิเตอร์ชำรุดที่ระบบสร้างจากผลตรวจสอบ ไม่ใช่คำร้องของ ผบส. จึงแยกไว้: <b>${ovN(q.dmg.total)} ราย</b> (ผรม. ${ovN(q.dmg.CONTRACTOR)} · ผมต. ${ovN(q.dmg.SELF)} · ยังไม่จ่ายงาน ${ovN(q.dmg.WAIT)}${q.dmg.UNKNOWN ? ' · ไม่ระบุ ' + ovN(q.dmg.UNKNOWN) : ''})</p>` : ''}
+      ${q.all.total ? ovTable(['ประเภทคำร้อง', 'ทั้งหมด'].concat(OV_REQ.map(s => s[1])), q.types.map(t => { return [t.type, ovN(t.total)].concat(OV_REQ.map(s => ovN(t[s[0]]))); })) : ''}`}</div>`;
+  const none = t => `<div class="text-sm text-zinc-500 py-6 text-center">${t}</div>`;
+  const draw = () => {   // วาดแท่ง (วาดใหม่เมื่อเปลี่ยนขนาดจอ เพราะตัวเลขในช่องขึ้นกับความกว้าง)
+    if (!$('#ovCats')) return;
+    const w = $('#ovCats').clientWidth - 58, wq = $('#ovReq').clientWidth - 82;
+    $('#ovCats').innerHTML = ovBars(OV_ST, cats.map(c => ({ name: ovCat(c), v: byCat[c], t: byCat[c].t, pick: c, on: OV.cat === c, sub: ovPct(byCat[c].ON + byCat[c].LATE, byCat[c].t) + ' เสร็จแล้ว' })), 'ชิ้น', w) || none('ยังไม่มีงานที่อนุมัติในช่วงนี้');
+    $$('#ovCats [data-ovc]').forEach(x => x.onclick = () => { const c = x.dataset.ovc; OV.cat = OV.cat === c ? '' : c; ovStop(); draw(); $(`#ovCats [data-ovc="${c}"]`).focus({ preventScroll: true }); });
+    $('#ovInsB').innerHTML = d.insp.pieces ? ovBars(OV_INS, ic.filter(c => d.insp.cats[c].pieces).map(c => ({ name: ovCat(c), v: d.insp.cats[c], t: d.insp.cats[c].pieces, sub: ovN(d.insp.cats[c].orders) + ' ใบสั่งงาน' })), 'ราย', w) : none('ยังไม่มีงานตรวจสอบมิเตอร์ในช่วงนี้');
+    if (q) $('#ovReqB').innerHTML = ovBars(OV_REQ, q.types.slice().sort((x, y) => y.total - x.total).map(t => ({ name: t.type, v: t, t: t.total })), 'ราย', wq) || none('ยังไม่มีคำร้องในช่วงนี้');
+    ovRace();
+  };
+  $$('#ovRank [data-ovr]').forEach(x => x.onclick = () => { OV.rank = x.dataset.ovr; ovRace(OV.day); });
+  $('#ovPlay').onclick = ovPlay; draw();
+  window.onresize = () => { clearTimeout(OV.rz); OV.rz = setTimeout(() => { if ($('#ovCats')) draw(); else window.onresize = null; }, 150); };
+}
+/** อันดับรายช่าง: แถวเดิมเลื่อนสลับตำแหน่ง ความยาวแท่งเปลี่ยนตามจำนวน ; day = แสดงสถานะ ณ วันนั้น */
+function ovRace(day) {
+  const box = $('#ovRace'); if (!box) return;
+  const d = OV.d, by = ovSum(d.rows.filter(r => !OV.cat || r[0] === OV.cat), 1, day), rk = v => OV.rank === 'all' ? v.t : OV.rank === 'ON' ? v.ON : v.WIP + v.OVER;
+  const ids = Object.keys(by).sort((a, b) => rk(by[b]) - rk(by[a]) || by[b].t - by[a].t || d.sups[a].localeCompare(d.sups[b], 'th')), max = Math.max(1, ...ids.map(i => by[i].t)), w = box.clientWidth - 58;
+  $$('#ovRank [data-ovr]').forEach(x => { const on = x.dataset.ovr === OV.rank; x.className = 'btn btn-s ' + (on ? 'btn-p' : 'btn-o'); x.setAttribute('aria-pressed', on); });
+  $('#ovCatT').textContent = (OV.cat ? 'เฉพาะ ' + ovCat(OV.cat) : 'ทุกหมวดหมู่') + ' · ความยาวแท่ง = ชิ้นงานทั้งหมดของแต่ละคน';
+  $('#ovPlay').textContent = OV.tm ? '⏹ หยุด' : '▶ เล่นย้อนตามวัน'; $('#ovDay').classList.toggle('hidden', !day); $('#ovDay').textContent = day ? 'ณ วันที่ ' + thDate(day) : '';
+  if (!day || !box.style.height) box.style.height = Math.max(1, ids.length) * OV_H + 'px';
+  if (!ids.length && !day) { box.innerHTML = '<div class="text-sm text-zinc-500 py-3 text-center">ยังไม่มีงานที่อนุมัติในช่วงนี้</div>'; $('#ovRaceT').innerHTML = ''; return; }
+  const have = {}; [...box.children].forEach(e => { if (e.dataset.sup) have[e.dataset.sup] = e; else e.remove(); });
+  Object.keys(have).forEach(k => { if (!by[k]) have[k].remove(); });
+  ids.forEach((id, i) => {
+    const v = by[id], fin = v.ON + v.LATE; let e = have[id];
+    if (!e) { e = document.createElement('div'); e.className = 'ov-row ov-abs'; e.dataset.sup = id; e.tabIndex = 0; e.style.transform = `translateY(${i * OV_H}px)`;
+      e.innerHTML = `<span class="ov-n"><span><em></em>${esc(d.sups[id])}</span><small></small></span><span class="ov-t"><span class="ov-b" style="width:0">${ovSegs(OV_ST, {}, 1, 0)}</span><b></b></span>`; box.appendChild(e); void e.offsetWidth; }
+    e.style.transform = `translateY(${i * OV_H}px)`; e.querySelector('em').textContent = i + 1; e.querySelector('small').textContent = `เสร็จแล้ว ${ovN(fin)} จาก ${ovN(v.t)} ชิ้น`; e.querySelector('b').textContent = ovN(v.t);
+    e.dataset.tip = ovTipTxt(d.sups[id], OV_ST, v, 'ชิ้น'); e.querySelector('.ov-b').style.width = ovBarW(v.t, max);
+    OV_ST.forEach(s => { const x = e.querySelector(`[data-s="${s[0]}"]`), n = v[s[0]]; x.classList.toggle('hidden', !n); x.style.flexGrow = n; x.innerHTML = ovNum(s, n && w * n / max > 14 + 8 * ovN(n).length ? ovN(n) : ''); });
+  });
+  if (!day) { const open = !!$('#ovRaceT details[open]'); $('#ovRaceT').innerHTML = ovTable(['ผู้ควบคุมงาน', 'ใบสั่งงาน', 'ชิ้นงาน'].concat(OV_ST.map(s => s[1]), 'ตามกำหนด (% ของที่เสร็จ)'), ids.map(i => [d.sups[i], ovN(by[i].jobs), ovN(by[i].t)].concat(OV_ST.map(s => ovN(by[i][s[0]])), ovPct(by[i].ON, by[i].ON + by[i].LATE)))); if (open) $('#ovRaceT details').open = true; }
+}
+function ovStop() { clearInterval(OV.tm); OV.tm = null; OV.day = ''; }
+/** เล่นย้อนตั้งแต่วันแรกของช่วงถึงวันนี้ (ไม่เกิน 45 ภาพ) จบแล้วกลับมาแสดงข้อมูลปัจจุบัน */
+function ovPlay() {
+  if (OV.tm) { ovStop(); return ovRace(); }
+  const rows = OV.d.rows.filter(r => !OV.cat || r[0] === OV.cat), ds = rows.map(r => r[3]).filter(x => x <= OV.d.today).sort(), days = [];
+  if (!ds.length) return toast('งานในช่วงนี้ยังไม่ถึงวันเริ่มงาน จึงยังไม่มีข้อมูลให้เล่นย้อน', 'warn');
+  // สิ้นสุดที่วันสุดท้ายที่มีความเคลื่อนไหว (เริ่มงาน/ส่งงาน/ครบกำหนด) ไม่เลยวันนี้
+  const end = rows.reduce((m, r) => [r[3], r[4], r[2] === 'OVER' ? addDays(r[5], 1) : ''].reduce((a, x) => x && x > a && x <= OV.d.today ? x : a, m), ds[0]);
+  for (let x = ds[0]; x <= end; x = addDays(x, 1)) days.push(x);
+  const step = Math.max(1, Math.ceil(days.length / 45)), fr = days.filter((x, i) => i % step === 0 || i === days.length - 1); let k = 0;
+  $('#ovRace').innerHTML = '';
+  const tick = () => { if (!$('#ovRace')) return ovStop(); if (k >= fr.length) { ovStop(); return ovRace(); } OV.day = fr[k++]; ovRace(OV.day); };
+  OV.tm = setInterval(tick, fr.length < 12 ? 900 : 450); tick();
 }
 
 /* ===================== แบบฟอร์มการตรวจสอบมิเตอร์ ชนิด 1 เฟส 2 สาย (มต.ทม.5/1 ป.58) =====================
