@@ -217,7 +217,7 @@ window.addEventListener('error', function (e) {
 const START_PAGE = (function () {   /* GitHub Pages อ่านจาก ?page=register (Apps Script ดูท้ายไฟล์) */
   try { return new URLSearchParams(location.search).get('page') || ''; } catch (e) { return ''; }
 })();
-const APP_VERSION = '2026-12-26.9';
+const APP_VERSION = '2026-12-26.10';
 try { document.getElementById('verTxt').textContent = 'เวอร์ชัน ' + APP_VERSION; } catch (e) {}   // เลขบนหน้า login มาจากตัวแปรนี้เสมอ (กันลืมแก้ในสองที่)
 // Apps Script ตัดข้อความระหว่างเครื่องหมายคอมเมนต์ออกจากสคริปต์ จึงห้ามมีสแลชตามด้วยดอกจันในสตริง (เช่น image/ดอกจัน) ต้องต่อสตริงแบบนี้แทน
 const IMG_ACCEPT = 'image/' + '*';
@@ -2803,14 +2803,14 @@ function renderStats(s) {
 /* ===================== ภาพรวมการดำเนินการ (2026-12-26.8, prad) =====================
    ข้อมูลทั้งหน้ามาจากคำสั่ง overview ครั้งเดียว เลือกหมวดหมู่/การจัดอันดับ/เล่นย้อนตามวัน คำนวณในหน้าเว็บ
    สีคงที่ตามความหมาย ไม่เปลี่ยนตามอันดับ ; ทุกกราฟมีตัวเลขท้ายแท่ง คำอธิบายเมื่อชี้/แตะ และตาราง */
-/* สีเดียวกัน = สถานะเดียวกัน (เขียว เสร็จ, เหลือง ยังไม่เสร็จ เหมือนหน้าใบงาน) ; ลายทแยง (ช่องที่ 6) = เกินกำหนด */
-const OV_ST = [['ON', 'เสร็จตามกำหนด', '#2b8a3e', '#fff', '✓'], ['LATE', 'เสร็จเกินกำหนด', '#2b8a3e', '#fff', '', '#a9dfb3'], ['WIP', 'ยังไม่แล้วเสร็จ (ยังไม่ถึงกำหนด)', '#f5c400', '#191919', '…'], ['OVER', 'ยังไม่แล้วเสร็จ (เกินกำหนดแล้ว)', '#f5c400', '#191919', '', '#6b4e00']];
+/* เขียว = เสร็จ, เหลือง = อยู่ระหว่างดำเนินการ, แดง = อยู่ระหว่างดำเนินการแต่เกินกำหนด (prad) ; ลายทแยง (ช่องที่ 6) = เกินกำหนด */
+const OV_ST = [['ON', 'เสร็จตามกำหนด', '#2b8a3e', '#fff', '✓'], ['LATE', 'เสร็จเกินกำหนด', '#2b8a3e', '#fff', '', '#a9dfb3'], ['WIP', 'อยู่ระหว่างดำเนินการ', '#f5c400', '#191919', '…'], ['OVER', 'อยู่ระหว่างดำเนินการ (เกินกำหนดแล้ว)', '#d32f2f', '#fff', '', '#ffb3b3']];
 const ovBg = d => `background:${d[5] ? `repeating-linear-gradient(135deg,${d[2]} 0 5px,${d[5]} 5px 8px)` : d[2]};color:${d[3]}`;
 const ovNum = (d, t) => t && d[5] ? `<u style="background:${d[2]}">${t}</u>` : t;
-const OV_INS = [['NORMAL', 'มิเตอร์ปกติ', '#2b8a3e', '#fff', '✓'], ['DAMAGED', 'มิเตอร์ชำรุด', '#f2a600', '#191919', '✕'], ['VIOLATION', 'ละเมิดการใช้ไฟฟ้า', '#6a4ce2', '#fff', '!'], ['FAIL', 'ดำเนินการไม่ได้', '#868e96', '#fff', '–'], ['NONE', 'ยังไม่บันทึกผล', '#dee2e6', '#191919', '…']];
+const OV_INS = [['NORMAL', 'มิเตอร์ปกติ', '#2b8a3e', '#fff', '✓'], ['DAMAGED', 'มิเตอร์ชำรุด', '#f2a600', '#191919', '✕'], ['VIOLATION', 'ละเมิดการใช้ไฟฟ้า', '#6a4ce2', '#fff', '!'], ['FAIL', 'ดำเนินการไม่ได้', '#d32f2f', '#fff', '–'], ['NONE', 'อยู่ระหว่างดำเนินการ', '#dee2e6', '#191919', '…']];
 const OV_REQ = [['CONTRACTOR', 'จ่ายให้ผู้รับเหมา (ผรม.)', '#257de0', '#fff', 'ร'], ['SELF', 'ผมต. ดำเนินการเอง', '#00b894', '#191919', 'ม'], ['UNKNOWN', 'ไม่มีข้อมูลผู้ดำเนินการ', '#868e96', '#fff', '–'], ['WAIT', 'ยังไม่จ่ายงาน', '#dee2e6', '#191919', '…']];
-const OV_RANK = [['all', 'งานทั้งหมด'], ['ON', 'เสร็จตามกำหนด'], ['left', 'ยังไม่แล้วเสร็จ']], OV_H = 52;
-const OV = { d: null, cat: '', rank: 'all', tm: null, day: '' };
+const OV_RANK = [['all', 'งานทั้งหมด'], ['ON', 'เสร็จตามกำหนด'], ['left', 'อยู่ระหว่างดำเนินการ']], OV_MODE = [['n', 'จำนวนชิ้น'], ['p', 'เปอร์เซ็นต์']], OV_H = 52;
+const OV = { d: null, cat: '', rank: 'all', mode: 'n', tm: null, day: '' };
 const ovN = v => (+v || 0).toLocaleString('th-TH'), ovPct = (a, b) => b ? Math.round(a / b * 100) + '%' : '-';
 /** ช่วงเวลา ใช้ร่วมกับหน้าติดตามการดำเนินงาน */
 function periodBar(label) {
@@ -2889,14 +2889,15 @@ function renderOverview(d) {
       ${tile('ชิ้นงานทั้งหมด', ovN(all.t), ovN(all.jobs) + ' ใบสั่งงานที่อนุมัติแล้ว' + (d.pending.orders ? ` · รออนุมัติอีก ${ovN(d.pending.pieces)} ชิ้น (${ovN(d.pending.orders)} ใบ)` : ''))}
       ${tile('เสร็จตามกำหนด', ovN(all.ON), done ? ovPct(all.ON, done) + ' ของงานที่เสร็จแล้ว' : 'ยังไม่มีงานที่เสร็จ', OV_ST[0])}
       ${tile('เสร็จเกินกำหนด', ovN(all.LATE), done ? ovPct(all.LATE, done) + ' ของงานที่เสร็จแล้ว' : '&nbsp;', OV_ST[1])}
-      ${tile('ยังไม่แล้วเสร็จ', ovN(all.WIP), 'ยังไม่ถึงกำหนด' + (all.rec ? ` · บันทึกผลแล้วแต่ยังไม่ส่งปิดงาน ${ovN(all.rec)} ชิ้น` : ''), OV_ST[2])}
-      ${tile('ยังไม่แล้วเสร็จ เกินกำหนด', ovN(all.OVER), all.t ? ovPct(left, all.t) + ' ของงานทั้งหมดยังไม่เสร็จ' : '&nbsp;', OV_ST[3])}</div>
+      ${tile('อยู่ระหว่างดำเนินการ', ovN(all.WIP), 'ยังไม่ถึงกำหนด' + (all.rec ? ` · บันทึกผลแล้วแต่ยังไม่ส่งปิดงาน ${ovN(all.rec)} ชิ้น` : ''), OV_ST[2])}
+      ${tile('อยู่ระหว่างดำเนินการ (เกินกำหนดแล้ว)', ovN(all.OVER), all.t ? ovPct(left, all.t) + ' ของงานทั้งหมดยังไม่เสร็จ' : '&nbsp;', OV_ST[3])}</div>
     <div class="grid lg:grid-cols-2 gap-4 mb-4 items-start">
       <div class="card p-3 min-w-0"><h3 class="font-bold">ชิ้นงานแยกตามหมวดหมู่ของงาน</h3><p class="text-xs text-zinc-500">นับตามใบสั่งย่อย · กดหมวดหมู่เพื่อดูอันดับช่างเฉพาะหมวดนั้น</p>
         ${ovKey(OV_ST)}<div id="ovCats"></div>
         ${cats.length ? ovTable(['หมวดหมู่', 'ใบสั่งงาน', 'ชิ้นงาน'].concat(OV_ST.map(s => s[1])), cats.map(c => [ovCat(c), ovN(byCat[c].jobs), ovN(byCat[c].t)].concat(OV_ST.map(s => ovN(byCat[c][s[0]]))))) : ''}</div>
       <div class="card p-3 min-w-0"><div class="flex flex-wrap items-start gap-2"><div class="flex-1 min-w-[180px]"><h3 class="font-bold">อันดับช่างผู้ควบคุมงาน</h3><p class="text-xs text-zinc-500" id="ovCatT"></p></div><button class="btn btn-o btn-s" id="ovPlay" ${all.t ? '' : 'disabled'}></button></div>
         <div class="flex flex-wrap items-center gap-1 mt-2" id="ovRank"><span class="text-xs text-zinc-500">เรียงตาม</span>${OV_RANK.map(r => `<button class="btn btn-s" data-ovr="${r[0]}">${r[1]}</button>`).join('')}</div>
+        <div class="flex flex-wrap items-center gap-1 mt-2" id="ovMode"><span class="text-xs text-zinc-500">แสดงเป็น</span>${OV_MODE.map(r => `<button class="btn btn-s" data-ovm="${r[0]}">${r[1]}</button>`).join('')}</div>
         ${ovKey(OV_ST)}<div id="ovDay" class="ov-day hidden" aria-live="off"></div><div id="ovRace" class="ov-race"></div><div id="ovRaceT"></div></div></div>
     <div class="grid lg:grid-cols-2 gap-4 mb-4 items-start">
       <div class="card p-3 min-w-0" id="ovInsp"><h3 class="font-bold">ผลการตรวจสอบมิเตอร์</h3><p class="text-xs text-zinc-500 mb-2">งานตรวจสอบมิเตอร์รายใหญ่ (4.3) และรายย่อย (4.5) · ${ovN(d.insp.orders)} ใบสั่งงาน ${ovN(d.insp.pieces)} ราย · ตรวจแล้ว ${ovN(insd)} ราย</p>
@@ -2926,16 +2927,18 @@ function renderOverview(d) {
     ovRace();
   };
   $$('#ovRank [data-ovr]').forEach(x => x.onclick = () => { OV.rank = x.dataset.ovr; ovRace(OV.day); });
+  $$('#ovMode [data-ovm]').forEach(x => x.onclick = () => { OV.mode = x.dataset.ovm; ovRace(OV.day); });
   $('#ovPlay').onclick = ovPlay; draw();
   window.onresize = () => { clearTimeout(OV.rz); OV.rz = setTimeout(() => { if ($('#ovCats')) draw(); else window.onresize = null; }, 150); };
 }
-/** อันดับรายช่าง: แถวเดิมเลื่อนสลับตำแหน่ง ความยาวแท่งเปลี่ยนตามจำนวน ; day = แสดงสถานะ ณ วันนั้น */
+/** อันดับรายช่าง: แถวเดิมเลื่อนสลับตำแหน่ง ความยาวแท่งเปลี่ยนตามจำนวน (แบบเปอร์เซ็นต์: ทุกแท่งเต็ม 100% ของงานคนนั้น และเรียงตามเปอร์เซ็นต์) ; day = แสดงสถานะ ณ วันนั้น */
 function ovRace(day) {
   const box = $('#ovRace'); if (!box) return;
-  const d = OV.d, by = ovSum(d.rows.filter(r => !OV.cat || r[0] === OV.cat), 1, day), rk = v => OV.rank === 'all' ? v.t : OV.rank === 'ON' ? v.ON : v.WIP + v.OVER;
+  const d = OV.d, by = ovSum(d.rows.filter(r => !OV.cat || r[0] === OV.cat), 1, day), pc = OV.mode === 'p', rk = v => OV.rank === 'all' ? v.t : (OV.rank === 'ON' ? v.ON : v.WIP + v.OVER) / (pc ? v.t || 1 : 1);
   const ids = Object.keys(by).sort((a, b) => rk(by[b]) - rk(by[a]) || by[b].t - by[a].t || d.sups[a].localeCompare(d.sups[b], 'th')), max = Math.max(1, ...ids.map(i => by[i].t)), w = box.clientWidth - 58;
   $$('#ovRank [data-ovr]').forEach(x => { const on = x.dataset.ovr === OV.rank; x.className = 'btn btn-s ' + (on ? 'btn-p' : 'btn-o'); x.setAttribute('aria-pressed', on); });
-  $('#ovCatT').textContent = (OV.cat ? 'เฉพาะ ' + ovCat(OV.cat) : 'ทุกหมวดหมู่') + ' · ความยาวแท่ง = ชิ้นงานทั้งหมดของแต่ละคน';
+  $$('#ovMode [data-ovm]').forEach(x => { const on = x.dataset.ovm === OV.mode; x.className = 'btn btn-s ' + (on ? 'btn-p' : 'btn-o'); x.setAttribute('aria-pressed', on); });
+  $('#ovCatT').textContent = (OV.cat ? 'เฉพาะ ' + ovCat(OV.cat) : 'ทุกหมวดหมู่') + (pc ? ' · แท่งเต็ม = 100% ของงานแต่ละคน ตัวเลขท้ายแท่ง = จำนวนชิ้นทั้งหมด' : ' · ความยาวแท่ง = ชิ้นงานทั้งหมดของแต่ละคน');
   $('#ovPlay').textContent = OV.tm ? '⏹ หยุด' : '▶ เล่นย้อนตามวัน'; $('#ovDay').classList.toggle('hidden', !day); $('#ovDay').textContent = day ? 'ณ วันที่ ' + thDate(day) : '';
   if (!day || !box.style.height) box.style.height = Math.max(1, ids.length) * OV_H + 'px';
   if (!ids.length && !day) { box.innerHTML = '<div class="text-sm text-zinc-500 py-3 text-center">ยังไม่มีงานที่อนุมัติในช่วงนี้</div>'; $('#ovRaceT').innerHTML = ''; return; }
@@ -2946,10 +2949,10 @@ function ovRace(day) {
     if (!e) { e = document.createElement('div'); e.className = 'ov-row ov-abs'; e.dataset.sup = id; e.tabIndex = 0; e.style.transform = `translateY(${i * OV_H}px)`;
       e.innerHTML = `<span class="ov-n"><span><em></em>${esc(d.sups[id])}</span><small></small></span><span class="ov-t"><span class="ov-b" style="width:0">${ovSegs(OV_ST, {}, 1, 0)}</span><b></b></span>`; box.appendChild(e); void e.offsetWidth; }
     e.style.transform = `translateY(${i * OV_H}px)`; e.querySelector('em').textContent = i + 1; e.querySelector('small').textContent = `เสร็จแล้ว ${ovN(fin)} จาก ${ovN(v.t)} ชิ้น`; e.querySelector('b').textContent = ovN(v.t);
-    e.dataset.tip = ovTipTxt(d.sups[id], OV_ST, v, 'ชิ้น'); e.querySelector('.ov-b').style.width = ovBarW(v.t, max);
-    OV_ST.forEach(s => { const x = e.querySelector(`[data-s="${s[0]}"]`), n = v[s[0]]; x.classList.toggle('hidden', !n); x.style.flexGrow = n; x.innerHTML = ovNum(s, n && w * n / max > 14 + 8 * ovN(n).length ? ovN(n) : ''); });
+    e.dataset.tip = ovTipTxt(d.sups[id], OV_ST, v, 'ชิ้น'); e.querySelector('.ov-b').style.width = pc ? ovBarW(v.t ? 1 : 0, 1) : ovBarW(v.t, max);
+    OV_ST.forEach(s => { const x = e.querySelector(`[data-s="${s[0]}"]`), n = v[s[0]], t = pc ? ovPct(n, v.t) : ovN(n); x.classList.toggle('hidden', !n); x.style.flexGrow = n; x.innerHTML = ovNum(s, n && w * n / (pc ? v.t : max) > 14 + 8 * t.length ? t : ''); });
   });
-  if (!day) { const open = !!$('#ovRaceT details[open]'); $('#ovRaceT').innerHTML = ovTable(['ผู้ควบคุมงาน', 'ใบสั่งงาน', 'ชิ้นงาน'].concat(OV_ST.map(s => s[1]), 'ตามกำหนด (% ของที่เสร็จ)'), ids.map(i => [d.sups[i], ovN(by[i].jobs), ovN(by[i].t)].concat(OV_ST.map(s => ovN(by[i][s[0]])), ovPct(by[i].ON, by[i].ON + by[i].LATE)))); if (open) $('#ovRaceT details').open = true; }
+  if (!day) { const open = !!$('#ovRaceT details[open]'); $('#ovRaceT').innerHTML = ovTable(['ผู้ควบคุมงาน', 'ใบสั่งงาน', 'ชิ้นงาน'].concat(OV_ST.map(s => s[1]), 'ตามกำหนด (% ของที่เสร็จ)'), ids.map(i => [d.sups[i], ovN(by[i].jobs), ovN(by[i].t)].concat(OV_ST.map(s => pc ? ovPct(by[i][s[0]], by[i].t) : ovN(by[i][s[0]])), ovPct(by[i].ON, by[i].ON + by[i].LATE)))); if (open) $('#ovRaceT details').open = true; }
 }
 function ovStop() { clearInterval(OV.tm); OV.tm = null; OV.day = ''; }
 /** เล่นย้อนตั้งแต่วันแรกของช่วงถึงวันนี้ (ไม่เกิน 45 ภาพ) จบแล้วกลับมาแสดงข้อมูลปัจจุบัน */
