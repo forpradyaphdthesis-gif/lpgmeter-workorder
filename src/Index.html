@@ -78,6 +78,14 @@
   .tbl { width: 100%; border-collapse: collapse; font-size: .9rem; }
   .tbl th { text-align: left; background: #f6f2fa; padding: .45rem .5rem; font-weight: 600; color: #5d5266; white-space: nowrap; }
   .tbl td { padding: .45rem .5rem; border-top: 1px solid #efeaf3; vertical-align: top; }
+  /* สีตามกลุ่มสถานะ เฉพาะหน้าใบงานทั้งหมด (2026-12-26.6) */
+  .wg-red { --wb: #ffe3e3; --wh: #ffd3d3; --wc: #d92626; --wt: #fff; } .wg-yel { --wb: #fff6cc; --wh: #ffefa8; --wc: #f5c400; --wt: #3d3000; }
+  .wg-grn { --wb: #ddf6e1; --wh: #c8eecf; --wc: #2b8a3e; --wt: #fff; } .wg-gry { --wb: #e9ecef; --wh: #dee2e6; --wc: #868e96; --wt: #fff; }
+  .tbl tr[class*="wg-"] td { background: var(--wb); border-top-color: #fff; border-top-width: 2px; } .tbl tr[class*="wg-"].cursor-pointer:hover td { background: var(--wh); }
+  .tbl tr[class*="wg-"] td:first-child { border-left: 6px solid var(--wc); } .tbl tr[class*="wg-"] .pill[class*="st-"] { background: var(--wc); color: var(--wt); }
+  .tbl tr[class*="wg-"] td:last-child { min-width: 11rem; }
+  .tbl tr.wg-gry td { color: #6b7280; }
+  .wg-key { display: inline-flex; align-items: center; gap: .35rem; font-size: .8rem; } .wg-key i { width: .85rem; height: .85rem; border-radius: 4px; background: var(--wc); }
   .modal-bg { position: fixed; inset: 0; background: rgba(20,10,30,.55); z-index: 50; display: flex; align-items: flex-start; justify-content: center; padding: 1rem .5rem; overflow-y: auto; }
   .slot { border: 2px dashed #d4cddc; border-radius: 12px; padding: .6rem; }
   .slot.okk { border-color: #2b8a3e; border-style: solid; }
@@ -195,7 +203,7 @@ window.addEventListener('error', function (e) {
 const START_PAGE = (function () {   /* GitHub Pages อ่านจาก ?page=register (Apps Script ดูท้ายไฟล์) */
   try { return new URLSearchParams(location.search).get('page') || ''; } catch (e) { return ''; }
 })();
-const APP_VERSION = '2026-12-26.5';
+const APP_VERSION = '2026-12-26.6';
 try { document.getElementById('verTxt').textContent = 'เวอร์ชัน ' + APP_VERSION; } catch (e) {}   // เลขบนหน้า login มาจากตัวแปรนี้เสมอ (กันลืมแก้ในสองที่)
 // Apps Script ตัดข้อความระหว่างเครื่องหมายคอมเมนต์ออกจากสคริปต์ จึงห้ามมีสแลชตามด้วยดอกจันในสตริง (เช่น image/ดอกจัน) ต้องต่อสตริงแบบนี้แทน
 const IMG_ACCEPT = 'image/' + '*';
@@ -1647,12 +1655,32 @@ function seqPaint(root, pk) {
 }
 const seqBar = what => `<div class="flex flex-wrap items-center gap-2 bg-[#faf7fd] border border-[#e4dcec] rounded-lg p-2 my-2"><div class="text-xs text-zinc-600 flex-1 min-w-[16rem]"><b>ลำดับไปปฏิบัติงาน:</b> กดวงกลมหน้า${what}ตามลำดับที่จะไป (ใบแรก = 1, ใบถัดไป = 2 …) กดซ้ำเพื่อเอาออก แล้วกด "เรียงลำดับงาน"</div>
   <button type="button" class="btn btn-o btn-s hidden" data-seqclr>ล้างลำดับ</button><button type="button" class="btn btn-o btn-s" data-seqgo>🔢 เรียงลำดับงาน</button></div>`;
-function orderRows(list, emptyMsg) {
+/* ใบงานทั้งหมด: สีและลำดับตามกลุ่มสถานะ (2026-12-26.6, กติกาของ prad) บนลงล่าง: รออนุมัติ → อยู่ระหว่างดำเนินการ → เสร็จ/ปิดงาน → ยกเลิก
+   รออนุมัติ = ทุกใบที่รอผู้อนุมัติ (รวมส่งปิดงานรอตรวจ และใบสั่งย่อยที่แก้ไขหลังปิดงาน) ; ใบที่ถูกส่งกลับ/ตีกลับ = อยู่ระหว่างดำเนินการ */
+const WG = [['wg-red', 'รออนุมัติ'], ['wg-yel', 'อยู่ระหว่างดำเนินการ'], ['wg-grn', 'ดำเนินการเสร็จ/ปิดงาน'], ['wg-gry', 'ยกเลิก']];
+function wgOf(o) {
+  if (o.status === 'CANCELLED') return 3;
+  if (o.status === 'PENDING' || o.status === 'SUBMITTED' || (o.re && o.re.wait)) return 0;
+  return o.status === 'CLOSED' && !(o.re && o.re.back) ? 2 : 1;
+}
+const WSORT_KEY = 'pmt_allsort', WSORT = { new: 1, old: 1, st: 1 };
+let wSort = 'new'; try { const v = localStorage.getItem(WSORT_KEY); if (WSORT[v]) wSort = v; } catch (e) {}
+/** new/old = วันที่เปิดงาน ; st = กลุ่มสถานะ → ความเร่งด่วน (ยังไม่กำหนดอยู่ท้ายกลุ่ม) → เปิดล่าสุดก่อน */
+function wSorted(l) {
+  const at = (a, b) => String(b.created_at).localeCompare(String(a.created_at)), pr = o => { const p = S.boot.priorities[o.priority]; return p ? p.rank : 99; };
+  return l.slice().sort(wSort === 'st' ? (a, b) => wgOf(a) - wgOf(b) || pr(a) - pr(b) || at(a, b) : wSort === 'old' ? (a, b) => at(b, a) : at);
+}
+function wBar(l) {
+  const st = wSort === 'st', b = (on, k, t) => `<button type="button" class="bl-f ${on ? 'on' : ''}" aria-pressed="${on}" data-ws="${k}">${t}</button>`;
+  return `<div class="flex flex-wrap items-center gap-2 mb-2"><span class="text-sm font-semibold">เรียงตาม</span>${b(!st, 'at', 'วันที่เปิดงาน' + (st ? '' : wSort === 'old' ? ' ↑ เก่าไปใหม่' : ' ↓ ใหม่ไปเก่า'))}${b(st, 'st', 'สถานะงาน')}</div>
+    <div class="flex flex-wrap gap-2 mb-2">${WG.map(([c, t], k) => `<span class="wg-key ${c}" data-wk="${k}"><i></i>${t} <b>${l.filter(o => wgOf(o) === k).length.toLocaleString('th-TH')}</b></span>`).join('')}</div>`;
+}
+function orderRows(list, emptyMsg, col) {
   const sq = list.some(o => o.canSeq);
   if (!list.length) return `<div class="text-zinc-400 text-sm p-4 text-center">${emptyMsg || 'ไม่มีรายการ'}</div>`;
   return `<div class="overflow-x-auto"><table class="tbl"><thead><tr>${sq ? '<th>ลำดับ</th>' : ''}<th>เลขที่</th><th>ชื่องาน</th><th>วันปฏิบัติงาน</th><th>กำหนดเสร็จ</th><th>ผู้ควบคุมงาน</th><th>ผู้อนุมัติ</th><th>ชิ้นงาน</th><th>สถานะ</th></tr></thead><tbody>
-    ${list.map(o => `<tr class="${o.canOpen ? 'cursor-pointer hover:bg-[#faf7fd]' : 'opacity-80'}" ${o.canOpen ? `onclick="openOrder('${esc(o.wo_no)}')"` : ''}>
-      ${sq ? `<td onclick="event.stopPropagation()">${o.canSeq ? seqBtn(o.wo_no) : ''}</td>` : ''}<td class="font-mono text-xs whitespace-nowrap">${esc(o.wo_no)}</td>
+    ${list.map(o => `<tr class="${col ? WG[wgOf(o)][0] + ' ' : ''}${o.canOpen ? 'cursor-pointer hover:bg-[#faf7fd]' : 'opacity-80'}" ${o.canOpen ? `onclick="openOrder('${esc(o.wo_no)}')"` : ''}>
+      ${sq ? `<td onclick="event.stopPropagation()">${o.canSeq ? seqBtn(o.wo_no) : ''}</td>` : ''}<td class="font-mono text-xs whitespace-nowrap">${esc(o.wo_no)}${col ? `<div class="font-sans text-zinc-500">เปิด ${thDate(String(o.created_at).slice(0, 10))}</div>` : ''}</td>
       <td class="min-w-[11rem]"><div class="font-semibold">${esc(o.title)}</div>${o.fwd_from ? `<div class="text-xs text-[#5b2c83]">📤 ส่งต่อจาก ${esc(o.fwd_from)} โดย ${esc(o.created_by_name)}${o.merged_to ? ` · รวมเข้าใบ ${esc(o.merged_to)} แล้ว` : ''}</div>` : o.open_affil && waitAsg(o) ? `<div class="text-xs text-[#5b2c83]">เปิดโดย ${esc(o.created_by_name)} (${esc(o.open_affil)})</div>` : ''}<div class="text-xs text-zinc-500">${esc(o.categoryLabel || o.sugCategoryLabel)}</div></td>
       <td class="whitespace-nowrap text-xs">${provDate(o) ? '<span class="text-zinc-500">ผู้อนุมัติกำหนด</span>' : `${thDT(o.start_at)}<br>ถึง ${endTxt(o)}`}</td>
       <td class="whitespace-nowrap text-xs">${provDate(o) ? '-' : thDT(o.due_date || o.due_req)}${lateTxt(o) ? `<div class="text-red-700 font-semibold">ล่าช้า ${lateTxt(o)}</div>` : ''}</td>
@@ -1682,6 +1710,17 @@ function viewList(view) {
     ${view === 'mine' && !canAssign() ? '<p class="text-xs text-zinc-500 mb-2">ใบสั่งงานที่คุณเปิด · ก่อนอนุมัติยกเลิกได้ และแก้ไขได้เมื่อผู้อนุมัติส่งกลับ · หลังมอบหมายช่างแล้วติดตามความคืบหน้าและผลได้ที่นี่</p>' : view === 'mine' ? '<p class="text-xs text-zinc-500 mb-2">ใบสั่งงานที่คุณเปิด เป็นผู้ควบคุมงาน หรือเป็นผู้ปฏิบัติงาน · ใบที่อนุมัติแล้วให้กดเข้าไปบันทึกผลการปฏิบัติงานพร้อมแนบรูปเมื่อทำงานเสร็จ</p>' : ''}
     <div id="lst"><div class="text-zinc-400 text-sm">กำลังโหลด…</div></div></div></div>`;
   const load = () => cachedCall('listOrders', { view: view, status: $('#fSt').value, month: $('#fMo').value }, l => {
+    if (view === 'all') {
+      const box = $('#lst'), draw = () => {
+        box.innerHTML = wBar(l) + orderRows(wSorted(l), '', true);
+        box.querySelectorAll('[data-ws]').forEach(b => b.onclick = () => {
+          wSort = b.dataset.ws === 'st' ? 'st' : wSort === 'new' ? 'old' : 'new';   // กดวันที่เปิดงานซ้ำ = สลับใหม่/เก่า
+          try { localStorage.setItem(WSORT_KEY, wSort); } catch (e) {}
+          draw(); box.querySelector(`[data-ws="${b.dataset.ws}"]`).focus();
+        });
+      };
+      return draw();
+    }
     const box = $('#lst'), can = l.filter(o => o.canSeq); box.innerHTML = (can.length > 1 ? seqBar('ใบสั่งงาน') : '') + orderRows(can.length > 1 ? l : l.map(o => Object.assign({}, o, { canSeq: false })));
     if (can.length < 2) return;
     const saved = () => ({ list: can.filter(o => o.go_seq).sort((a, b) => a.go_seq - b.go_seq).map(o => o.wo_no), dirty: false });
